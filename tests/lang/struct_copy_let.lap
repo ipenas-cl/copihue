@@ -1,0 +1,68 @@
+// `let t: P = *p` copies the struct p points to (0.45.4): through a local, a
+// parameter, a global pointer and a call that returns *P, also in a loop.
+// Before, the pointer was evaluated and dropped and t kept what the frame held:
+// here the -1 that dirty() leaves in the slots that run() then gets.
+struct P { x: i64, y: i64 }
+
+let gsrc: P;
+let gp: *P;
+
+fn dirty() -> i64 {
+    let junk: [i64; 64];
+    let i: i64 = 0;
+    while (i < 64) {
+        junk[i] = -1;
+        i = i + 1;
+    }
+    return junk[63];
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn same(p: *P) -> *P { return p; }
+
+fn from_param(p: *P) -> i64 {
+    let t: P = *p;
+    return t.x * 10 + t.y;
+}
+
+fn run(src: *P) -> i64 {
+    let a: P = *src;
+    let pp: *P = src;
+    let b: P = *pp;
+    let c: P = *gp;
+    let d: P = *same(src);
+    show(a.x * 10 + a.y);
+    show(b.x * 10 + b.y);
+    show(c.x * 10 + c.y);
+    show(d.x * 10 + d.y);
+    // The copy is a copy: a store into it leaves the source alone.
+    a.x = 1;
+    show(src.x * 10 + a.x);
+    let s: i64 = 0;
+    let k: i64 = 0;
+    while (k < 3) {
+        let t: P = *pp;
+        s = s + t.x * 10 + t.y;
+        pp.y = pp.y + 1;
+        k = k + 1;
+    }
+    show(s);
+    return 0;
+}
+
+fn main() -> i32 {
+    let src: P = P { x: 7, y: 8 };
+    gsrc.x = 3;
+    gsrc.y = 4;
+    gp = &gsrc;
+    dirty();
+    run(&src);
+    dirty();
+    show(from_param(&src));
+    return 0;
+}

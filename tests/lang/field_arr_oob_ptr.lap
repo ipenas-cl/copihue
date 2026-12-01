@@ -1,0 +1,21 @@
+// p.arr[i] = v through a pointer p: *S, past the end of the array field,
+// traps before it writes (0.45.4). Before, p.arr[3] = 5 wrote s.tail: the
+// program printed 5 and ended normally.
+struct S { n: i64, arr: [i64; 3], tail: i64 }
+
+fn put(p: *S, i: i64, v: i64) -> i64 {
+    p.arr[i] = v;
+    return 0;
+}
+
+fn main() -> i32 {
+    let s: S;
+    s.tail = 99;
+    put(&s, 2, 4);
+    print_int(s.arr[2] + s.tail);
+    println("");
+    put(&s, 3, 5);
+    print_int(s.tail);
+    println("");
+    return 0;
+}

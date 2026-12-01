@@ -1,0 +1,19 @@
+// A read of s.arr[i] past the end of an array field [T; N] traps (0.45.4).
+// Before, s.arr[i] with i = 4 of an [i64; 3] read the qword after s.tail:
+// whatever the frame held there.
+struct S { n: i64, arr: [i64; 3], tail: i64 }
+
+fn main() -> i32 {
+    let s: S;
+    s.arr[0] = 1;
+    s.arr[1] = 2;
+    s.arr[2] = 3;
+    s.tail = 99;
+    let i: i64 = 1;
+    print_int(s.arr[i]);
+    println("");
+    i = 4;
+    print_int(s.arr[i]);
+    println("");
+    return 0;
+}

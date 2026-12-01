@@ -1,0 +1,19 @@
+// A constant index of an array field [T; N] is in [0, N) (0.45.4). Before,
+// s.arr[3] = 1 of an [i64; 3] compiled and wrote s.tail, s.arr[-1] read s.n, and
+// &s.arr[3] was the address of s.tail.
+struct S { n: i64, arr: [i64; 3], tail: i64 }
+struct H { k: i64, s: S }
+
+fn main() -> i32 {
+    let s: S;
+    let p: *S = &s;
+    let ss: [S; 2];
+    let h: H;
+    s.arr[3] = 1;
+    let a: i64 = s.arr[-1];
+    p.arr[5] = 2;
+    let b: i64 = ss[1].arr[1 + 2];
+    h.s.arr[3] = 4;
+    let q: *i64 = &s.arr[3];
+    return 0;
+}

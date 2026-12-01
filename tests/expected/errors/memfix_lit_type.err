@@ -1,6 +1,6 @@
-tests/errors/memfix_lit_type.lap:10:18: error: expected P, found Q
+tests/errors/memfix_lit_type.lap:10:9: error: cannot initialize 'p' of type P with Q; Q and P are different structs; build one: P { ... }
      10 |     let p: P = Q { a: 1, b: 2, c: 3 };
-        |                  ^
+        |         ^
 tests/errors/memfix_lit_type.lap:12:23: error: field 'a' of R: expected P, found Q
      12 |     let r: R = R { a: q, n: 1 };
         |                       ^

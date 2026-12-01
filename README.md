@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.3** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.4** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -74,11 +74,11 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Enums with data and exhaustive `match`, `Option<T>`, `Result<T, E>` and `?` ([DESIGN_ENUMS](docs/DESIGN_ENUMS.md), [DESIGN_ERRORS](docs/DESIGN_ERRORS.md)).
 - Generics by monomorphization and traits without vtables ([DESIGN_GENERICS](docs/DESIGN_GENERICS.md), [DESIGN_TRAITS](docs/DESIGN_TRAITS.md)).
 - Atomics, `fence`, and hosted threads (`thread_spawn`, `thread_join`, `sched_setaffinity`) without libc.
-- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3).
+- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4).
 
-### Structs: the rules (0.45.2, 0.45.3)
+### Structs: the rules (0.45.2 to 0.45.4)
 
-**1. An index past the end of a local array stops the program, also for an array of structs.** In hosted code (and with `--checked` in kernel modes) every read and every store of `a[i]`, `a[i].x`, `a[i] = q` and `&a[i]` compares `i` with the length `N` of `[T; N]`. Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots, and a store to a field of an element was not compared at all, so `pts[2].x = 7` on `[Point; 2]` wrote past the array and the program went on.
+**1. An index past the end of a local array or of an array field stops the program, also for an array of structs.** In hosted code (and with `--checked` in kernel modes) every read and every store of `a[i]`, `a[i].x`, `a[i] = q` and `&a[i]` compares `i` with the length `N` of `[T; N]`. Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots, and a store to a field of an element was not compared at all, so `pts[2].x = 7` on `[Point; 2]` wrote past the array and the program went on.
 
 ```
 struct Point { x: i64, y: i64 }
@@ -95,7 +95,36 @@ fn main() -> i32 {
 }
 ```
 
-The output is `7`, then `Array bounds error\` on standard error (the text ends in a backslash, without a newline), and the exit code is 1. Fix: keep the index below the length (with `for i in 0..2` the compiler knows it and omits the check), or declare a longer array. Global arrays and `[T; N]` fields are not checked.
+The output is `7`, then `Array bounds error\` on standard error (the text ends in a backslash, without a newline), and the exit code is 1. Fix: keep the index below the length (with `for i in 0..2` the compiler knows it and omits the check), or declare a longer array.
+
+An array field `[T; N]` of a struct is checked the same way (0.45.4), with the same trap and in the same modes: `s.data[i]`, `p.data[i]` with `p: *S`, `ss[j].data[i]`, `h.s.data[i]` and `&s.data[i]`. This prints `104`, then stops with `Array bounds error\` and exit code 1:
+
+```
+struct Buf { n: i64, data: [i64; 3], tail: i64 }
+
+fn main() -> i32 {
+    let b: Buf;
+    b.tail = 99;
+    let i: i64 = 2;
+    b.data[i] = 5;     // fine: 2 < 3
+    print_int(b.data[i] + b.tail);
+    println("");
+    i = 3;
+    b.data[i] = 7;     // stops here
+    return 0;
+}
+```
+
+Before 0.45.4 the index of an array field was not compared: `b.data[i] = 7` with `i = 3` wrote `b.tail` and the program went on. A constant index out of range is a compile error (`field_idx_bad.lap`):
+
+```
+field_idx_bad.lap:5:12: error: index 3 is out of range for b.data of type [i64; 3]; the valid indices are 0 to 2
+      5 |     b.data[3] = 7;
+        |            ^
+1 error, compilation failed
+```
+
+Fix: an index in the range the message gives, or a longer field. A constant index of a local array is still checked when the program runs, not at compile time, and global arrays are not checked.
 
 **2. A field a struct literal does not name is 0.** `let p: Point = Point { y: 9 }` gives `p.x == 0`, in a `let`, an element of an array literal, a nested literal, an argument, a `return` and `&Point { ... }`. Before 0.45.2 a `let` and an array element kept whatever the stack held there. A global cannot take a literal: `let origin: Point = Point { y: 0 };` is
 
@@ -198,6 +227,42 @@ shape_bad.lap:6:5: error: s.pts has type [Point; 3], which has no field 'y'; ind
 ```
 
 Before 0.45.3 `a[i].x = 7` compiled and the store was dropped (`a[i] = 0; a[i].x = 7; print_int(a[i])` printed 0), and a read of `a[i].x`, `a.x` or `p.z` gave whatever a register held, with no message (their stores were already errors, with other messages). `head.next.v`, a field through a global pointer and `ps[i].x = v` loaded nothing or dropped the store too, though they are correct; `s.pts[i].y = 5` was refused (`the assignment target is not assignable: the expression has type Point, not a pointer`), and `q.arr[i].x = v` with `arr: [*Point; 2]` wrote into the array itself, over the next field. Fix: give the value a struct type (`let a: [Point; 4]`), store the element itself (`a[i] = 7`), index an array before its field, or use a field the struct has. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.3. Details: [reference, Field access](docs/REFERENCE.md#field-access).
+
+**6. A struct is initialized or assigned only with a struct of its type, and its bytes are copied (0.45.4).** In `let t: Point = e` and in `t = e`, where `t` is a local, a global, a field (`h.p = e`) or an element (`pts[i] = e`, `h.ps[i] = e`), `e` can be any `Point`: a name, `*pp` with `pp: *Point`, a literal `Point { ... }`, a call that returns `Point`, an element or a field. The copy is the whole struct, so a later store into one leaves the other alone. This prints 17:
+
+```
+struct Point { x: i64, y: i64 }
+
+fn main() -> i32 {
+    let p: Point = Point { x: 3, y: 4 };
+    let pp: *Point = &p;
+    let a: Point = *pp;
+    let pts: [Point; 2];
+    pts[1] = *pp;
+    a = Point { x: 10 };
+    p.x = 0;
+    print_int(a.x + a.y + pts[1].x + pts[1].y + p.x);
+    println("");
+    return 0;
+}
+```
+
+Anything else is a compile error that says what the value is and what to write (`copy_bad.lap`):
+
+```
+copy_bad.lap:8:9: error: cannot initialize 'a' of type Point with *Point; copy the struct it points to with '*pp'
+      8 |     let a: Point = pp;
+        |         ^
+copy_bad.lap:9:9: error: cannot initialize 'b' of type Point with i64; use a value of type Point: a literal Point { ... }, another Point, or *p with p: *Point
+      9 |     let b: Point = 5;
+        |         ^
+copy_bad.lap:10:7: error: cannot assign Size to 'p' of type Point; Size and Point are different structs; build one: Point { ... }
+     10 |     p = s;
+        |       ^
+3 errors, compilation failed
+```
+
+An array field `[Point; N]` used whole is not a `Point` either: `let t: Point = h.ps` says `it is an array of Point; copy one element: h.ps[i]`, and `h.ps = q` says `assign one element: h.ps[i] = ...`. Before 0.45.4 `let a: Point = *pp`, `let a: Point = pp` and `let b: Point = 5` compiled and left the local as the stack held it, with no message; `a = *pp`, `a = Point { ... }` and `pts[1] = *pp` were refused with `cannot assign struct '(non-struct)' to struct 'Point'`, `h.ps[i] = q` with `cannot assign a whole struct element of field 'ps'`, and `h.ps = q` and `let t: Point = h.ps` took the first element. Fix: as each message says. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.4. Details: [reference, Struct values](docs/REFERENCE.md#struct-values-initialize-and-assign).
 
 A trait and a generic function (from `tests/lang/trait.lap`):
 

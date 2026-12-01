@@ -22,3 +22,15 @@ tests/lang/field_ptr_call.lap
 # 0.45.3: a field store into an element of an array field (h.ps[i].y, q.arr[i].x).
 tests/lang/struct_field_arr.lap
 tests/lang/struct_field_arr_ptr.lap
+# 0.45.4: a struct initialized or assigned with any value of its type (*p, a literal), copied.
+tests/lang/struct_copy_let.lap
+tests/lang/struct_copy_assign.lap
+# 0.45.4: the bound of an array field [T; N] (in range, and past it: store, read, pointer, element, loop, nested, &).
+tests/lang/field_arr_bound_ok.lap
+tests/lang/field_arr_oob_store.lap
+tests/lang/field_arr_oob_load.lap
+tests/lang/field_arr_oob_ptr.lap
+tests/lang/field_arr_oob_elem.lap
+tests/lang/field_arr_oob_loop.lap
+tests/lang/field_arr_oob_nested.lap
+tests/lang/field_arr_oob_addr.lap

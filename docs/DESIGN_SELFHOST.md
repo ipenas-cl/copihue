@@ -158,6 +158,8 @@ Cuando S0 esté firmado, el siguiente ticket es **S1**: devolver `str`/`[]T` y `
 
 **0.45.3 (2026-11-25), rama `fix/struct-addr`:** el hallazgo 4 de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7 (`x.y` sobre algo que no es struct es error de compilación; un campo por un puntero que no es un nombre local se lee y se escribe) y los 16, 17, 19, 20 y 22 (`&P { ... }` da la dirección de un slot propio del frame; `h.ps[i].y = v` sobre un campo arreglo; el mensaje del literal en un global; el trap de límites en un solo lugar). Antes de S2 siguen SEC-1 (`==` entre structs, el struct como valor, R3) y el hallazgo 18 (límites de arreglos globales y campos `[T; N]`).
 
+**0.45.4 (2026-12-01), rama `fix/struct-init`:** el hallazgo 25 de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7 (un struct se inicia o se asigna solo con un valor de su tipo, `*pp` y un literal incluidos, y se copia; lo demás es error con el arreglo) y la parte de campos del 18 (el índice de un campo `[T; N]` se comprueba como el de un arreglo local; una constante fuera de rango es error). Antes de S2 siguen SEC-1 (`==` entre structs, el struct como escalar, R3) y los límites de los arreglos globales (hallazgo 18).
+
 ## 7. Referencias
 
 - [SELFHOST_S0.md](SELFHOST_S0.md) — fase S0: inventario de módulos, corpus de igualdad y huecos de S1.
