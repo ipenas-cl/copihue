@@ -1,0 +1,19 @@
+tests/errors/memfix_field_index.lap:12:11: error: index 3 is out of range for s.arr of type [i64; 3]; the valid indices are 0 to 2
+     12 |     s.arr[3] = 1;
+        |           ^
+tests/errors/memfix_field_index.lap:13:24: error: index -1 is out of range for s.arr of type [i64; 3]; the valid indices are 0 to 2
+     13 |     let a: i64 = s.arr[-1];
+        |                        ^
+tests/errors/memfix_field_index.lap:14:11: error: index 5 is out of range for p.arr of type [i64; 3]; the valid indices are 0 to 2
+     14 |     p.arr[5] = 2;
+        |           ^
+tests/errors/memfix_field_index.lap:15:32: error: index 3 is out of range for ss[1].arr of type [i64; 3]; the valid indices are 0 to 2
+     15 |     let b: i64 = ss[1].arr[1 + 2];
+        |                                ^
+tests/errors/memfix_field_index.lap:16:13: error: index 3 is out of range for h.s.arr of type [i64; 3]; the valid indices are 0 to 2
+     16 |     h.s.arr[3] = 4;
+        |             ^
+tests/errors/memfix_field_index.lap:17:26: error: index 3 is out of range for s.arr of type [i64; 3]; the valid indices are 0 to 2
+     17 |     let q: *i64 = &s.arr[3];
+        |                          ^
+6 errors, compilation failed

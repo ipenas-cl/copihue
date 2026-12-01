@@ -5684,6 +5684,7 @@ static char* obj_record_type(Codegen* cg, AstNode* obj);
 static StructField* access_field(Codegen* cg, AstNode* fa);
 static int sizeof_node(Codegen* cg, AstNode* n);
 static int gen_embedded_array(Codegen* cg, AstNode* field, AstNode* index, AstNode* value);
+static int gen_embedded_elem_addr(Codegen* cg, AstNode* field, StructField* f, AstNode* index);
 
 typedef enum { VK_UNK = 0, VK_INT, VK_PTR, VK_ADDR, VK_STRUCT, VK_MEM, VK_SLICE, VK_ENUM } VKind;
 
@@ -10267,6 +10268,15 @@ static int hosted_array_check_skipped(AstNode* ix, int declared) {
     return for_proves_index(ix, NULL, declared);
 }
 
+// The index ix, in reg, checked against [0, count) for an array of a known
+// length: a local or an array field. Where arrays are checked (array_checks)
+// and not skipped; at hosted -O2 the trap is out of the hot path.
+static void emit_index_check(Codegen* cg, const char* reg, AstNode* ix, int count, int skip_neg) {
+    if (!array_checks() || hosted_array_check_skipped(ix, count)) return;
+    if (o2_hosted()) emit_bounds_hot(cg, reg, count, skip_neg);
+    else emit_bounds_check(cg, reg, count);
+}
+
 static void emit_trap_cold(Codegen* cg, int lab, const char* tag, const char* msg, int len) {
     char* lit = strtab_add(cg->strtab, (char*)msg, len);
     cold_emit(".Lslice_%s_%d:\n", tag, lab);
@@ -11493,16 +11503,7 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             PtrAcc pa;
             if (ef && ef->array_len > 0 && ef->size > 0 && ef->size % ef->array_len == 0) {
                 // &x.a[i] with a: [T; N], the same address the element load uses.
-                gen_expr(cg, var->children[1]);
-                emit_scale_reg(cg, "rax", ef->size / ef->array_len);
-                emit(cg, "    push rax\n");
-                if (!gen_field_addr(cg, arr->children[0], arr->name)) {
-                    emit(cg, "    pop rax\n");
-                    diag_error(var->line, var->col, "cannot take the address of an element of field '%s'", arr->name);
-                    return;
-                }
-                emit(cg, "    pop rbx\n");
-                emit(cg, "    add rax, rbx\n");
+                gen_embedded_elem_addr(cg, arr, ef, var->children[1]);
             } else if (ptr_expr_access(cg, arr, &pa)) {
                 // &p->f[i], &x.f[i], &f()[i] with a pointer: the pointer plus i elements.
                 gen_ptr_expr_addr(cg, arr, var->children[1], &pa);
@@ -12011,15 +12012,9 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             n->children[1]->type == AST_IDENT && n->children[1]->name &&
             !strcmp(n->children[1]->name, g_proven_idx) &&
             g_proven_lim >= 0 && (long long)array_count >= g_proven_lim;
-        if (hosted_array_check_skipped(n->children[1], array_count)) proven = 1;
-        if (!proven && sym->size > 0 && array_checks()) {
-            if (o2_hosted()) {
-                int skip_neg = g_nonneg_reg && !strcmp(g_nonneg_reg, breg);
-                emit_bounds_hot(cg, breg, array_count, skip_neg);
-            } else {
-                emit_bounds_check(cg, breg, array_count);
-            }
-        }
+        if (!proven && sym->size > 0)
+            emit_index_check(cg, breg, n->children[1], array_count,
+                             g_nonneg_reg && !strcmp(g_nonneg_reg, breg));
 
         // base + index*scale in one instruction when the element size is a
         // legal SIB scale. Otherwise the historical imul/rbx sequence.
@@ -12819,10 +12814,47 @@ static void emit_elem_store_rcx(Codegen* cg, int elem) {
     else emit(cg, "    mov [rcx], rax\n");
 }
 
+// A constant index of the array field `field` (f) is in [0, N) (0.45.4); an
+// error that gives the valid range if not. *is_const tells the caller that
+// the run-time check is not needed. Any other index is checked at run time.
+static int embedded_const_index_ok(AstNode* field, StructField* f, AstNode* index, int* is_const) {
+    long long k = 0;
+    char what[128];
+    *is_const = index && const_eval(index, &k) == 1;
+    if (!*is_const || (k >= 0 && k < f->array_len)) return 1;
+    place_text(field, what, sizeof what);
+    diag_error(index->line, index->col,
+               "index %lld is out of range for %s of type [%s; %d]; the valid indices are 0 to %d",
+               k, what, f->type_name ? f->type_name : "?", f->array_len, f->array_len - 1);
+    return 0;
+}
+
+// The address of field[index] in rax, for an embedded [T; N] field f. The index
+// is checked against N with the trap of a local array, where a local's is
+// checked (emit_index_check); before 0.45.4 it was not, and s.arr[3] of an
+// [i64; 3] read or wrote the field after it. 0 after an error.
+static int gen_embedded_elem_addr(Codegen* cg, AstNode* field, StructField* f, AstNode* index) {
+    int is_const;
+    if (!embedded_const_index_ok(field, f, index, &is_const)) return 0;
+    if (index) gen_expr(cg, index);
+    else emit(cg, "    xor rax, rax\n");
+    if (!is_const) emit_index_check(cg, "rax", index, f->array_len, 0);
+    emit_scale_reg(cg, "rax", f->size / f->array_len);
+    emit(cg, "    push rax\n");
+    if (!field->children || !gen_field_addr(cg, field->children[0], field->name)) {
+        emit(cg, "    pop rax\n");
+        diag_error(field->line, field->col, "cannot index field '%s'", field->name ? field->name : "?");
+        return 0;
+    }
+    emit(cg, "    pop rbx\n");
+    emit(cg, "    add rax, rbx\n");
+    return 1;
+}
+
 // Index an embedded [T; N] field. value == NULL loads the element (a struct
 // element leaves its address in rax); a whole struct element is copied
 // (gen_struct_assign). Returns 1 when this was an array field, including when
-// the layout or the address cannot be honored.
+// the layout, the index or the address cannot be honored.
 static int gen_embedded_array(Codegen* cg, AstNode* field, AstNode* index, AstNode* value) {
     StructField* f = access_field(cg, field);
     int elem, is_struct;
@@ -12845,18 +12877,10 @@ static int gen_embedded_array(Codegen* cg, AstNode* field, AstNode* index, AstNo
         gen_expr(cg, peel_store_cast(value, elem * 8));
         emit(cg, "    push rax\n");
     }
-    if (index) gen_expr(cg, index);
-    else emit(cg, "    xor rax, rax\n");
-    emit_scale_reg(cg, "rax", elem);
-    emit(cg, "    push rax\n");
-    if (!field->children || !gen_field_addr(cg, field->children[0], field->name)) {
-        emit(cg, "    pop rax\n");
+    if (!gen_embedded_elem_addr(cg, field, f, index)) {
         if (value) emit(cg, "    pop rax\n");
-        diag_error(field->line, field->col, "cannot index field '%s'", field->name ? field->name : "?");
         return 1;
     }
-    emit(cg, "    pop rbx\n");
-    emit(cg, "    add rax, rbx\n");
     if (value) {
         emit(cg, "    mov rcx, rax\n    pop rax\n");
         emit_elem_store_rcx(cg, elem);

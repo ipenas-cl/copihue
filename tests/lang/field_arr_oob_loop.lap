@@ -1,0 +1,24 @@
+// A loop that reads one element past an array field [T; N] traps at that
+// element, at -O0 and at -O2 (0.45.4). Before, the loop read s.tail as
+// s.arr[3] and printed 6 + 99 = 105.
+struct S { n: i64, arr: [i64; 3], tail: i64 }
+
+fn main() -> i32 {
+    let s: S;
+    s.arr[0] = 1;
+    s.arr[1] = 2;
+    s.arr[2] = 3;
+    s.tail = 99;
+    print_int(s.arr[0] + s.arr[2]);
+    println("");
+    let i: i64 = 0;
+    let n: i64 = 4;
+    let sum: i64 = 0;
+    while (i < n) {
+        sum = sum + s.arr[i];
+        i = i + 1;
+    }
+    print_int(sum);
+    println("");
+    return 0;
+}

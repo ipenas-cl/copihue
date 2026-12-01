@@ -1,0 +1,21 @@
+// &s.arr[i] past the end of an array field traps, as &a[i] of a local array
+// does (0.45.4). Before, &h.s.arr[3] was the address of h.s.tail and the store
+// through it changed h.s.tail: the program printed 5 and ended normally.
+struct S { n: i64, arr: [i64; 3], tail: i64 }
+struct H { k: i64, s: S }
+
+fn main() -> i32 {
+    let h: H;
+    h.s.tail = 99;
+    let i: i64 = 2;
+    let q: *i64 = &h.s.arr[i];
+    *q = 4;
+    print_int(h.s.arr[2] + h.s.tail);
+    println("");
+    i = 3;
+    q = &h.s.arr[i];
+    *q = 5;
+    print_int(h.s.tail);
+    println("");
+    return 0;
+}

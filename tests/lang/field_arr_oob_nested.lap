@@ -1,0 +1,18 @@
+// An array field of a struct field (h.s.arr[i]) with a negative index traps
+// (0.45.4). Before, h.s.arr[-1] read h.s.n: the program printed 77.
+struct S { n: i64, arr: [i64; 3], tail: i64 }
+struct H { k: i64, s: S }
+
+fn main() -> i32 {
+    let h: H;
+    h.s.n = 77;
+    h.s.tail = 99;
+    let i: i64 = 2;
+    h.s.arr[i] = 4;
+    print_int(h.s.arr[i] + h.s.tail);
+    println("");
+    i = -1;
+    print_int(h.s.arr[i]);
+    println("");
+    return 0;
+}

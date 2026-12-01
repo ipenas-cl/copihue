@@ -1,0 +1,68 @@
+// The bound of an array field [T; N] (0.45.4) lets every index in [0, N) through:
+// reads and stores with a variable index on s.arr, p.arr (p: *S), ss[j].arr and
+// h.s.arr, &s.arr[i], u8 and i32 elements, and a loop up to the last index at
+// -O2. The fields around each array keep their values.
+struct S { n: i64, arr: [i64; 3], tail: i64 }
+struct B { lo: u8, bytes: [u8; 4], mid: i32, words: [i32; 2], hi: u8 }
+struct H { k: i64, s: S, z: i64 }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn fill(p: *S, v: i64) -> i64 {
+    let i: i64 = 0;
+    while (i < 3) {
+        p.arr[i] = v + i;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    let s: S;
+    let ss: [S; 2];
+    let h: H;
+    let b: B;
+    let p: *S = &s;
+    s.n = 77;
+    s.tail = 77;
+    ss[1].n = 77;
+    ss[1].tail = 77;
+    h.k = 77;
+    h.z = 77;
+    h.s.n = 77;
+    h.s.tail = 77;
+    fill(&s, 10);
+    let i: i64 = 2;
+    let j: i64 = 1;
+    ss[j].arr[i] = 7;
+    h.s.arr[i] = 8;
+    p.arr[i] = p.arr[i] + 1;
+    let q: *i64 = &s.arr[i];
+    *q = *q * 2;
+    show(s.arr[0] + s.arr[1] * 100 + s.arr[i] * 10000);
+    show(ss[j].arr[i] + h.s.arr[2]);
+    show(s.n + s.tail + ss[1].n + ss[1].tail + h.k + h.z + h.s.n + h.s.tail);
+    b.lo = 1;
+    b.mid = 2;
+    b.hi = 3;
+    let k: i64 = 0;
+    let sum: i64 = 0;
+    while (k < 4) {
+        b.bytes[k] = 200 + k;
+        sum = sum + b.bytes[k];
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 2) {
+        b.words[k] = -5 - k;
+        sum = sum + b.words[k];
+        k = k + 1;
+    }
+    show(sum);
+    show(b.lo * 100 + b.mid * 10 + b.hi);
+    return 0;
+}
