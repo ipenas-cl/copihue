@@ -6533,6 +6533,7 @@ static int is_record(Codegen* cg, const char* t);
 static char* expr_struct_type(Codegen* cg, AstNode* n);
 static const char* struct_value_type(Codegen* cg, AstNode* n);
 static int gen_struct_value_addr(Codegen* cg, AstNode* n);
+static void value_spelling(Codegen* cg, AstNode* v, char* buf, int len);
 
 // An owning local, or a call that returns `own *T`. A raw `*T` is not a source:
 // the caller could still free it.
@@ -6549,21 +6550,13 @@ static int expr_is_own_source(Codegen* cg, AstNode* a) {
     return 0;
 }
 
-// The struct an argument is: a literal's type, or the struct of a value (a
-// local, a global, a field, an element, `*q`, a call). NULL if it is not one.
-static const char* arg_struct_type(Codegen* cg, AstNode* arg) {
-    if (arg->type == AST_STRUCT_LITERAL) return arg->struct_type;
-    return struct_value_type(cg, arg);
-}
-
 // A struct parameter `p: P` given something that is not a P: another struct,
-// an integer, a pointer. `got` is the argument's struct, NULL if it is none.
+// an integer, a pointer.
 static void diag_struct_param_arg(Codegen* cg, AstNode* arg, int i, const char* fname,
-                                  const char* want, const char* got) {
+                                  const char* want) {
     char found[160];
     VTy arg_ty = expr_ty(cg, arg);
-    if (got) snprintf(found, sizeof found, "%s", got);
-    else found_spelling(cg, arg, found, (int)sizeof found);
+    value_spelling(cg, arg, found, (int)sizeof found);
     if (arg_ty.kind == VK_PTR && !strcmp(after_star(arg_ty.disp), want))
         diag_error(arg->line, arg->col, "argument %d of '%s': expected %s, found %s; pass the %s it points to with '*'",
                    i + 1, fname, want, found, want);
@@ -6596,9 +6589,9 @@ static void diag_pointer_param_arg(Codegen* cg, AstNode* arg, int i, const char*
 // a struct of the right type), 0 to leave it to check_arg.
 static int check_struct_arg(Codegen* cg, AstNode* call, int i, AstNode* par, AstNode* arg) {
     const char* fname = call->name ? call->name : "(call)";
-    const char* got = arg_struct_type(cg, arg);
+    const char* got = struct_value_type(cg, arg);
     if (!par->is_pointer && par->value && is_record(cg, par->value)) {
-        if (!got || strcmp(got, par->value)) diag_struct_param_arg(cg, arg, i, fname, par->value, got);
+        if (!got || strcmp(got, par->value)) diag_struct_param_arg(cg, arg, i, fname, par->value);
         return 1;
     }
     if (par->is_pointer && got) {
@@ -7050,8 +7043,6 @@ static int enum_passed_by_addr(Codegen* cg, AstNode* a) {
 }
 
 static int gen_enum_arg(Codegen* cg, AstNode* a);
-static void gen_struct_literal_temp(Codegen* cg, AstNode* n, int size);
-static StructType* literal_temp_type(Codegen* cg, AstNode* lit);
 
 // A struct argument that is not a local name (0.45.1): a literal, `*q` with
 // q: *T, a global, or a field (`r.a`, `p->a`). Before, a literal was built over
@@ -7068,24 +7059,12 @@ static int struct_arg_by_addr(Codegen* cg, AstNode* a) {
 // The address of such an argument in rax. A literal is built in a zeroed
 // temporary of this frame, the way `return T { ... }` is. The callee copies.
 static void gen_struct_arg_addr(Codegen* cg, AstNode* a) {
-    if (a->type == AST_STRUCT_LITERAL) {
-        StructType* st = literal_temp_type(cg, a);
-        if (!st) {
-            diag_error(a->line, a->col,
-                       "this struct literal cannot be passed as an argument; pass a local: let t: %s = ...; f(t)",
-                       a->struct_type ? a->struct_type : "T");
-            emit(cg, "    xor rax, rax\n");
-            return;
-        }
-        emit(cg, "    ; struct literal %s\n", a->struct_type);
-        gen_struct_literal_temp(cg, a, st->size);
-        return;
-    }
-    if (!gen_struct_value_addr(cg, a)) {
-        diag_error(a->line, a->col, "this struct value cannot be passed as an argument; pass a local: let t: %s = ...; f(t)",
-                   struct_value_type(cg, a));
-        emit(cg, "    xor rax, rax\n");
-    }
+    const char* st;
+    if (gen_struct_value_addr(cg, a)) return;
+    st = struct_value_type(cg, a);
+    diag_error(a->line, a->col, "this struct %s cannot be passed as an argument; pass a local: let t: %s = ...; f(t)",
+               a->type == AST_STRUCT_LITERAL ? "literal" : "value", st ? st : "T");
+    emit(cg, "    xor rax, rax\n");
 }
 
 // Evaluate one call argument into rax. A struct value is passed as its address;
@@ -10232,7 +10211,32 @@ static const char* addr_data_label(Codegen* cg, AstNode* e) {
     return NULL;
 }
 
-static int gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src);
+// The variable that `name = e` or `let name ... = e` (n) assigns, as a name
+// expression at n's position.
+static AstNode assigned_name(AstNode* n) {
+    AstNode d;
+    memset(&d, 0, sizeof d);
+    d.type = AST_IDENT;
+    d.name = n->name;
+    d.line = n->line;
+    d.col = n->col;
+    return d;
+}
+
+// The element ik[0][ik[1]] as an index expression at at's position, for the
+// copy of a whole struct element. ik outlives the node.
+static AstNode element_place(AstNode* at, AstNode** ik) {
+    AstNode d;
+    memset(&d, 0, sizeof d);
+    d.type = AST_INDEX;
+    d.line = at->line;
+    d.col = at->col;
+    d.children = ik;
+    d.child_count = 2;
+    return d;
+}
+
+static void gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src, int init);
 
 // []T is a pointer plus an i64 length. The check is hosted by default and
 // off in --freestanding/--flat/--boot unless --checked. unsafe and a proven
@@ -10785,18 +10789,10 @@ static int gen_slice_store(Codegen* cg, AstNode* n) {
         es = elem_layout(cg, elem, &is_struct);
         if (is_struct) {
             // The whole element, as for a slice local: its address, then the copy.
-            AstNode idx;
-            AstNode* ik[2];
-            memset(&idx, 0, sizeof idx);
-            idx.type = AST_INDEX;
-            idx.line = n->line;
-            idx.col = n->col;
+            AstNode* ik[2] = {arr, ix};
+            AstNode idx = element_place(n, ik);
             idx.flags = n->flags;
-            ik[0] = arr;
-            ik[1] = ix;
-            idx.children = ik;
-            idx.child_count = 2;
-            gen_struct_assign(cg, &idx, val);
+            gen_struct_assign(cg, &idx, val, 0);
             return 1;
         }
         check_types(val, "", ty_from_spelled(cg, elem), expr_ty(cg, val));
@@ -10832,18 +10828,10 @@ static int gen_slice_store(Codegen* cg, AstNode* n) {
     elem = slice_elem_name(s, g);
     es = elem_layout(cg, elem, &is_struct);
     if (is_struct) {
-        AstNode idx;
-        AstNode* ik[2];
-        memset(&idx, 0, sizeof idx);
-        idx.type = AST_INDEX;
-        idx.line = n->line;
-        idx.col = n->col;
+        AstNode* ik[2] = {arr, ix};
+        AstNode idx = element_place(n, ik);
         idx.flags = unchecked ? AF_NOCHECK : n->flags;
-        ik[0] = arr;
-        ik[1] = ix;
-        idx.children = ik;
-        idx.child_count = 2;
-        gen_struct_assign(cg, &idx, val);
+        gen_struct_assign(cg, &idx, val, 0);
         return 1;
     }
     if (elem && elem[0])
@@ -10937,6 +10925,14 @@ static void found_spelling(Codegen* cg, AstNode* a, char* buf, int n) {
         }
         if (g && g->is_array) {
             snprintf(buf, n, "[%s; %d]", g->elem_type ? g->elem_type : "i64", g->array_count);
+            return;
+        }
+    }
+    if (a->type == AST_FIELD_ACCESS) {
+        // An array field: expr_ty reads it as its element (hallazgo 26).
+        StructField* f = access_field(cg, a);
+        if (f && f->array_len > 0 && f->type_name) {
+            snprintf(buf, n, "[%s; %d]", f->type_name, f->array_len);
             return;
         }
     }
@@ -12254,9 +12250,9 @@ static void store_literal_fields(Codegen* cg, AstNode* n, int base) {
             const char* vt = struct_value_type(cg, field_value);
             if (!vt || strcmp(vt, fst->name)) {
                 char found[160];
-                found_spelling(cg, field_value, found, (int)sizeof found);
+                value_spelling(cg, field_value, found, (int)sizeof found);
                 diag_error(field_value->line, field_value->col, "field '%s' of %s: expected %s, found %s",
-                           field_name, n->struct_type, fst->name, vt ? vt : found);
+                           field_name, n->struct_type, fst->name, found);
                 continue;
             }
             if (!gen_struct_value_addr(cg, field_value)) {
@@ -12299,11 +12295,10 @@ static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
         AstNode* e = lit->children[i];
         int off = sym->offset + i * el;
         if (est) {
-            const char* vt = e->type == AST_STRUCT_LITERAL ? e->struct_type : struct_value_type(cg, e);
+            const char* vt = struct_value_type(cg, e);
             if (!vt || strcmp(vt, est->name)) {
                 char found[160];
-                if (vt) snprintf(found, sizeof found, "%s", vt);
-                else found_spelling(cg, e, found, (int)sizeof found);
+                value_spelling(cg, e, found, (int)sizeof found);
                 diag_error(e->line, e->col, "element %d: expected %s, found %s", i, est->name, found);
                 continue;
             }
@@ -12449,9 +12444,10 @@ static char* expr_struct_type(Codegen* cg, AstNode* n) {
         return ptr ? NULL : t;
     }
     if (n->type == AST_FIELD_ACCESS && n->child_count == 1 && n->name) {
-        // An array field [P; N] still answers P here, so a whole-struct copy
-        // (`h.ps = q`, `let t: P = h.ps`, `sum(h.ps)`) is its first element, as
-        // before 0.45.3; only its fields are refused (obj_record_type).
+        // An array field [P; N] answers P here, the type at its address. As a
+        // value (`h.ps = q`, `let t: P = h.ps`, `sum(h.ps)`) it is refused by
+        // struct_value_type (0.45.4; before, its first element), and its
+        // fields by obj_record_type.
         StructField* f = access_field(cg, n);
         if (f && f->type_name && f->type_name[0] != '*' && is_record(cg, f->type_name))
             return f->type_name;
@@ -12608,9 +12604,18 @@ static int gen_struct_addr(Codegen* cg, AstNode* n) {
     return 0;
 }
 
-// The struct a value is, counting `*q` with q: *T. NULL if it is not one.
+// The struct a value is: the one test of "this value is a P" for a copy, an
+// argument and a field or element of a literal. A literal, `*q` with q: *T,
+// or a struct with an address (expr_struct_type). An array field [P; N] is not
+// a P (0.45.4; before, a copy took its first element). NULL if it is not one.
 static const char* struct_value_type(Codegen* cg, AstNode* n) {
-    if (n && n->type == AST_DEREF && n->child_count == 1) {
+    if (!n) return NULL;
+    if (n->type == AST_STRUCT_LITERAL) return n->struct_type;
+    if (n->type == AST_FIELD_ACCESS) {
+        StructField* f = access_field(cg, n);
+        if (f && f->array_len > 0) return NULL;
+    }
+    if (n->type == AST_DEREF && n->child_count == 1) {
         VTy p = expr_ty(cg, n->children[0]);
         if (p.kind != VK_PTR) return NULL;
         // The name in the type table: p.disp ends with this function.
@@ -12622,8 +12627,17 @@ static const char* struct_value_type(Codegen* cg, AstNode* n) {
     return expr_struct_type(cg, n);
 }
 
-// Address of the bytes of a struct value in rax, counting `*q`. 0 if none.
+// Address of the bytes of a struct value in rax: `*q`, a literal (built in a
+// zeroed temporary of this frame) or a struct with an address. 0 if none, or
+// for a literal in a function without a frame (literal_temp_type).
 static int gen_struct_value_addr(Codegen* cg, AstNode* n) {
+    if (n && n->type == AST_STRUCT_LITERAL) {
+        StructType* st = literal_temp_type(cg, n);
+        if (!st) return 0;
+        emit(cg, "    ; struct literal %s\n", n->struct_type);
+        gen_struct_literal_temp(cg, n, st->size);
+        return 1;
+    }
     if (n && n->type == AST_DEREF && n->child_count == 1) {
         if (!struct_value_type(cg, n)) return 0;
         gen_expr(cg, n->children[0]);
@@ -12680,13 +12694,11 @@ static void place_text(AstNode* n, char* buf, int len) {
     append_place(n, buf, len);
 }
 
-// The type of an object, for a message about its fields. An array field and an
-// element of one are spelled from the field: expr_ty reads `h.k` as its element.
+// The type of an object, for a message about its fields. An element of an
+// array field is spelled from the field: expr_ty reads `h.k` as its element.
 static void field_owner_spelling(Codegen* cg, AstNode* obj, char* buf, int len) {
-    StructField* f = obj->type == AST_FIELD_ACCESS ? access_field(cg, obj) : NULL;
     char* et = (obj->type == AST_INDEX && obj->child_count > 0) ? index_elem_type(cg, obj->children[0]) : NULL;
-    if (f && f->array_len > 0 && f->type_name) snprintf(buf, len, "[%s; %d]", f->type_name, f->array_len);
-    else if (et) snprintf(buf, len, "%s", et);
+    if (et) snprintf(buf, len, "%s", et);
     else found_spelling(cg, obj, buf, len);
 }
 
@@ -12808,8 +12820,9 @@ static void emit_elem_store_rcx(Codegen* cg, int elem) {
 }
 
 // Index an embedded [T; N] field. value == NULL loads the element (a struct
-// element leaves its address in rax). Returns 1 when this was an array field,
-// including when the layout or the address cannot be honored.
+// element leaves its address in rax); a whole struct element is copied
+// (gen_struct_assign). Returns 1 when this was an array field, including when
+// the layout or the address cannot be honored.
 static int gen_embedded_array(Codegen* cg, AstNode* field, AstNode* index, AstNode* value) {
     StructField* f = access_field(cg, field);
     int elem, is_struct;
@@ -12819,13 +12832,12 @@ static int gen_embedded_array(Codegen* cg, AstNode* field, AstNode* index, AstNo
         return 1;
     }
     elem = f->size / f->array_len;
-    is_struct = 0;
-    if (f->type_name && f->type_name[0] != '*' && !prim_width(f->type_name) &&
-        typetab_lookup(cg->types, f->type_name))
-        is_struct = 1;
+    is_struct = f->type_name && f->type_name[0] != '*' && !prim_width(f->type_name) &&
+                typetab_lookup(cg->types, f->type_name);
     if (value && is_struct) {
-        diag_error(field->line, field->col, "cannot assign a whole struct element of field '%s'",
-                   field->name ? field->name : "?");
+        AstNode* ik[2] = {field, index};
+        AstNode idx = element_place(field, ik);
+        gen_struct_assign(cg, &idx, value, 0);
         return 1;
     }
     if (value) {
@@ -12868,32 +12880,81 @@ static void emit_copy_mem(Codegen* cg, const char* dst_reg, const char* src_reg,
     }
 }
 
-// Returns 1 if `dst` is a struct value (copied, or diagnosed). 0 if it is not.
-static int gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src) {
-    char* dt = expr_struct_type(cg, dst);
-    if (!dt) return 0;
-    char* st = src ? expr_struct_type(cg, src) : NULL;
-    if (!st || strcmp(dt, st) != 0) {
-        diag_error(dst->line, dst->col, "cannot assign struct '%s' to struct '%s'",
-                   st ? st : "(non-struct)", dt);
-        return 1;
+// What to write instead of src, a value that is not the struct dt: the P it
+// points to, one element of an array field, or a P built from scratch.
+static void struct_source_hint(Codegen* cg, const char* dt, AstNode* src, const char* st,
+                               char* buf, int len) {
+    char from[128];
+    VTy t = expr_ty(cg, src);
+    StructField* f = src->type == AST_FIELD_ACCESS ? access_field(cg, src) : NULL;
+    place_text(src, from, sizeof from);
+    if (!st && t.kind == VK_PTR && !strcmp(after_star(t.disp), dt))
+        snprintf(buf, len, "copy the struct it points to with '*%s'", from);
+    else if (f && f->array_len > 0 && f->type_name && !strcmp(f->type_name, dt))
+        snprintf(buf, len, "it is an array of %s; copy one element: %s[i]", dt, from);
+    else if (st)
+        snprintf(buf, len, "%s and %s are different structs; build one: %s { ... }", st, dt, dt);
+    else
+        snprintf(buf, len, "use a value of type %s: a literal %s { ... }, another %s, or *p with p: *%s", dt, dt, dt, dt);
+}
+
+// The type of a value, for a message: its struct, or what found_spelling says.
+static void value_spelling(Codegen* cg, AstNode* v, char* buf, int len) {
+    const char* st = struct_value_type(cg, v);
+    if (st) snprintf(buf, len, "%s", st);
+    else found_spelling(cg, v, buf, len);
+}
+
+// `let dst: P = src` (init) or `dst = src` where src is not a P.
+static void diag_struct_source(Codegen* cg, AstNode* dst, const char* dt, AstNode* src, int init) {
+    char target[128], found[160], hint[320];
+    place_text(dst, target, sizeof target);
+    value_spelling(cg, src, found, sizeof found);
+    struct_source_hint(cg, dt, src, struct_value_type(cg, src), hint, sizeof hint);
+    if (init)
+        diag_error(dst->line, dst->col, "cannot initialize '%s' of type %s with %s; %s", target, dt, found, hint);
+    else
+        diag_error(dst->line, dst->col, "cannot assign %s to '%s' of type %s; %s", found, target, dt, hint);
+}
+
+// `let dst: P = src` (init) or `dst = src`, where dst is a struct: a local, a
+// global, a field or an element (0.45.4). src is any P (struct_value_type: a
+// name, `*q`, a literal, a call, an element or a field) and its bytes are
+// copied, exactly the struct's size. Anything else is an error that says what
+// to write. Before, `*q` and a literal were refused with a wrong message in
+// `dst = src`, and in a `let` they, an integer and a pointer left dst as the
+// frame held it, with no message. An array field [P; N] is not a destination.
+static void gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src, int init) {
+    const char* dt = struct_value_type(cg, dst);
+    const char* st = struct_value_type(cg, src);
+    StructType* sty;
+    if (!dt) {
+        char what[128], ty[160], found[160];
+        place_text(dst, what, sizeof what);
+        found_spelling(cg, dst, ty, sizeof ty);
+        value_spelling(cg, src, found, sizeof found);
+        diag_error(dst->line, dst->col, "cannot assign %s to '%s' of type %s; assign one element: %s[i] = ...",
+                   found, what, ty, what);
+        return;
     }
-    StructType* sty = typetab_lookup(cg->types, dt);
-    int sz = sty && sty->size > 0 ? sty->size : 0;
-    if (!gen_struct_addr(cg, src)) {
+    if (!st || strcmp(dt, st)) {
+        diag_struct_source(cg, dst, dt, src, init);
+        return;
+    }
+    sty = typetab_lookup(cg->types, (char*)dt);
+    if (!gen_struct_value_addr(cg, src)) {
         diag_error(src->line, src->col, "cannot copy this struct value");
-        return 1;
+        return;
     }
     emit(cg, "    push rax\n");
-    if (!gen_struct_addr(cg, dst)) {
+    if (!gen_struct_value_addr(cg, dst)) {
         emit(cg, "    pop rax\n");
         diag_error(dst->line, dst->col, "cannot copy this struct value");
-        return 1;
+        return;
     }
     emit(cg, "    mov rcx, rax\n");
     emit(cg, "    pop rbx\n");
-    emit_copy_mem(cg, "rcx", "rbx", sz);
-    return 1;
+    emit_copy_mem(cg, "rcx", "rbx", sty && sty->size > 0 ? sty->size : 0);
 }
 
 // *volatile T: width and signedness of one pointee access. 0 if not volatile.
@@ -13603,12 +13664,7 @@ static int assign_index(Codegen* cg, AstNode* n) {
 static int assign_direct(Codegen* cg, AstNode* n) {
     if (!o2_hosted() || !n || n->type != AST_ASSIGN || !n->name) return 0;
     if (!n->children || n->child_count < 1 || !n->children[0]) return 0;
-    AstNode dst;
-    memset(&dst, 0, sizeof dst);
-    dst.type = AST_IDENT;
-    dst.name = n->name;
-    dst.line = n->line;
-    dst.col = n->col;
+    AstNode dst = assigned_name(n);
     if (expr_struct_type(cg, &dst)) return 0;
     Symbol* sym = symtab_lookup_symbol(cg->symtab, n->name);
     const char* rr = local_reg(sym);
@@ -14407,12 +14463,13 @@ static void gen_struct_return(Codegen* cg, AstNode* src, StructType* st) {
         }
         gen_expr(cg, src->children[0]);
     } else {
-        char* got = expr_struct_type(cg, src);
+        const char* got = struct_value_type(cg, src);
         if (!got || strcmp(got, st->name)) {
-            VTy gt = expr_ty(cg, src);
+            char found[160];
+            found_spelling(cg, src, found, sizeof found);
             // `a + b` of two structs in a generic copy already said why.
             if (!(src->flags & AF_DIAG))
-                mismatch(src, "return value", st->name, gt.disp[0] ? gt.disp : "untyped");
+                mismatch(src, "return value", st->name, found);
             return;
         }
         if (!gen_struct_addr(cg, src)) {
@@ -15308,14 +15365,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
             return;
         }
         if (n->name) {
-            AstNode dst;
-            memset(&dst, 0, sizeof(dst));
-            dst.type = AST_IDENT;
-            dst.name = n->name;
-            dst.line = n->line;
-            dst.col = n->col;
-            if (expr_struct_type(cg, &dst)) {
-                gen_struct_assign(cg, &dst, n->children[0]);
+            AstNode dst = assigned_name(n);
+            if (struct_value_type(cg, &dst)) {
+                gen_struct_assign(cg, &dst, n->children[0], 0);
                 return;
             }
         }
@@ -15784,17 +15836,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
         {
             char* et = array_elem_type_name(cg, arr);
             if (et && et[0] != '*' && is_record(cg, et)) {
-                AstNode idx;
-                AstNode* ik[2];
-                memset(&idx, 0, sizeof(idx));
-                idx.type = AST_INDEX;
-                idx.line = n->line;
-                idx.col = n->col;
-                ik[0] = arr;
-                ik[1] = index_expr;
-                idx.children = ik;
-                idx.child_count = 2;
-                gen_struct_assign(cg, &idx, value_expr);
+                AstNode* ik[2] = {arr, index_expr};
+                AstNode idx = element_place(n, ik);
+                gen_struct_assign(cg, &idx, value_expr, 0);
                 return;
             }
             if (et) check_types(value_expr, "", ty_from_spelled(cg, et), expr_ty(cg, value_expr));
@@ -16243,7 +16287,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 fk[0] = obj;
                 fld.children = fk;
                 fld.child_count = 1;
-                gen_struct_assign(cg, &fld, value_expr);
+                gen_struct_assign(cg, &fld, value_expr, 0);
                 return;
             }
         }
@@ -19618,32 +19662,20 @@ void gen_stmt(Codegen* cg, AstNode* n) {
                 symtab_add_struct(cg->symtab, n->name, n->struct_type, st->size);
 
                 if (n->child_count > 0) {
-                    StructType* cs = call_return_struct(cg, n->children[0]);
-                    if (cs) {
-                        if (strcmp(cs->name, n->struct_type))
-                            mismatch(n->children[0], "", n->struct_type, cs->name);
-                        else
-                            gen_struct_call_into(cg, n->children[0],
-                                                 cg->symtab->symbols[cg->symtab->count - 1].offset);
-                    } else if (n->children[0]->type == AST_STRUCT_LITERAL) {
-                        AstNode* lit = n->children[0];
-                        if (lit->struct_type && strcmp(lit->struct_type, n->struct_type))
-                            mismatch(lit, "", n->struct_type, lit->struct_type);
-                        else {
-                            g_lit_let = 1;
-                            gen_expr(cg, lit);
-                            g_lit_let = 0;
-                        }
-                    } else if (!expr_struct_type(cg, n->children[0])) {
-                        gen_expr(cg, n->children[0]);
+                    // A call or a literal of this struct is built in the local
+                    // itself; any other value is copied or refused.
+                    AstNode* init = n->children[0];
+                    StructType* cs = call_return_struct(cg, init);
+                    if (cs && !strcmp(cs->name, n->struct_type)) {
+                        gen_struct_call_into(cg, init, cg->symtab->symbols[cg->symtab->count - 1].offset);
+                    } else if (init->type == AST_STRUCT_LITERAL &&
+                               (!init->struct_type || !strcmp(init->struct_type, n->struct_type))) {
+                        g_lit_let = 1;
+                        gen_expr(cg, init);
+                        g_lit_let = 0;
                     } else {
-                        AstNode dst;
-                        memset(&dst, 0, sizeof(dst));
-                        dst.type = AST_IDENT;
-                        dst.name = n->name;
-                        dst.line = n->line;
-                        dst.col = n->col;
-                        gen_struct_assign(cg, &dst, n->children[0]);
+                        AstNode dst = assigned_name(n);
+                        gen_struct_assign(cg, &dst, init, 1);
                     }
                 }
                 return;

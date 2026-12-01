@@ -1,7 +1,7 @@
-tests/errors/sret_let.lap:13:16: error: expected P, found Q
+tests/errors/sret_let.lap:13:9: error: cannot initialize 'p' of type P with Q; Q and P are different structs; build one: P { ... }
      13 |     let p: P = mk();
-        |                ^
-tests/errors/sret_let.lap:15:7: error: cannot assign struct 'Q' to struct 'P'
+        |         ^
+tests/errors/sret_let.lap:15:7: error: cannot assign Q to 'r' of type P; Q and P are different structs; build one: P { ... }
      15 |     r = mk();
         |       ^
 2 errors, compilation failed

@@ -1,0 +1,34 @@
+tests/errors/memfix_struct_init.lap:19:9: error: cannot initialize 't1' of type P with i64; use a value of type P: a literal P { ... }, another P, or *p with p: *P
+     19 |     let t1: P = 5;
+        |         ^
+tests/errors/memfix_struct_init.lap:20:9: error: cannot initialize 't2' of type P with *P; copy the struct it points to with '*pp'
+     20 |     let t2: P = pp;
+        |         ^
+tests/errors/memfix_struct_init.lap:21:9: error: cannot initialize 't3' of type P with i64; use a value of type P: a literal P { ... }, another P, or *p with p: *P
+     21 |     let t3: P = num();
+        |         ^
+tests/errors/memfix_struct_init.lap:22:9: error: cannot initialize 't4' of type P with Q; Q and P are different structs; build one: P { ... }
+     22 |     let t4: P = q;
+        |         ^
+tests/errors/memfix_struct_init.lap:23:9: error: cannot initialize 't5' of type P with [P; 2]; it is an array of P; copy one element: h.ps[i]
+     23 |     let t5: P = h.ps;
+        |         ^
+tests/errors/memfix_struct_init.lap:25:7: error: cannot assign i64 to 'c' of type P; use a value of type P: a literal P { ... }, another P, or *p with p: *P
+     25 |     c = 5;
+        |       ^
+tests/errors/memfix_struct_init.lap:26:7: error: cannot assign *P to 'c' of type P; copy the struct it points to with '*pp'
+     26 |     c = pp;
+        |       ^
+tests/errors/memfix_struct_init.lap:27:9: error: cannot assign *P to 'h.p' of type P; copy the struct it points to with '*pp'
+     27 |     h.p = pp;
+        |         ^
+tests/errors/memfix_struct_init.lap:28:10: error: cannot assign i64 to 'a[i]' of type P; use a value of type P: a literal P { ... }, another P, or *p with p: *P
+     28 |     a[i] = 5;
+        |          ^
+tests/errors/memfix_struct_init.lap:29:7: error: cannot assign Q to 'h.ps[i]' of type P; Q and P are different structs; build one: P { ... }
+     29 |     h.ps[i] = q;
+        |       ^
+tests/errors/memfix_struct_init.lap:30:10: error: cannot assign P to 'h.ps' of type [P; 2]; assign one element: h.ps[i] = ...
+     30 |     h.ps = src;
+        |          ^
+11 errors, compilation failed

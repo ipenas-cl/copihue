@@ -1,0 +1,77 @@
+// `dst = e` with dst a struct copies any P (0.45.4): `*p` and a literal into a
+// local, a global, a field, an element of an array and an element of an array
+// field, also in a loop. Before, `*p` and a literal on the right were refused
+// with "cannot assign struct '(non-struct)' to struct 'P'", and `h.ps[i] = e`
+// with "cannot assign a whole struct element of field 'ps'". The slots start
+// with the -1 that dirty() leaves, so a copy that is missing shows; the guards
+// around each destination must stay 77.
+struct P { x: i64, y: i64 }
+struct H { n: i64, p: P, ps: [P; 2], tail: i64 }
+
+let g: P;
+
+fn dirty() -> i64 {
+    let junk: [i64; 64];
+    let i: i64 = 0;
+    while (i < 64) {
+        junk[i] = -1;
+        i = i + 1;
+    }
+    return junk[63];
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn run(src: *P) -> i64 {
+    let before: i64 = 77;
+    let c: P;
+    let h: H;
+    let a: [P; 3];
+    let after: i64 = 77;
+    let i: i64 = 1;
+    h.n = 77;
+    h.tail = 77;
+    c = *src;
+    show(c.x * 10 + c.y);
+    g = *src;
+    show(g.x * 10 + g.y);
+    h.p = *src;
+    show(h.p.x * 10 + h.p.y);
+    a[i] = *src;
+    show(a[1].x * 10 + a[1].y);
+    h.ps[i] = *src;
+    show(h.ps[1].x * 10 + h.ps[1].y);
+    c = P { x: 1, y: 2 };
+    show(c.x * 10 + c.y);
+    g = P { y: 3 };
+    show(g.x * 10 + g.y);
+    h.p = P { x: 4 };
+    show(h.p.x * 10 + h.p.y);
+    a[i] = P { x: 5, y: 6 };
+    show(a[1].x * 10 + a[1].y);
+    h.ps[0] = P { x: 2, y: 9 };
+    show(h.ps[0].x * 10 + h.ps[0].y);
+    let s: i64 = 0;
+    let k: i64 = 0;
+    while (k < 3) {
+        c = *src;
+        a[k] = P { x: k, y: c.y };
+        s = s + c.x * 100 + a[k].x * 10 + a[k].y;
+        src.y = src.y + 1;
+        k = k + 1;
+    }
+    show(s);
+    show(before + after + h.n + h.tail);
+    return 0;
+}
+
+fn main() -> i32 {
+    let src: P = P { x: 7, y: 8 };
+    dirty();
+    run(&src);
+    return 0;
+}

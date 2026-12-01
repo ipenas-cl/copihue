@@ -1,0 +1,32 @@
+// A struct is initialized or assigned only with a value of that struct (0.45.4).
+// Before, `let t: P = 5`, `let t: P = pp` (pp: *P) and `let t: P = f()` with f
+// returning i64 compiled and left t as the frame held it; `let t: P = h.ps` and
+// `h.ps = q` (ps: [P; 2]) took the first element; and the assignments said
+// "cannot assign struct '(non-struct)' to struct 'P'" with no way out.
+struct P { x: i64, y: i64 }
+struct Q { x: i64, y: i64 }
+struct H { n: i64, p: P, ps: [P; 2] }
+
+fn num() -> i64 { return 5; }
+
+fn main() -> i32 {
+    let src: P = P { x: 7, y: 8 };
+    let pp: *P = &src;
+    let q: Q;
+    let h: H;
+    let a: [P; 2];
+    let i: i64 = 1;
+    let t1: P = 5;
+    let t2: P = pp;
+    let t3: P = num();
+    let t4: P = q;
+    let t5: P = h.ps;
+    let c: P;
+    c = 5;
+    c = pp;
+    h.p = pp;
+    a[i] = 5;
+    h.ps[i] = q;
+    h.ps = src;
+    return 0;
+}
