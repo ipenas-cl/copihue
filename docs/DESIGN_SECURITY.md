@@ -1,6 +1,6 @@
 # Diseño: seguridad (errores que no se pueden confundir con datos)
 
-**Estado: propuesta, con una parte implementada.** Desde **0.45.2** el compilador aplica la mitad de R2 que toca a los argumentos struct (§3, R2); el resto de este documento (la otra mitad de R2, R1, R3–R6) sigue siendo solo documentación. 0.45.3 no cambia ninguna regla de este documento: cierra caminos que daban un valor falso o perdían una escritura sin aviso (`&P { ... }`, un campo de algo que no es struct; [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, puntos 4, 16, 17 y 19). Corte de referencia del análisis: Copihue **0.44.8** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`; `main` en `95d3f7a`). Cada regla está marcada **Implementado** (el compilador ya lo hace, con la prueba que lo muestra) o **Propuesta** (no existe; aquí solo se describe).
+**Estado: propuesta, con una parte implementada.** Desde **0.45.2** el compilador aplica la mitad de R2 que toca a los argumentos struct (§3, R2); el resto de este documento (la otra mitad de R2, R1, R3–R6) sigue siendo solo documentación. 0.45.4 aplica R2 también al struct como destino (`let t: P = e`, `t = e`; §3, R2). 0.45.3 no cambia ninguna regla de este documento: cierra caminos que daban un valor falso o perdían una escritura sin aviso (`&P { ... }`, un campo de algo que no es struct; [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, puntos 4, 16, 17 y 19). Corte de referencia del análisis: Copihue **0.44.8** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`; `main` en `95d3f7a`). Cada regla está marcada **Implementado** (el compilador ya lo hace, con la prueba que lo muestra) o **Propuesta** (no existe; aquí solo se describe).
 
 Lo que este documento afirma del compilador se comprobó en el código y con programas de prueba compilados con `-S` a `-O0` y `-O2` (§2). La máquina donde se verificó es macOS y no ejecuta ELF de Linux: nada de lo de abajo se ejecutó, salvo el propio compilador. No se afirma ninguna velocidad.
 
@@ -141,7 +141,7 @@ Recuento usado abajo: una copia instrumentada del bootstrap, solo en `build/s19/
 
 ### R2. "Bloqueado" y "falló" son tipos distintos; compararlos no compila
 
-**Implementado para enums y, desde 0.45.2, para el argumento struct. Propuesta para `==` entre structs.**
+**Implementado para enums, desde 0.45.2 para el argumento struct y desde 0.45.4 para el struct como destino (`let`, `=`). Propuesta para `==` entre structs.**
 
 - **Hoy:** si "bloqueado" es `Shadow::Locked` y "falló" es `Crypt::TooLong(n)`, no hay `==` posible entre ellos ni con un `*u8` (§2.4, `t18_sshole_enum.lap`). Un enum de una variante sirve de newtype nominal (§2.6). Desde 0.45.2 un struct de un campo también, como argumento.
 - **Implementado (0.45.2): el argumento struct es nominal.** Un parámetro `h: Hash` toma un `Hash` y nada más; un parámetro `p: *Hash` toma un puntero, nunca un struct (pregunta abierta 8: sí, R2 lo cubre). Cada mensaje dice cómo corregir:
@@ -153,7 +153,8 @@ Recuento usado abajo: una copia instrumentada del bootstrap, solo en `build/s19/
   - `argument 1 of 'first': expected *P, found P; declare it first (let t: P = ...) and pass &t` (un literal). Desde 0.45.3 `first(&P { ... })` también vale: `&P { ... }` es la dirección de un slot propio del frame, que vive hasta que la función retorna (antes no emitía dirección; en un loop y en `return` es error).
 
   Vive donde se tipan los argumentos, `check_struct_arg` en `check_user_args` (no en `check_types`, que también tipa `let`, asignaciones y `return`: ahí un struct usado como valor sigue siendo su dirección, `let x: i64 = p` compila). Prueba: `tests/errors/memfix_arg_type.lap`, rechazada en cada modo por `tests/memfix/run.sh`.
-- **Falta:** `h == k` entre structs compila y compara direcciones.
+- **Implementado (0.45.4): el struct como destino es nominal.** `let t: Hash = e` y `t = e` con `t` un struct (local, global, campo, elemento) toman un `Hash` y copian sus bytes; un puntero, un entero, otro struct o un campo arreglo `[Hash; N]` entero son error con el arreglo (`cannot initialize 't' of type Hash with Locked; Locked and Hash are different structs; build one: Hash { ... }`, `... with *Hash; copy the struct it points to with '*p'`). La misma función (`struct_value_type`) decide el argumento de arriba, un campo de un literal y el `return` de un struct. Antes, en un `let`, un `*p`, un puntero o un entero dejaban `t` sin iniciar, sin aviso ([DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, punto 25). Prueba: `tests/errors/memfix_struct_init.lap`, `tests/lang/struct_copy_let.lap`, `struct_copy_assign.lap`.
+- **Falta:** `h == k` entre structs compila y compara direcciones, y un struct usado como escalar (`let x: i64 = p`) sigue siendo su dirección.
 - **Cómo, en el bootstrap C (lo que falta):**
   - En `gen_expr`, un `AST_COMPARE` cuyo operando es un struct (local, global o campo; no un arreglo) da `a struct is not a scalar; compare the fields`, con el mismo estilo que `an enum is not a scalar; match it` (`copihue.c:14069`). `&h == &k` sigue valiendo: es comparar punteros, y se escribe a propósito.
   - En el compilador en Copihue, la misma regla (y la del argumento) vive en el módulo de chequeo que S3 porta; la igualdad con el C cubre los `.err` de las pruebas de error.
@@ -230,7 +231,7 @@ Recuento usado abajo: una copia instrumentada del bootstrap, solo en `build/s19/
 | Corte | Qué | Cuándo |
 |---|---|---|
 | Parche | `malloc`/`vec_push` contra `-errno`; mensaje del tope de 128 `str` | En cualquier momento; son errores de implementación. |
-| SEC-1 | R2 (argumento struct nominal: **implementado en 0.45.2**; `==` entre structs es error: pendiente), R3 (enum descartado es error; `let _`): pendiente | Después de S1, antes de S2. |
+| SEC-1 | R2 (argumento struct nominal: **implementado en 0.45.2**; struct como destino de `let` y `=`: **implementado en 0.45.4**; `==` entre structs es error: pendiente), R3 (enum descartado es error; `let _`): pendiente | Después de S1, antes de S2. |
 | SEC-2 | R6 (`ct_eq`) | En cualquier momento; antes de cualquier código que compare secretos. |
 | S2 en adelante | R1 y R5 como reglas del compilador en Copihue | Con S2. |
 | Biblioteca | R4, R5, tipo `Secret` | Con la primera biblioteca que maneje credenciales; `Secret` después de S1 y SEC-1. |
