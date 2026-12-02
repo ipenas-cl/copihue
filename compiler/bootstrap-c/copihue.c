@@ -10294,9 +10294,10 @@ static void emit_index_check(Codegen* cg, const char* reg, AstNode* ix, int coun
 static void place_text(AstNode* n, char* buf, int len);
 
 // A constant index of arr, a [elem; n] array field (0.45.4), global array
-// (0.45.6) or local array being stored into (0.45.7), is in [0, n); an error
-// that gives the valid range if not. *is_const tells the caller that the
-// run-time check is not needed. Any other index is checked at run time.
+// (0.45.6) or local array (a store, 0.45.7; a read and &a[k], 0.45.8), is in
+// [0, n); an error that gives the valid range if not, also in unsafe and
+// without --checked. *is_const tells the caller that the run-time check is
+// not needed. Any other index is checked at run time.
 static int const_index_ok(AstNode* arr, const char* elem, int n, AstNode* index, int* is_const) {
     long long k = 0;
     char what[128];
@@ -10318,8 +10319,9 @@ static int const_index_ok(AstNode* arr, const char* elem, int n, AstNode* index,
 // out of [0, count) is an error, a constant in range needs nothing, any other
 // index is emit_index_check's unless the loop proves it. A global array
 // (0.45.6; before, a global was not checked at all and g[i] past the end read
-// or wrote the next global) and the store into a local array (0.45.7; before,
-// a[i] = v of integers or pointers wrote past the array in the frame).
+// or wrote the next global), the store into a local array (0.45.7; before,
+// a[i] = v of integers or pointers wrote past the array in the frame), and
+// its read and &a[i] (0.45.8; before, a constant was checked at run time).
 static void emit_array_index_check(Codegen* cg, AstNode* arr, const char* elem, int count,
                                    AstNode* ix, const char* reg, int skip_neg) {
     int is_const;
@@ -11633,10 +11635,9 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             // Bounds checking for address-of, against the declared length.
             // Before 0.45.1 an array of integers was checked against its slot
             // count / 8 (0 for fewer than 8 elements), so &a[1] always trapped.
-            // The check of a[i]: at hosted -O2 the trap is out of the hot
-            // path (0.45.7; before, in line), and an array of length 0 has
-            // no element to point to (before, it was not checked).
-            emit_index_check(cg, "rax", var->children[1], local_array_len(sym), 0);
+            // The check of a[i] = v (0.45.8; before, a constant out of range
+            // was checked when the program ran, not refused).
+            emit_local_index_check(cg, arr, sym, var->children[1], "rax", 0);
 
             // Address: rbp + offset + index * stride, the element size that
             // a[i] reads with. Before 0.45.1 an array of u8, i16 or i32 used 8.
@@ -12054,7 +12055,6 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         // It's a real array - do bounds checking
         // Determine element size from type_name
         int elem_size = 8;  // Default to 8 bytes (i64)
-        int array_count = local_array_len(sym);
         int is_struct = 0;
 
         if (sym->type_name) {
@@ -12076,13 +12076,13 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             }
         }
 
-        // Bounds checking. idxreg is non-NULL only at hosted -O2; the rax
-        // text is what -O0 and freestanding already emit. An array of length
-        // 0 has no element to read (before 0.45.7 it was not checked at all).
+        // Bounds checking, the check of a[i] = v (0.45.8; before, a constant
+        // out of range was checked when the program ran, not refused). idxreg
+        // is non-NULL only at hosted -O2; the rax text is what -O0 and
+        // freestanding already emit.
         const char* breg = idxreg ? idxreg : "rax";
-        if (!loop_proves_index(n->children[1], array_count))
-            emit_index_check(cg, breg, n->children[1], array_count,
-                             g_nonneg_reg && !strcmp(g_nonneg_reg, breg));
+        emit_local_index_check(cg, arr, sym, n->children[1], breg,
+                               g_nonneg_reg && !strcmp(g_nonneg_reg, breg));
 
         // base + index*scale in one instruction when the element size is a
         // legal SIB scale. Otherwise the historical imul/rbx sequence.

@@ -1,0 +1,40 @@
+tests/errors/memfix_local_read.lap:18:11: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     18 |     t = a[3];
+        |           ^
+tests/errors/memfix_local_read.lap:19:16: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     19 |     t = show(a[3]);
+        |                ^
+tests/errors/memfix_local_read.lap:20:11: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     20 |     if (a[3] == 1) { t = 2; }
+        |           ^
+tests/errors/memfix_local_read.lap:21:11: error: index 2 is out of range for s of type [P; 2]; the valid indices are 0 to 1
+     21 |     t = s[2].x;
+        |           ^
+tests/errors/memfix_local_read.lap:22:22: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     22 |     let p: *i64 = &a[3];
+        |                      ^
+tests/errors/memfix_local_read.lap:23:22: error: index 2 is out of range for s of type [P; 2]; the valid indices are 0 to 1
+     23 |     let q: *i64 = &s[2].x;
+        |                      ^
+tests/errors/memfix_local_read.lap:24:20: error: index 2 is out of range for s of type [P; 2]; the valid indices are 0 to 1
+     24 |     let r: *P = &s[2];
+        |                    ^
+tests/errors/memfix_local_read.lap:25:11: error: index -1 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     25 |     t = a[-1];
+        |           ^
+tests/errors/memfix_local_read.lap:26:15: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     26 |     t = a[1 + 2];
+        |               ^
+tests/errors/memfix_local_read.lap:27:11: error: index 4 is out of range for b of type [u8; 4]; the valid indices are 0 to 3
+     27 |     t = b[4];
+        |           ^
+tests/errors/memfix_local_read.lap:28:11: error: index 2 is out of range for c of type [i32; 2]; the valid indices are 0 to 1
+     28 |     t = c[2];
+        |           ^
+tests/errors/memfix_local_read.lap:29:22: error: index 2 is out of range for ps of type [*i64; 2]; the valid indices are 0 to 1
+     29 |     let u: *i64 = ps[2];
+        |                      ^
+tests/errors/memfix_local_read.lap:30:20: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     30 |     unsafe { t = a[3]; }
+        |                    ^
+13 errors, compilation failed

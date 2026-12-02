@@ -1,0 +1,33 @@
+// A constant index out of range of a local array is a compile error with the
+// valid range when the element is read or its address is taken (0.45.8), as
+// for a store since 0.45.7 and for a global or an array field; also inside
+// unsafe. Before, a[3] of an [i64; 3] in an expression, an argument, a
+// condition or &a[3] compiled and stopped the program when it ran.
+struct P { x: i64, y: i64 }
+
+fn show(v: i64) -> i64 { return v; }
+
+fn main() -> i64 {
+    let a: [i64; 3];
+    let b: [u8; 4];
+    let c: [i32; 2];
+    let ps: [*i64; 2];
+    let s: [P; 2];
+    let t: i64 = 0;
+    a[0] = 1;
+    t = a[3];
+    t = show(a[3]);
+    if (a[3] == 1) { t = 2; }
+    t = s[2].x;
+    let p: *i64 = &a[3];
+    let q: *i64 = &s[2].x;
+    let r: *P = &s[2];
+    t = a[-1];
+    t = a[1 + 2];
+    t = b[4];
+    t = c[2];
+    let u: *i64 = ps[2];
+    unsafe { t = a[3]; }
+    t = a[2] + b[3] + c[1] + s[1].y;
+    return t + p[0] + q[0] + r.x + u[0];
+}

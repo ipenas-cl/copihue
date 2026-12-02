@@ -1070,7 +1070,8 @@ fi
 # assigns the slice (three jae .Lslice_trap_). for x in, for i in 0..s.len,
 # for i in 0..4 on an array of at least 4 elements, s.ptr[i], and unsafe
 # add none. One shorter array keeps the local-array trap (three mentions of
-# one .Lbounds_error_). unsafe { a[9] } adds none. --freestanding and --flat
+# one .Lbounds_error_). unsafe { a[i] } adds none (a constant out of range,
+# a[9], is a compile error since 0.45.8, unsafe or not). --freestanding and --flat
 # omit the slice trap and the local-array trap, and do not emit syscall,
 # unless --checked, which brings both back.
 slice_traps() { grep -c 'jae \.Lslice_trap_' "$1" || true; }

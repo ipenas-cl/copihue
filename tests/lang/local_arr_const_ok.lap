@@ -1,0 +1,56 @@
+// A constant index in range of a local array (0.45.8: no check at run time,
+// as for a global or an array field) reads the element and gives its address:
+// a[k] in an expression, an argument and a condition, &a[k] written through,
+// a field of an element of structs, k folded from 1 + 1, and u8, i32 and
+// pointer elements. The locals declared around the arrays keep their values.
+struct P { x: i64, y: i64 }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn put(p: *i64, v: i64) -> i64 {
+    *p = v;
+    return 0;
+}
+
+fn main() -> i32 {
+    let before: i64 = 11;
+    let a: [i64; 3];
+    let b: [u8; 4];
+    let c: [i32; 2];
+    let s: [P; 2];
+    let x: i64 = 40;
+    let ps: [*i64; 2];
+    let after: i64 = 22;
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    b[0] = 4;
+    b[3] = 5;
+    c[0] = 6;
+    c[1] = 7;
+    s[0].x = 8;
+    s[1].y = 9;
+    ps[1] = &x;
+    show(a[0] + a[2]);
+    if (a[2] == 3) { show(a[1]); }
+    show(a[1 + 1]);
+    show(b[0] + b[3]);
+    show(c[1]);
+    show(s[1].y);
+    show(*ps[1]);
+    let p: *i64 = &a[2];
+    *p = 30;
+    show(a[2]);
+    put(&s[0].x, 80);
+    show(s[0].x);
+    put(&a[0], 10);
+    show(a[0]);
+    show(before);
+    show(after);
+    show(x);
+    return 0;
+}
