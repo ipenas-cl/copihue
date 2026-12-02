@@ -1,4 +1,4 @@
-# Copihue Language Reference (v0.45.4)
+# Copihue Language Reference (v0.45.10)
 
 This document describes the language that `copihue` accepts today. Anything not listed here is not supported.
 Planned features are in the README roadmap.
@@ -55,7 +55,7 @@ One `copihue` invocation, imports included, is still one assembly unit: one ELF,
 | `i32`, `u32` | 4 bytes |
 | `i64`, `u64` | 8 bytes |
 | `*T` | pointer, 8 bytes |
-| `[T; N]` | fixed array of N elements of T |
+| `[T; N]` | fixed array of N elements of T; T is not an array (0.45.10, see Arrays of arrays) |
 | `[]T` | slice: a pointer and an `i64` length, 16 bytes |
 | `str` | the same 16 bytes as `[]u8` |
 | `enum Name` | tag `i64` at offset 0, payload from offset 8, size rounded up to 8 |
@@ -334,7 +334,7 @@ fn sum(a, b) { return a + b; }      // both parameters and the result are i64
   ```
 
   The touch is `or qword [rsp], 0`: it reads and writes the same value back, so a page that is not mapped (or not writable) faults, and one that is mapped keeps its contents. The last `or` touches the lowest word of the frame, so two probes are never more than 4096 bytes apart. `N` is a multiple of 16, so `rsp` stays aligned. A frame under 4096 bytes is unchanged: the single `sub rsp, __frame_F` and the same bytes as 0.44.1 (the 404 programs of `tests/`, `tests/lang`, `tests/basic`, `tests/types` and `examples/` that have no frame of 4096 or more build to identical executables at `-O0` and `-O2`; the 4 that differ do have one). The calling convention and the preserved registers do not change; `r11` is the loop counter. It is a scratch register that no caller passes a value in, and in the `interrupt fn` and `syscall fn` prologues it is already saved. It is the same in hosted, `--freestanding`, `--flat` and `--axe2` code at `-O0` and `-O2` (`-c` objects take the same text), and there is no option to turn it off. The probe only helps if something faults: a stack with no unmapped guard page runs through the frame as before. The threshold is on `N`, not on the size of the locals: a local array takes 8 bytes per element in this compiler, so `[u8; 8192]` gives `N = 65616` and `[u8; 256]` gives `N = 2128`. A frame of 4096 bytes or more pays one loop iteration per page; that has not been measured, and nothing is claimed about its speed.
-- The type after `->` may be any type: a name (`i64`, `Point`), a pointer (`*u8`, `*mut u8`, `*volatile mut u8`, `**u8`), `own *T`, or an array (`[u8; 4]`, `[*u8; 2]`). `volatile` and `mut` may appear in either order after `*`. A missing piece is `expected a type, found '...'`. An integer or pointer `return` is checked against that type (see Type checking). An array return type is parsed and is not checked. `-> Struct` returns the bytes through the same hidden pointer as an enum (see Returning a struct). `-> []T` and `-> str` return through the same hidden pointer (see Returning and storing a slice). `-> vec T` is rejected. `-> Enum` returns the bytes through a hidden pointer in `rdi` (see Enums). `return` of an enum from a non-enum function is `an enum cannot be returned`. `-> own *T` moves; see Vectors and owning pointers. A scalar still comes back in `rax`. The same form compiles in hosted, `--freestanding`, and `--flat` code, except `own *T`, which is hosted-only.
+- The type after `->` may be a name (`i64`, `Point`), a pointer (`*u8`, `*mut u8`, `*volatile mut u8`, `**u8`), `own *T`, a slice or `str`. `volatile` and `mut` may appear in either order after `*`. A missing piece is `expected a type, found '...'`. An integer or pointer `return` is checked against that type (see Type checking). An array is not a return type (0.45.10): `-> [i64; 3]` is `a function cannot return an array ([i64; 3]); return a struct with an [i64; 3] field (struct R { a: [i64; 3] } and fn g() -> R), or take a pointer from the caller (fn g(out: *i64)) and fill it`, also for `extern fn` and a trait method; before, it was parsed and not checked, and the function returned one integer in `rax` (see Arrays of arrays). `-> Struct` returns the bytes through the same hidden pointer as an enum (see Returning a struct). `-> []T` and `-> str` return through the same hidden pointer (see Returning and storing a slice). `-> vec T` is rejected. `-> Enum` returns the bytes through a hidden pointer in `rdi` (see Enums). `return` of an enum from a non-enum function is `an enum cannot be returned`. `-> own *T` moves; see Vectors and owning pointers. A scalar still comes back in `rax`. The same form compiles in hosted, `--freestanding`, and `--flat` code, except `own *T`, which is hosted-only.
 - A parameter with no `: T` is `i64`. A function with no `->` returns `i64`. An explicit annotation still wins. This is the same default as an untyped integer `let`, not a guess from later uses. `fn sumar(datos, n)` does not make `datos` a pointer because the body indexes it: `datos[0]` is `cannot index 'datos': it is not an array or a pointer`. A use of `datos[i]` or `*datos` does not fix `*u8` versus `*i64`: a narrower integer still type-checks in a wider destination, `i8` and `u8` are the same pointer width, and `*p` of a non-volatile pointer is a 64-bit load that does not reveal the pointee. A field through that parameter does not pick a struct either. Declare the pointer. `let x = e` still infers `i64` from an integer, including a narrow load, and the pointer type from a pointer. It does not infer a struct, except from a call that returns one (`let p = make()`, see Returning a struct) or a literal; any other struct value is an error that asks for the type (0.45.5, see Struct values).
 - A name is visible from its `let` to the end of the block that contains it. `{ ... }` is a block, and so is the body of `if`, `while`, and `for`. A nested block may declare the same name again (the inner one hides the outer one until the inner block ends). Declaring it twice in the same block is `redeclaration of 'name' in the same block`. Parameters belong to the function body, so `fn f(b: i64) { let b = 1; ... }` is that error. `for (let i = 0; ...)` scopes `i` to the loop. Using a name after its block, with no outer declaration, is `use of undeclared variable 'name'`.
 - A struct parameter (`r: Rect`) is passed by value: the callee gets its own copy (see Passing a struct). A pointer parameter (`r: *Rect`) refers to the caller's struct; use `r->field`.
@@ -1041,7 +1041,7 @@ fn main() -> i32 {
 }
 ```
 
-prints `16`. A negative length or one that is not a constant keeps its own error (`an array length must be from 1 to 2147483647`, before 0.45.8 `from 0 to`; `an array length must be a constant integer expression`). The cost of the checks, with the same programs built with and without them: [BENCH_BOUNDS.md](BENCH_BOUNDS.md).
+prints `16`. A negative length or one that is not a constant keeps its own error (`an array length must be from 1 to 2147483647`, before 0.45.8 `from 0 to`; `an array length uses ...`, which names what is not a constant, since 0.45.10, see Constants). The cost of the checks, with the same programs built with and without them: [BENCH_BOUNDS.md](BENCH_BOUNDS.md).
 
 `a[i] += v`, `a[i] -= v`, `a[i]++` and `a[i]--` are not in the language: compound assignment applies to a variable only, and on an element it is refused (`elem_compound_bad.lap`, `a[i] += 5;` on line 5):
 
@@ -1123,6 +1123,127 @@ Before 0.45.1 a local array of integers was checked against its slot count divid
 
 `p->f[i]` reads the element as `p.f[i]` does: the field through the pointer, then the element at the width of its type (`p->f[i].y` reads that field of a struct element). Before 0.45.1 it crashed the compiler. `->` still needs a local pointer on its left: `g->f[i]` with a global `g` is `'->f' needs a variable of pointer-to-struct type on the left`, as `g->n` is.
 
+### Arrays of arrays
+
+An array element is an integer, a pointer or a struct, not an array (0.45.10). `[[i64; 3]; 2]` is an error at the inner type, in every place a type is written: a local, a global, a struct field, a cast, a pointer (`*[[T; M]; N]`), a slice, a `vec`, a type argument, an enum field. One error per type, with no second one from the place. Before 0.45.10 it compiled as `[i64; 2]` (16 bytes): the inner length was dropped, `n[1] = 5` wrote and printed 5, a global `g[i]` was checked against 2 instead of 6, a field `m: [[i64; 2]; 3]` had 3 elements, and `n[1][2] = 5` was `the assignment target is not assignable: the pointee type of this expression is unknown` (finding 49 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7). `grid.lap`:
+
+```copihue
+fn main() -> i32 {
+    let n: [[i64; 3]; 2];
+    n[1] = 5;
+    return 0;
+}
+```
+
+```
+grid.lap:2:13: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      2 |     let n: [[i64; 3]; 2];
+        |             ^
+1 error, compilation failed
+```
+
+A use such as `n[1][2] = 5` after that declaration adds its own error (`the expression has type i64, not a pointer`), since the declaration is kept as `[i64; 6]`. `[[i64; 0]; 2]` is `an array of arrays ([[i64; 0]; 2]) is not supported, and this one has no elements; declare one array with a length of at least 1 ([i64; N])`, and three levels are one error at the innermost pair. A parameter keeps its own message: `an array parameter is a pointer or a slice; use *T or []T`.
+
+The two fixes. An array of structs with an array field: both indexes are checked, `i` against 2 and `j` against 3 (in hosted code and with `--checked`), local or global. This prints `12` and `101`:
+
+```copihue
+struct Row { c: [i64; 3], }
+
+let gr: [Row; 2];
+
+fn main() -> i32 {
+    let n: [Row; 2];
+    let i: i64 = 1;
+    let j: i64 = 2;
+    n[i].c[j] = 12;
+    gr[0].c[1] = 101;
+    print_int(n[i].c[j]);
+    println("");
+    print_int(gr[0].c[1]);
+    println("");
+    return 0;
+}
+```
+
+One array of `N * M` elements, indexed as `n[i * M + j]`: the index is checked against `N * M`, so a `j` past `M - 1` reaches the next row without a trap; only past the last row does it trap. This prints `12` and `101`:
+
+```copihue
+let g: [i64; 6];
+
+fn main() -> i32 {
+    let n: [i64; 6];
+    let i: i64 = 1;
+    let j: i64 = 2;
+    n[i * 3 + j] = 12;
+    g[0 * 3 + 1] = 101;
+    print_int(n[i * 3 + j]);
+    println("");
+    print_int(g[1]);
+    println("");
+    return 0;
+}
+```
+
+**A pointer to an array and a cast to an array (0.45.10).** `*[i64; 3]` compiled as a pointer with the length dropped, and `p[2]` read one byte at `p + 2`. It is `a pointer to an array (*[i64; 3]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length` (`ptrarr.lap`, `fn third(p: *[i64; 3]) -> i64 { return p[2]; }`, at 1:14). Fix: `fn third(p: *i64) -> i64 { return p[2]; }` called with `&a[0]`, or `fn third(s: []i64) -> i64 { return s[2]; }` called with `s` from `let s: []i64 = a;`, whose index is checked. `x as [u8; 4]` compiled as `x as u8`; it is `a cast to an array ([u8; 4]) is not supported; cast to a pointer to its element (as *u8) and index it`.
+
+**An array is not a return type (0.45.10).** `fn three() -> [i64; 3]` compiled and returned one integer in `rax` (`tests/lang/ptr_return.lap` had `-> [u8; 4]` returning 4 and `-> [*u8; 2]` returning 2). `ret.lap`:
+
+```copihue
+fn three() -> [i64; 3] {
+    return 0;
+}
+fn main() -> i32 { return 0; }
+```
+
+```
+ret.lap:1:15: error: a function cannot return an array ([i64; 3]); return a struct with an [i64; 3] field (struct R { a: [i64; 3] } and fn g() -> R), or take a pointer from the caller (fn g(out: *i64)) and fill it
+      1 | fn three() -> [i64; 3] {
+        |               ^
+1 error, compilation failed
+```
+
+Fix: return a struct with the array as a field (it comes back through the hidden pointer, see Returning a struct); this prints `3`:
+
+```copihue
+struct R { a: [i64; 3], }
+
+fn three() -> R {
+    let r: R;
+    r.a[0] = 1;
+    r.a[1] = 2;
+    r.a[2] = 3;
+    return r;
+}
+
+fn main() -> i32 {
+    let r: R = three();
+    print_int(r.a[2]);
+    println("");
+    return 0;
+}
+```
+
+or take a pointer from the caller and fill it; this prints `3`:
+
+```copihue
+fn three(out: *i64) -> i64 {
+    out[0] = 1;
+    out[1] = 2;
+    out[2] = 3;
+    return 0;
+}
+
+fn main() -> i32 {
+    let a: [i64; 3];
+    three(&a[0]);
+    print_int(a[2]);
+    println("");
+    return 0;
+}
+```
+
+`extern fn f() -> [i64; 3];` (with `-c`) and a trait method `fn f(a: Self) -> [i64; 3]` are the same error. Tests: `tests/errors/memfix_arr2_local.lap`, `memfix_arr2_global.lap`, `memfix_arr2_field.lap`, `memfix_arr2_zero.lap`, `memfix_arr2_use.lap`, `memfix_arr2_cast.lap`, `memfix_arr_ptr.lap`, `memfix_arr_cast.lap`, `memfix_ret_arr_i64.lap`, `memfix_ret_arr_u8.lap`, `memfix_ret_arr_ptr.lap` (refused in every way the compiler builds by `tests/memfix/run.sh`), `array_nested_more.lap`, `array_param_nested.lap`, `array_ret_extern.lap`, `array_ret_trait.lap`; the fixes in `tests/lang/arr2_flat.lap`, `arr2_rows.lap`, `arr_ret_rewrite.lap` and the traps in `arr2_rows_oob.lap`, `arr2_rows_oob_global.lap`, `arr2_flat_oob.lap` (golden written by hand, run by the CI); and `tests/memfix/kernel_arr2.lap`, which runs both fixes and both return rewrites under QEMU with `--checked` and makes the inner index of a local and of a global `[Row; 2]`, and the index of a flat array, end in `ud2` (`UD6OK`).
+
 ### Constants
 
 ```copihue
@@ -1140,7 +1261,35 @@ fn fill() -> i64 {
 
 `const NAME = expr;` names an integer known at compile time. It is not a variable: it has no address, no storage and no type of its own (it is an untyped integer, like a literal). The parser folds it into a number at every use, so `-S` shows `mov rax, 8`, never the name, and `-O0` and `-O2` agree. The value is an expression of integer literals, character literals, other constants, parentheses, `+ - * / %`, `<< >>`, `& | ^`, unary `- ~ !`, comparisons and `&&` `||` (comparisons and logic give 0 or 1). Arithmetic wraps in 64 bits. Calls, variables, `sizeof` and casts are not constant expressions.
 
-Where it is accepted: wherever an expression is, and in an array length (`[T; N]`, `[T; N * 2 + 1]`, also `[u8; 0x10]`) in a `let`, a struct field or a cast.
+Where it is accepted: wherever an expression is, and in an array length (`[T; N]`, `[T; N * 2 + 1]`, also `[u8; 0x10]`) in a `let`, a global or a struct field.
+
+**What is not a constant is named (0.45.10).** A value or an array length that uses something else is an error at that thing's column (not at the start of the value) that says what it is and how to fix it. `c54.lap`:
+
+```copihue
+const SLOTS = PAGES + 1;
+fn main() -> i32 { return 0; }
+```
+
+```
+c54.lap:1:15: error: the value of a constant uses 'PAGES', which is not declared; declare it with const PAGES = <integer>
+      1 | const SLOTS = PAGES + 1;
+        |               ^
+1 error, compilation failed
+```
+
+Fix: `const PAGES = 4;` above or below it; then `print_int(SLOTS); println("");` prints `5`. The other forms, with the same file name for each:
+
+| The value uses | The message |
+|---|---|
+| a global, a `let`, a parameter or a `for` variable (`let base: i64 = 4; const SLOTS = base * 2;`) | `c54g.lap:2:15: error: the value of a constant uses 'base', which is a variable, not a const; a constant's value can use only integer literals and other consts: declare it as const base = 4` (the variable's own literal; `<integer>` when it has none) |
+| a call (`fn four() -> i64 { return 4; } const SLOTS = four() + 1;`) | `c54f.lap:2:15: error: the value of a constant calls 'four', which runs only when the program runs; a constant's value can use only integer literals and other consts: write the value as a number or as another const` |
+| a function without a call (`const S = four;`) | `the value of a constant uses 'four', which is a function, not a const; a constant's value can use only integer literals and other consts` |
+| a struct or enum name (`const S = P;`) | `the value of a constant uses 'P', which is a type, not a value; ...` |
+| `sizeof(P)`, `offsetof(P, x)` | `the value of a constant uses sizeof, which is known only after the constants; a constant's value can use only integer literals and other consts: write the number, or compute it in the initializer of a global (let size: i64 = sizeof(...);)` |
+| a string, a cast, `&x`, a field, an index, `*p` | `the value of a constant uses a string literal; ...`, `... uses a cast to 'u8'; ...`, `... uses an address (&x); ...`, `... uses a field access; ...`, `... uses an index expression; ...`, `... uses a pointer dereference; ...` |
+| `m::K` that is not a constant of module `m` | `the value of a constant uses 'm::K', which is not a const of module 'm'; declare it there with pub const K = <integer>` |
+
+An array length says `an array length uses ...; an array length can use only integer literals and other consts: ...` (`let n: i64 = 3; let a: [i64; n];` is `an array length uses 'n', which is a variable, not a const; an array length can use only integer literals and other consts: declare it as const n = 3`). Whether a name is a variable, a function or a type is read from the declarations in the constant's file (`let`, a parameter, `for`, `fn`, `struct`, `enum`). The value is still folded by the same evaluator as before; only the message changed. Before 0.45.10 each of these was `the value of a constant must be a constant integer expression` (or `an array length must be a constant integer expression`) at the start of the value (finding 54 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7). The initializer of a global keeps its message, with the same words for the same forms (`the initializer of global 'g' is not a constant expression: the name 'BASE', which is not a const`, see Initializers of globals): `sizeof`, `offsetof` and integer casts fold there.
 
 A module-level constant can be used above its declaration, as a function can (0.45.9): in a function, in an array length (local, global or a struct field), in the initializer of a global, in a constant index, and in the value of another constant, in any order. That holds across the files of one command (`copihue a.lap b.lap`: `a.lap` may use a constant of `b.lap`), for two files concatenated into one, and for a module's `pub const` used above the `import` that brings it in. Before 0.45.9 a use above the declaration was `use of undeclared variable 'MAP_OK'` (in a function) or `... must be a constant integer expression` (a length or another constant's value). This compiles and prints `11`:
 
@@ -1173,7 +1322,7 @@ A parameter, a `let`, a loop variable or a `match` binding inside a function may
 
 A constant at module level lasts to the end of the file; in a file with `module m;` it is `m`'s, and `pub const SIZE = 6;` makes it reachable as `m::SIZE` from other files (without `pub`: `constant 'm::SIZE' is private to its module`). A constant inside a function lasts to the end of its block. A flat file's constants are in the flat namespace, like its functions and globals.
 
-Errors, all at compile time: `the value of a constant must be a constant integer expression` (a variable or a call in the value), `the value of a constant divides by zero`, `constant 'N' is already declared` (same scope, or a function-level one that would hide a module-level one declared above it; one declared further down is hidden, as by a `let`), `'N' is a constant; a variable cannot reuse its name` (a `let`, global or local, or a parameter with that name), `cannot assign to a constant` (`N = 3;`, `N += 1;`, `N++;`), `an array length must be a constant integer expression` and `an array length must be from 1 to 2147483647` (0.45.8; before, `from 0 to`, and a length of 0 compiled; now it is `array 'z' of type [i64; 0] has no elements: ...`, see Local arrays), and `align() does not apply to a constant`. `const` is a contextual word: `const NAME =` starts a declaration, and a variable that happens to be called `const` still works. Tests: `tests/lang/const.lap` and `const_mod.lap` (expected output written by hand and **not run**: this Mac does not execute Linux ELF; the assembly was read, and the CI runs them), `tests/errors/const_bad.lap`, `const_private.lap` and `const_align.lap`. A constant used above its declaration (0.45.9): `tests/lang/const_later.lap` (every form above, and the locals that hide one; golden written by hand), `tests/memfix/kernel_const_late.lap` (two files concatenated into one, run under QEMU with and without `--checked`), the two-file command and the use above an `import` in `tests/memfix/run.sh`, and `tests/errors/memfix_const_cycle.lap`, `memfix_const_self.lap`, `memfix_const_cycle3.lap`, `memfix_const_bad_use.lap` and `memfix_const_name.lap`.
+Errors, all at compile time: `the value of a constant uses ...` and `... calls ...` (something that is not a constant, named, above; before 0.45.10, `the value of a constant must be a constant integer expression`), `the value of a constant divides by zero`, `constant 'N' is already declared` (same scope, or a function-level one that would hide a module-level one declared above it; one declared further down is hidden, as by a `let`), `'N' is a constant; a variable cannot reuse its name` (a `let`, global or local, or a parameter with that name), `cannot assign to a constant` (`N = 3;`, `N += 1;`, `N++;`), `an array length uses ...` (before 0.45.10, `an array length must be a constant integer expression`) and `an array length must be from 1 to 2147483647` (0.45.8; before, `from 0 to`, and a length of 0 compiled; now it is `array 'z' of type [i64; 0] has no elements: ...`, see Local arrays), and `align() does not apply to a constant`. `const` is a contextual word: `const NAME =` starts a declaration, and a variable that happens to be called `const` still works. Tests: `tests/lang/const.lap` and `const_mod.lap` (expected output written by hand and **not run**: this Mac does not execute Linux ELF; the assembly was read, and the CI runs them), `tests/errors/const_bad.lap`, `const_private.lap` and `const_align.lap`. A constant used above its declaration (0.45.9): `tests/lang/const_later.lap` (every form above, and the locals that hide one; golden written by hand), `tests/memfix/kernel_const_late.lap` (two files concatenated into one, run under QEMU with and without `--checked`), the two-file command and the use above an `import` in `tests/memfix/run.sh`, and `tests/errors/memfix_const_cycle.lap`, `memfix_const_self.lap`, `memfix_const_cycle3.lap`, `memfix_const_bad_use.lap` and `memfix_const_name.lap`. What is not a constant (0.45.10): `tests/errors/memfix_const_undeclared.lap`, `memfix_const_global.lap`, `memfix_const_call.lap`, `memfix_const_param.lap`, `memfix_const_fn_name.lap`, `memfix_const_type.lap`, `memfix_const_string.lap`, `memfix_const_cast.lap`, `memfix_const_sizeof.lap`, `memfix_const_addr.lap`, `memfix_const_field.lap` and `memfix_const_len_var.lap`, refused in every way the compiler builds by `tests/memfix/run.sh`.
 
 ### Initializers of globals
 
@@ -1517,7 +1666,7 @@ A `u8`, `u16`, `u32`, `i8`, `i16`, or `i32` operator still truncates to that typ
 
 Scalar locals and globals still occupy 8-byte slots when they live in memory. Struct fields occupy their real width. Hosted `-O2` may keep a scalar local in `r12`–`r15`, or in `r10`/`r11` when no call is in its live range; the mask or sign-extend is applied before the value is written to that register or to the slot, and again after a narrow operator. That truncation uses the destination register's own low half, including a call argument in `rdi`, `rsi`, `rdx`, `rcx`, `r8`, or `r9` (`movsxd rdi, edi`, not `eax`). A struct field, a store through a pointer, and an array element write only the real width. A load of a `u8`/`u16`/`u32` field zero-extends. A load of an `i8`/`i16`/`i32` field sign-extends.
 
-Not checked: indirect calls, comparisons as a type error, bitwise mixes of pointers, `mut` used as a permission, and array return types (a struct return type is checked since 0.45.0, see Returning a struct). A struct used as a value is its address: `a == b` between two structs compares the addresses, not the fields, and `let x: i64 = p` stores the address of `p`. A call argument (0.45.2, see Passing a struct) and a struct destination (0.45.4, see Struct values) are the exceptions, and so is a struct literal or a call that returns a struct given to a `let` or a variable that is not that struct (0.45.6: a compile error, see Struct values). An untyped `let x = e` infers `i64` from an integer, including a narrow load, the pointer type from a pointer, and an address from `malloc`. It does not infer a struct onto that slot, except from a call that returns one (`let p = make()`) or a literal (`let p = Point { ... }`); any other struct value (`*pp`, a name, an element, a field) is `'u' needs a type: the value is a struct Point; write 'let u: Point = *pp;'` (0.45.5, see Struct values). An omitted parameter type and an omitted `->` are `i64`. That default is not inferred from a use: indexing an untyped parameter does not make it `*i64`. An expression the compiler cannot type is accepted.
+Not checked: indirect calls, comparisons as a type error, bitwise mixes of pointers, and `mut` used as a permission (a struct return type is checked since 0.45.0, see Returning a struct; an array return type is an error since 0.45.10, see Arrays of arrays). A struct used as a value is its address: `a == b` between two structs compares the addresses, not the fields, and `let x: i64 = p` stores the address of `p`. A call argument (0.45.2, see Passing a struct) and a struct destination (0.45.4, see Struct values) are the exceptions, and so is a struct literal or a call that returns a struct given to a `let` or a variable that is not that struct (0.45.6: a compile error, see Struct values). An untyped `let x = e` infers `i64` from an integer, including a narrow load, the pointer type from a pointer, and an address from `malloc`. It does not infer a struct onto that slot, except from a call that returns one (`let p = make()`) or a literal (`let p = Point { ... }`); any other struct value (`*pp`, a name, an element, a field) is `'u' needs a type: the value is a struct Point; write 'let u: Point = *pp;'` (0.45.5, see Struct values). An omitted parameter type and an omitted `->` are `i64`. That default is not inferred from a use: indexing an untyped parameter does not make it `*i64`. An expression the compiler cannot type is accepted.
 
 ## Built-ins (hosted mode)
 

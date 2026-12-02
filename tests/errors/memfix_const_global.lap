@@ -1,0 +1,10 @@
+// The value of a constant that uses a global (0.45.10): the message says it is a variable and
+// shows the const to declare instead, with the global's value.
+let base: i64 = 4;
+const SLOTS = base * 2;
+
+fn main() -> i32 {
+    print_int(SLOTS);
+    println("");
+    return 0;
+}

@@ -1,0 +1,4 @@
+tests/errors/memfix_arr_ptr.lap:3:14: error: a pointer to an array (*[i64; 3]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+      3 | fn third(p: *[i64; 3]) -> i64 {
+        |              ^
+1 error, compilation failed

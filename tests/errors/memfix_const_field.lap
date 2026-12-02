@@ -1,0 +1,9 @@
+// The value of a constant that reads a field (0.45.10), at the start of p.x.
+struct P { x: i64, }
+
+let p: P;
+const X = p.x;
+
+fn main() -> i32 {
+    return 0;
+}

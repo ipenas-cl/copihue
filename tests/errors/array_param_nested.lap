@@ -1,0 +1,9 @@
+// A parameter that is an array of arrays keeps the parameter's own message (an array parameter is a
+// pointer or a slice), once: the array of arrays is not named a second time (0.45.10).
+fn f(x: [[i64; 2]; 2]) -> i64 {
+    return 0;
+}
+
+fn main() -> i64 {
+    return f(0);
+}

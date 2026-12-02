@@ -1,0 +1,4 @@
+tests/errors/array_ret_trait.lap:2:34: error: a function cannot return an array ([i64; 3]); return a struct with an [i64; 3] field (struct R { a: [i64; 3] } and fn g() -> R), or take a pointer from the caller (fn g(out: *i64)) and fill it
+      2 | trait Fill { fn fill(a: Self) -> [i64; 3] }
+        |                                  ^
+1 error, compilation failed

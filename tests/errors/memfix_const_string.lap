@@ -1,0 +1,6 @@
+// The value of a constant that is a string literal (0.45.10).
+const NAME = "abc";
+
+fn main() -> i32 {
+    return 0;
+}

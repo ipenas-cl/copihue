@@ -1,0 +1,7 @@
+// An array of arrays used as one (0.45.10): the declaration's error comes first, at the inner type.
+// Before, n[1][2] = 5 said only "the pointee type of this expression is unknown".
+fn main() -> i32 {
+    let n: [[i64; 3]; 2];
+    n[1][2] = 5;
+    return 0;
+}

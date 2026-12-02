@@ -1,0 +1,7 @@
+// The value of a constant that takes an address (0.45.10).
+let g: i64 = 1;
+const AT = &g;
+
+fn main() -> i32 {
+    return 0;
+}

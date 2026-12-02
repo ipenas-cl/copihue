@@ -1,0 +1,4 @@
+tests/errors/memfix_const_param.lap:3:18: error: the value of a constant uses 'n', which is a variable, not a const; a constant's value can use only integer literals and other consts: declare it as const n = <integer>
+      3 |     const MORE = n + 1;
+        |                  ^
+1 error, compilation failed

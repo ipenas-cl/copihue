@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.4** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.10** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,7 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
-- Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle ([REFERENCE](docs/REFERENCE.md), Constants, and below).
+- Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle; a value that uses something that is not a constant is an error that names it (0.45.10) ([REFERENCE](docs/REFERENCE.md), Constants, and below).
 - Global initializers: a constant integer expression (`let p: i64 = 0 - 1;`, `let m: u32 = 1 << 31;`, `let k: i64 = N * 4 + 2;`) is folded into `.data`; anything else is an error on the `let` ([REFERENCE](docs/REFERENCE.md), Initializers of globals).
 - Slices `[]T` with bounds-checked indexing in hosted code, `for x in s`, `unsafe { }`, and `str` as a `[]u8` ([DESIGN_SLICES](docs/DESIGN_SLICES.md), [DESIGN_STRINGS](docs/DESIGN_STRINGS.md)).
 - Structs and slices as values (0.45.0): `fn f() -> Point`, `-> str` and `-> []T` return the value through a destination the caller passes in `rdi` (the enum convention), and `str` / `[]T` can be struct fields (`struct Tok { kind: i64, text: str, line: i32 }`) with `.len`, checked `[i]`, `==`, assignment and whole-struct copies. Returning a view of the callee's own frame (a local array, a local `vec`, `&local`) is a compile error where the compiler can see it. Before 0.45.0 a returned struct was the address of the callee's dead frame. Details: [docs/DESIGN_SELFHOST_S1.md](docs/DESIGN_SELFHOST_S1.md).
@@ -74,7 +74,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Enums with data and exhaustive `match`, `Option<T>`, `Result<T, E>` and `?` ([DESIGN_ENUMS](docs/DESIGN_ENUMS.md), [DESIGN_ERRORS](docs/DESIGN_ERRORS.md)).
 - Generics by monomorphization and traits without vtables ([DESIGN_GENERICS](docs/DESIGN_GENERICS.md), [DESIGN_TRAITS](docs/DESIGN_TRAITS.md)).
 - Atomics, `fence`, and hosted threads (`thread_spawn`, `thread_join`, `sched_setaffinity`) without libc.
-- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5); the bound of a global array, and a struct literal or call given to a `let` of another type (0.45.6); the bound of a store `a[i] = v` into a local array of integers or pointers (0.45.7); a constant index past the end of a local array that is read or whose address is taken, and an array of length 0, are compile errors (0.45.8).
+- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5); the bound of a global array, and a struct literal or call given to a `let` of another type (0.45.6); the bound of a store `a[i] = v` into a local array of integers or pointers (0.45.7); a constant index past the end of a local array that is read or whose address is taken, and an array of length 0, are compile errors (0.45.8); an array of arrays, a pointer to an array, a cast to an array and an array return type, which compiled as a type other than the one written, are compile errors that say how to write them (0.45.10, below).
 
 ### Structs: the rules (0.45.2 to 0.45.8)
 
@@ -616,6 +616,155 @@ cycle.lap:1:7: error: constant 'A' depends on itself: A -> B -> A; give one of t
 
 Fix: give one of them a value that does not use the other (`const B = 4;`: the program prints `5`). `const N = N * 2;` is `constant 'N' depends on itself: N -> N; give it a value that does not use 'N'`. Where a constant with an error is used (an array of that length, another constant, an index) nothing more is reported; before 0.45.9 it counted as 0 and an array of that length was a second error. A parameter, `let`, loop variable or `match` binding may take the name of a constant declared further down, and inside its block it is the local, as before. A function or a global with the name of a constant is an error in either order (`'status' is a constant; a function cannot reuse its name`); before 0.45.9 a function with that name compiled and `status` silently meant the constant. Details: [REFERENCE](docs/REFERENCE.md), Constants.
 
+### What a constant's value can use (0.45.10)
+
+The value of a `const` and an array length are integer literals, character literals and other constants, with the operators. Anything else is an error that names what is not a constant, at its column, and says how to fix it. `c54.lap`:
+
+```
+const SLOTS = PAGES + 1;
+fn main() -> i32 { return 0; }
+```
+
+```
+c54.lap:1:15: error: the value of a constant uses 'PAGES', which is not declared; declare it with const PAGES = <integer>
+      1 | const SLOTS = PAGES + 1;
+        |               ^
+1 error, compilation failed
+```
+
+Fix: declare it. This prints `5`:
+
+```
+const PAGES = 4;
+const SLOTS = PAGES + 1;
+fn main() -> i32 {
+    print_int(SLOTS);
+    println("");
+    return 0;
+}
+```
+
+A variable (a global, a `let`, a parameter, a `for` variable) is `c54g.lap:2:15: error: the value of a constant uses 'base', which is a variable, not a const; a constant's value can use only integer literals and other consts: declare it as const base = 4` (for `let base: i64 = 4; const SLOTS = base * 2;`; the `4` is the variable's own literal, `<integer>` when it has none). A call is `c54f.lap:2:15: error: the value of a constant calls 'four', which runs only when the program runs; a constant's value can use only integer literals and other consts: write the value as a number or as another const`. A function or a struct named without a call, a string, a cast, `sizeof`, `&x`, a field and an index have their own words; an array length says the same with `an array length` (`let a: [i64; n];` with `n` a variable: `an array length uses 'n', which is a variable, not a const; ...`). Before 0.45.10 every one of them was `the value of a constant must be a constant integer expression` (or `an array length must be ...`) at the start of the value, without saying which name. The initializer of a global keeps its message (`the initializer of global 'g' is not a constant expression: the name 'BASE', which is not a const`). Details: [REFERENCE](docs/REFERENCE.md), Constants.
+
+### Arrays of arrays and array return types (0.45.10)
+
+An array whose element is an array (`[[i64; 3]; 2]`) is an error, wherever the type is written: a local, a global, a struct field, a cast, a pointer, a slice, a `vec`, a type argument, an enum field. Before 0.45.10 it compiled as `[i64; 2]`: the inner length was dropped, `n[1] = 5` wrote and printed 5, a global's index was checked against 2 instead of 6, and `n[1][2] = 5` said only that the pointee type was unknown. `grid.lap`:
+
+```
+fn main() -> i32 {
+    let n: [[i64; 3]; 2];
+    n[1] = 5;
+    return 0;
+}
+```
+
+```
+grid.lap:2:13: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      2 |     let n: [[i64; 3]; 2];
+        |             ^
+1 error, compilation failed
+```
+
+The two fixes the message gives. An array of structs, whose two indexes are both checked (`i` against 2, `j` against 3); this prints `12` and `101`:
+
+```
+struct Row { c: [i64; 3], }
+
+let gr: [Row; 2];
+
+fn main() -> i32 {
+    let n: [Row; 2];
+    let i: i64 = 1;
+    let j: i64 = 2;
+    n[i].c[j] = 12;
+    gr[0].c[1] = 101;
+    print_int(n[i].c[j]);
+    println("");
+    print_int(gr[0].c[1]);
+    println("");
+    return 0;
+}
+```
+
+Or one array of 6 elements, indexed as `n[i * 3 + j]`; the index is checked against 6, the whole array, so `j` past 2 lands in the next row without a trap. This prints `12` and `101`:
+
+```
+let g: [i64; 6];
+
+fn main() -> i32 {
+    let n: [i64; 6];
+    let i: i64 = 1;
+    let j: i64 = 2;
+    n[i * 3 + j] = 12;
+    g[0 * 3 + 1] = 101;
+    print_int(n[i * 3 + j]);
+    println("");
+    print_int(g[1]);
+    println("");
+    return 0;
+}
+```
+
+A pointer to an array, `*[i64; 3]`, compiled as a pointer whose length was dropped and whose `p[2]` read one byte; it is `a pointer to an array (*[i64; 3]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length`. A cast to an array, `x as [u8; 4]`, compiled as `x as u8`; it is `a cast to an array ([u8; 4]) is not supported; cast to a pointer to its element (as *u8) and index it`. A parameter keeps its own message, also for an array of arrays: `an array parameter is a pointer or a slice; use *T or []T`.
+
+A function cannot return an array. `fn three() -> [i64; 3]` compiled before 0.45.10 and returned one integer in `rax`. `ret.lap`:
+
+```
+fn three() -> [i64; 3] {
+    return 0;
+}
+fn main() -> i32 { return 0; }
+```
+
+```
+ret.lap:1:15: error: a function cannot return an array ([i64; 3]); return a struct with an [i64; 3] field (struct R { a: [i64; 3] } and fn g() -> R), or take a pointer from the caller (fn g(out: *i64)) and fill it
+      1 | fn three() -> [i64; 3] {
+        |               ^
+1 error, compilation failed
+```
+
+Fix: a struct with the array as a field, returned by value (this prints `3`):
+
+```
+struct R { a: [i64; 3], }
+
+fn three() -> R {
+    let r: R;
+    r.a[0] = 1;
+    r.a[1] = 2;
+    r.a[2] = 3;
+    return r;
+}
+
+fn main() -> i32 {
+    let r: R = three();
+    print_int(r.a[2]);
+    println("");
+    return 0;
+}
+```
+
+or a pointer from the caller (this prints `3`):
+
+```
+fn three(out: *i64) -> i64 {
+    out[0] = 1;
+    out[1] = 2;
+    out[2] = 3;
+    return 0;
+}
+
+fn main() -> i32 {
+    let a: [i64; 3];
+    three(&a[0]);
+    print_int(a[2]);
+    println("");
+    return 0;
+}
+```
+
+The same holds for `extern fn` and a trait method. This can break code that built before: an array of arrays, `*[T; N]`, `as [T; N]` and `-> [T; N]` no longer compile (in the suite only `tests/lang/ptr_return.lap` had them, two `-> [T; N]` that returned an integer; see [CHANGELOG.md](CHANGELOG.md) 0.45.10). Details: [REFERENCE](docs/REFERENCE.md), Arrays of arrays.
+
 ## Kernels
 
 `--flat ADDR` emits a raw image, `--flat ADDR --elf` emits it as an ELF64 executable with named sections, `--boot` emits a 512-byte boot sector, and `bits 16` / `bits 32` functions allow the real-mode and protected-mode stages. [AtomicOS](https://github.com/ipenas-cl/AtomicOS) is built this way. Some of this runs under QEMU in `make test` (`tests/boot`, `tests/usermode`, `tests/link`) and some is only assembled; [docs/KERNELS.md](docs/KERNELS.md) and [docs/STATUS.md](docs/STATUS.md) say which.
@@ -636,6 +785,8 @@ interrupt fn ud(frame: *InterruptFrame) {
 ```
 
 `tests/memfix/kernel_ud.lap` is that kernel in full; under QEMU it makes three checks fail (a local array, a global array, a slice), finds `0F 0B` at each saved RIP, inside the function that failed, and prints `UD6OK`. Without a handler for vector 6 the `#UD` becomes a triple fault and the machine resets (under QEMU the kernel starts again). Before 0.45.9 the trap was the Linux one, a `write` of `Array bounds error` and an `exit` through `syscall`: in a kernel that `syscall` raised `#UD` on itself, or, with `EFER.SCE` on, jumped to the kernel's own `IA32_LSTAR` handler as a system call nobody made. Hosted programs keep the text and exit code 1. Details: [REFERENCE](docs/REFERENCE.md), Bounds traps in a kernel.
+
+**The QEMU kernels of the suite fit in 8192 bytes (0.45.10).** Their boot sector (`tests/usermode/boot.lap`, `tests/ctx/boot.lap`) reads 16 sectors after itself to 0x8000; a larger kernel would run cut off. The harness of `tests/pic/run.sh` copies 6144 bytes of its payload, and that is its limit. Every disk of the suite is made by `tests/lib/kernel_image.sh`, which reads the sector count from the boot sector's `mov al, 16` and refuses a larger image with its size, for example `tests/sret/kernel.lap --checked -O0: the kernel image is 8901 bytes, 709 more than the 8192 bytes (16 sectors) the boot sector reads; build it with -O2, split the test, or raise the sectors the boot sector reads (mov al, 16 after mov ah, 0x02 in tests/usermode/boot.lap; the pad follows it; at most 17 fit on the first track of the floppy)` (that kernel, built by 0.45.8). Above 90 % it prints a warning with the size. Details: [docs/KERNELS.md](docs/KERNELS.md).
 
 ## Performance, measured
 

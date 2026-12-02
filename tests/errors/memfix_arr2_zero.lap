@@ -1,0 +1,6 @@
+// An array of arrays whose inner length is 0 (0.45.10): one error, the array of arrays, which says
+// it has no elements. Before, [[i64; 0]; 2] compiled (as [i64; 2]), with no "has no elements".
+fn main() -> i32 {
+    let z: [[i64; 0]; 2];
+    return 0;
+}

@@ -1,0 +1,276 @@
+// Flat kernel at 0x8000 for QEMU (0.45.10), built with --checked by tests/memfix/run.sh. An array of
+// arrays ([[i64; 3]; 2]) is an error since 0.45.10; this kernel runs the two rewrites its message
+// gives: an array of structs with an array field (n[i].c[j]) and one flat array (f[i * 3 + j]),
+// local and global. It fills and sums them in range (FAIL3 if a value is wrong), and runs the two
+// rewrites of an array return type (FAIL5 if a value is wrong), then makes three
+// checks fail, each in its own function: the inner index of a local [Row; 2] (n[0].c[3]), the inner
+// index of a global one (gr[0].c[3]) and the index of a flat [i64; 6] (f[2 * 3 + 0]). As in
+// kernel_ud.lap, `ud` is the #UD handler (vector 6): the bytes at the saved RIP must be 0F 0B (FAIL1)
+// and RIP must be in the function whose check failed (FAIL2); gr[1].c[0], which follows gr[0].c[2]
+// in memory, must still hold its value (FAIL4). After the third, COM1 says UD6OK. LEAK means an
+// access past an array went on; FAILV, that another vector was raised.
+
+struct InterruptFrame {
+    rip: i64,
+    cs: i64,
+    rflags: i64,
+    rsp: i64,
+    ss: i64
+}
+
+packed struct IdtEntry {
+    off_lo: u16,
+    sel: u16,
+    ist: u8,
+    typ: u8,
+    off_mid: u16,
+    off_hi: u32,
+    zero: u32
+}
+
+packed struct DescPtr { limit: u16, base: u64 }
+
+struct Row { c: [i64; 3], }
+
+let idt: [IdtEntry; 32];
+let gr: [Row; 2];
+let gf: [i64; 6];
+let stage: i64 = 0;
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn set_gate(n: i64, handler: i64) -> i64 {
+    idt[n].off_lo = (handler & 0xFFFF) as u16;
+    idt[n].sel = 0x08;
+    idt[n].ist = 0;
+    idt[n].typ = 0x8E;
+    idt[n].off_mid = ((handler >> 16) & 0xFFFF) as u16;
+    idt[n].off_hi = (handler >> 32) as u32;
+    idt[n].zero = 0;
+    return 0;
+}
+
+fn stop() -> i64 {
+    while (1) { hlt(); }
+    return 0;
+}
+
+fn leak() -> i64 {
+    serial_putc(76);
+    serial_putc(69);
+    serial_putc(65);
+    serial_putc(75);
+    return stop();
+}
+
+// Both rewrites in range: 0..5 in the rows and 100..105 in the flat arrays, local and global. The
+// sum is 2 * (0 + 1 + 2 + 3 + 4 + 5) + 2 * (100 + ... + 105) = 30 + 1230 = 1260.
+fn in_range() -> i64 {
+    let n: [Row; 2];
+    let f: [i64; 6];
+    let i: i64 = 0;
+    let j: i64 = 0;
+    let s: i64 = 0;
+    while (i < 2) {
+        j = 0;
+        while (j < 3) {
+            n[i].c[j] = i * 3 + j;
+            gr[i].c[j] = i * 3 + j;
+            f[i * 3 + j] = 100 + i * 3 + j;
+            gf[i * 3 + j] = 100 + i * 3 + j;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 2) {
+        j = 0;
+        while (j < 3) {
+            s = s + n[i].c[j] + gr[i].c[j] + f[i * 3 + j] + gf[i * 3 + j];
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return s;
+}
+
+// The two rewrites of `fn g() -> [i64; 3]`, an error since 0.45.10: a struct with an array field,
+// returned by value, and a pointer from the caller that the function fills. 1+2+3 + 4+5+6 = 21.
+struct Buf { a: [i64; 3], }
+
+fn make_buf() -> Buf {
+    let b: Buf;
+    b.a[0] = 1;
+    b.a[1] = 2;
+    b.a[2] = 3;
+    return b;
+}
+
+fn fill(out: *i64) -> i64 {
+    out[0] = 4;
+    out[1] = 5;
+    out[2] = 6;
+    return 0;
+}
+
+fn returns() -> i64 {
+    let r: Buf = make_buf();
+    let o: [i64; 3];
+    fill(&o[0]);
+    return r.a[0] + r.a[1] + r.a[2] + o[0] + o[1] + o[2];
+}
+
+// The three checks that fail, in this order in the image; checks_end marks where the last ends.
+fn rows_local(j: i64) -> i64 {
+    let n: [Row; 2];
+    n[0].c[j] = 9;
+    return n[1].c[0];
+}
+
+fn rows_global(j: i64) -> i64 {
+    gr[0].c[j] = 9;
+    return gr[1].c[0];
+}
+
+fn flat_local(i: i64) -> i64 {
+    let f: [i64; 6];
+    f[i * 3 + 0] = 9;
+    return f[0];
+}
+
+fn checks_end() -> i64 { return 0; }
+
+// Where the check of stage k is: from its function to the next one.
+fn check_start(k: i64) -> i64 {
+    if (k == 0) { return &rows_local; }
+    if (k == 1) { return &rows_global; }
+    return &flat_local;
+}
+
+fn check_end(k: i64) -> i64 {
+    if (k == 0) { return &rows_global; }
+    if (k == 1) { return &flat_local; }
+    return &checks_end;
+}
+
+interrupt fn ud(frame: *InterruptFrame) {
+    let at: *u8 = frame.rip as *u8;
+    if (bad == 0 && (at[0] != 0x0F || at[1] != 0x0B)) { bad = 1; }
+    if (bad == 0 && (frame.rip < check_start(stage) || frame.rip >= check_end(stage))) { bad = 2; }
+    stage = stage + 1;
+    frame.rip = &resume;
+    frame.cs = 0x08;
+    frame.rflags = 2;
+    frame.rsp = 0x6800;
+    frame.ss = 0x10;
+}
+
+interrupt fn other(frame: *InterruptFrame) {
+    serial_putc(70);
+    serial_putc(65);
+    serial_putc(73);
+    serial_putc(76);
+    serial_putc(86);
+    stop();
+}
+
+fn resume() -> i64 {
+    if (stage == 1) {
+        rows_global(3);
+        leak();
+    }
+    if (stage == 2) {
+        if (bad == 0 && gr[1].c[0] != 3) { bad = 4; }
+        flat_local(2);
+        leak();
+    }
+    if (bad == 0) {
+        serial_putc(85);
+        serial_putc(68);
+        serial_putc(54);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad);
+    }
+    return stop();
+}
+
+fn kmain() -> i64 {
+    let v: i64 = 0;
+    while (v < 32) {
+        set_gate(v, &other);
+        v = v + 1;
+    }
+    set_gate(6, &ud);
+    let idtr: DescPtr;
+    idtr.limit = 511;
+    idtr.base = idt as u64;
+    lidt(&idtr);
+    if (in_range() != 1260) { bad = 3; }
+    if (returns() != 21) { bad = 5; }
+    rows_local(3);
+    return leak();
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

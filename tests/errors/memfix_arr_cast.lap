@@ -1,0 +1,8 @@
+// A cast to an array (0.45.10) is an error. Before, x as [u8; 4] compiled as x as u8 and printed 44.
+fn main() -> i32 {
+    let x: i64 = 300;
+    let y = x as [u8; 4];
+    print_int(y);
+    println("");
+    return 0;
+}

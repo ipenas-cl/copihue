@@ -1,0 +1,8 @@
+// The value of a constant that names a struct (0.45.10): a type, not a value.
+struct P { x: i64, }
+
+const SLOTS = P;
+
+fn main() -> i32 {
+    return 0;
+}

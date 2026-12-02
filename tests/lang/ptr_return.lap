@@ -1,3 +1,7 @@
+// Pointer return types written with more than one token (*u8, *mut u8, *volatile mut u8, **u8,
+// *Point). An array return type (-> [u8; 4], -> [*u8; 2]) was here too until 0.45.10, when it
+// became an error (tests/errors/memfix_ret_arr_u8.lap, memfix_ret_arr_ptr.lap): the function
+// returned one integer, not the array its type says.
 struct Point { x: i64, y: i64 }
 
 fn exc_name(vec: i64) -> *u8 {
@@ -14,14 +18,6 @@ fn as_vol(p: *u8) -> *volatile mut u8 {
 
 fn nested(p: *u8) -> **u8 {
     return p as **u8;
-}
-
-fn bytes() -> [u8; 4] {
-    return 4;
-}
-
-fn slots() -> [*u8; 2] {
-    return 2;
 }
 
 fn point_of(p: *Point) -> *Point {
@@ -47,11 +43,6 @@ fn main() -> i32 {
     let pp: **u8 = nested(table as *u8);
     let inner: *u8 = pp[0];
     print_int(inner[0]);
-    println("");
-
-    print_int(bytes());
-    println("");
-    print_int(slots());
     println("");
 
     let pt = Point { x: 7, y: 9 };

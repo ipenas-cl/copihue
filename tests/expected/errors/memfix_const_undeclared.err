@@ -1,0 +1,4 @@
+tests/errors/memfix_const_undeclared.lap:4:19: error: the value of a constant uses 'PAGES', which is not declared; declare it with const PAGES = <integer>
+      4 | const SLOTS = 1 + PAGES;
+        |                   ^
+1 error, compilation failed

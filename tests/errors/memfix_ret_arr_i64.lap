@@ -1,0 +1,9 @@
+// A function cannot return an array (0.45.10). Before, fn g() -> [i64; 3] compiled, and its
+// `return 0` gave back one integer.
+fn g() -> [i64; 3] {
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

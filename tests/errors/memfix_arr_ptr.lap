@@ -1,0 +1,9 @@
+// A pointer to an array (0.45.10) is an error that says to use a pointer to the element. Before,
+// *[i64; 3] compiled with the length dropped, and p[2] read one byte at p + 2, not the third i64.
+fn third(p: *[i64; 3]) -> i64 {
+    return p[2];
+}
+
+fn main() -> i32 {
+    return 0;
+}

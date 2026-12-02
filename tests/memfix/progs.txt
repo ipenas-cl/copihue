@@ -64,3 +64,13 @@ tests/lang/local_arr_oob_addr.lap
 tests/lang/local_arr_const_ok.lap
 # 0.45.9: a module-level constant used above its declaration, in every form, and the locals that hide one.
 tests/lang/const_later.lap
+# 0.45.10: the two rewrites of an array of arrays (one flat array, an array of structs with an array
+# field), local and global, in range and past the inner or the whole length; the two rewrites of an
+# array return type; pointer returns without the array return types.
+tests/lang/arr2_flat.lap
+tests/lang/arr2_rows.lap
+tests/lang/arr2_rows_oob.lap
+tests/lang/arr2_rows_oob_global.lap
+tests/lang/arr2_flat_oob.lap
+tests/lang/arr_ret_rewrite.lap
+tests/lang/ptr_return.lap

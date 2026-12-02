@@ -1,0 +1,19 @@
+// The inner index of the array-of-structs rewrite of [[i64; 3]; 2] (0.45.10): gr[0].c[3] of a global
+// [Row; 2] traps before it writes. Without that check it would write gr[1].c[0], which follows
+// gr[0].c[2] in memory, and the program would print 9 and end normally.
+struct Row { c: [i64; 3], }
+
+let gr: [Row; 2];
+
+fn main() -> i32 {
+    let j: i64 = 2;
+    gr[1].c[0] = 7;
+    gr[0].c[j] = 5;
+    print_int(gr[0].c[j] + gr[1].c[0]);
+    println("");
+    j = 3;
+    gr[0].c[j] = 9;
+    print_int(gr[1].c[0]);
+    println("");
+    return 0;
+}
