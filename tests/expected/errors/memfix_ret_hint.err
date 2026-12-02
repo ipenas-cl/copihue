@@ -1,0 +1,16 @@
+tests/errors/memfix_ret_hint.lap:9:12: error: cannot return &n: 'n' lives in this function's frame, which is gone after the return; return the value instead (the i64 itself, not its address), or take a pointer from the caller (fn scalar(out: *i64)) and fill it
+      9 |     return &n as i64;
+        |            ^
+tests/errors/memfix_ret_hint.lap:16:12: error: cannot return q: it holds &t.y (line 15), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (the i64 itself, not its address), or take a pointer from the caller (fn field(out: *i64)) and fill it
+     16 |     return q as i64;
+        |            ^
+tests/errors/memfix_ret_hint.lap:22:12: error: cannot return &a[i]: 'a' lives in this function's frame, which is gone after the return; return the value instead (the i32 itself, not its address), or take a pointer from the caller (fn elem(out: *i32)) and fill it
+     22 |     return &a[i] as i64;
+        |            ^
+tests/errors/memfix_ret_hint.lap:27:12: error: cannot return &t: 't' lives in this function's frame, which is gone after the return; return the value instead (the P itself, not its address), or take a pointer from the caller (fn whole(out: *P)) and fill it
+     27 |     return &t as i64;
+        |            ^
+tests/errors/memfix_ret_hint.lap:32:12: error: cannot return &k: 'k' lives in this function's frame, which is gone after the return; return a value instead, or take a pointer from the caller and fill it
+     32 |     return &k as i64;
+        |            ^
+5 errors, compilation failed

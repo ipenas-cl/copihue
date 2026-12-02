@@ -1,0 +1,7 @@
+tests/errors/memfix_ret_struct_op.lap:7:16: error: return value: expected P, found a + b on struct P; a struct has no '+'; build the result field by field: P { x: a.x + b.x, ... }
+      7 |     return a + b;
+        |                ^
+tests/errors/memfix_ret_struct_op.lap:11:16: error: return value: expected P, found q * a on struct Q; a struct has no '*'; build one: P { ... }
+     11 |     return q * a;
+        |                ^
+2 errors, compilation failed

@@ -1,0 +1,21 @@
+// &g[i] past the end of a global array traps (0.45.6), as &a[i] of a local
+// array does. Before, &g[3] of an [i64; 3] was the address of ps[0].x, and
+// *p = 8 wrote it: the program printed 8 and ended normally.
+struct P { x: i64, y: i64 }
+
+let g: [i64; 3];
+let ps: [P; 2];
+
+fn main() -> i32 {
+    let i: i64 = 1;
+    let p: *i64 = &g[i];
+    *p = 6;
+    print_int(g[1]);
+    println("");
+    i = 3;
+    p = &g[i];
+    *p = 8;
+    print_int(ps[0].x);
+    println("");
+    return 0;
+}

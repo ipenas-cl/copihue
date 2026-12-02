@@ -1,0 +1,18 @@
+// `return a + b` of two structs in a function that returns the struct names
+// the operator, as `let t: P = a + b` does (0.45.6; before, "found i64").
+struct P { x: i64, y: i64 }
+struct Q { a: i64 }
+
+fn add(a: P, b: P) -> P {
+    return a + b;
+}
+
+fn mix(a: P, q: Q) -> P {
+    return q * a;
+}
+
+fn main() -> i64 {
+    let p: P = P { x: 1, y: 2 };
+    let r: P = add(p, p);
+    return r.x;
+}

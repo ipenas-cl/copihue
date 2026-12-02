@@ -1,0 +1,19 @@
+// ps[i].y with i = -1 traps before it reads (0.45.6): the bound is [0, N),
+// below as well. Before, ps[-1].y read the 8 bytes before the array, the
+// last element of g here, and the program printed 5 and ended normally.
+struct P { x: i64, y: i64 }
+
+let g: [i64; 3];
+let ps: [P; 2];
+
+fn main() -> i32 {
+    g[2] = 5;
+    let i: i64 = 0;
+    ps[i].y = 2;
+    print_int(ps[i].y + g[2]);
+    println("");
+    i = 0 - 1;
+    print_int(ps[i].y);
+    println("");
+    return 0;
+}

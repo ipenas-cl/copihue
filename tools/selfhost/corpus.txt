@@ -86,7 +86,16 @@ tests/lang/field_ptr_chain.lap
 tests/lang/fn_pointer.lap
 tests/lang/frame_ok.lap
 tests/lang/generic.lap
+tests/lang/global_arr_bound_ok.lap
+tests/lang/global_arr_oob_addr.lap
+tests/lang/global_arr_oob_elem.lap
+tests/lang/global_arr_oob_field.lap
+tests/lang/global_arr_oob_load.lap
+tests/lang/global_arr_oob_loop.lap
+tests/lang/global_arr_oob_neg.lap
+tests/lang/global_arr_oob_store.lap
 tests/lang/global_init.lap
+tests/lang/global_shadow_store.lap
 tests/lang/global_struct_fields.lap
 tests/lang/local_array_idx.lap
 tests/lang/loops.lap

@@ -1,0 +1,30 @@
+// A local with the name of a global array hides it in a store at -O2 too
+// (0.45.6). Before, `arr[j] = v`, `arr[j + 1] = v` and `arr[2] = v` with a
+// pointer parameter arr stored into the global arr at -O2 (-O0 was right):
+// the program printed 0 0 0 and then 7 8 9.
+let arr: [i64; 4];
+let other: [i64; 4];
+
+fn fill(arr: *i64, j: i64) -> i64 {
+    arr[j] = 7;
+    arr[j + 1] = 8;
+    arr[2] = 9;
+    return 0;
+}
+
+fn main() -> i32 {
+    fill(&other[0], 0);
+    print_int(other[0]);
+    println("");
+    print_int(other[1]);
+    println("");
+    print_int(other[2]);
+    println("");
+    print_int(arr[0]);
+    println("");
+    print_int(arr[1]);
+    println("");
+    print_int(arr[2]);
+    println("");
+    return 0;
+}

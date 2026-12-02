@@ -1,0 +1,20 @@
+// ps[j].x = v past the end of a global array of structs traps before it
+// writes (0.45.6). Before, ps[2].x = 9 of a [P; 2] wrote `after`, the global
+// after it, and the program printed 9 and ended normally.
+struct P { x: i64, y: i64 }
+
+let ps: [P; 2];
+let after: i64;
+
+fn main() -> i32 {
+    after = 1;
+    let j: i64 = 1;
+    ps[j].x = 4;
+    print_int(ps[j].x + after);
+    println("");
+    j = 2;
+    ps[j].x = 9;
+    print_int(after);
+    println("");
+    return 0;
+}

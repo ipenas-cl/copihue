@@ -1,0 +1,158 @@
+// Flat kernel at 0x8000 for QEMU, like tests/memfix/kernel_field_bound.lap, for the bound of a
+// global array (0.45.6). tests/memfix/run.sh builds it with --checked, where the bounds of a local
+// array and of an array field are compiled in too. Reads and stores at every valid index of global
+// arrays of i64, u8, i32 and structs (g[i], ps[i].x, ps[i] = q, &g[i], &ps[i], gh[i].arr[k]) must
+// leave the globals around them, then COM1 says MEMOK. g[i] = 5 with i = 3 comes next: the check
+// ends in `syscall`, which faults here, so LEAK must never follow. Before 0.45.6 the index of a
+// global was not checked, the store wrote ps[0].x, and COM1 said MEMOKLEAK.
+
+struct P { x: i64, y: i64 }
+struct H { k: i64, arr: [i64; 3] }
+
+let bad: i64 = 0;
+let before: i64;
+let g: [i64; 3];
+let ps: [P; 2];
+let gb: [u8; 4];
+let gc: [u8; 4];
+let gw: [i32; 3];
+let gh: [H; 2];
+let after: i64;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn twice(v: i64) -> i64 { return v * 2; }
+
+fn kmain() -> i64 {
+    before = 11;
+    after = 22;
+    let i: i64 = 0;
+    while (i < 3) {
+        g[i] = (i + 1) * 10;
+        gw[i] = (i + 5) as i32;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 4) {
+        gb[i] = (i * 2 + 1) as u8;
+        i = i + 1;
+    }
+    let s: i64 = 0;
+    i = 0;
+    while (i < 3) {
+        s = s + g[i];
+        i = i + 1;
+    }
+    check(1, s == 60);
+    let m: i64 = 2;
+    check(2, g[m] + gw[m] + gb[m + 1] == 44);
+    let j: i64 = 1;
+    let k: i64 = 0;
+    ps[k].x = 1;
+    ps[k].y = 2;
+    ps[j].x = 3;
+    ps[j].y = 4;
+    let q: P = ps[j];
+    ps[k] = q;
+    ps[j].x = 5;
+    check(3, ps[k].x * 1000 + ps[k].y * 100 + ps[j].x * 10 + ps[j].y == 3454);
+    let p: *i64 = &g[j];
+    let pp: *P = &ps[j];
+    *p = *p + 1;
+    pp.y = 9;
+    check(4, g[j] + ps[j].y == 30);
+    gh[j].arr[2] = 8;
+    gh[j].k = 9;
+    gh[k].arr[j] = 1;
+    check(5, gh[j].arr[2] * 10 + gh[j].k + gh[k].arr[1] * 100 == 189);
+    g[j + 1] = 40;
+    g[k] = twice(g[j]);
+    gc[j] = (gb[j] + 4) & 255;
+    check(6, g[0] + g[2] + gc[1] == 89);
+    check(7, before + after == 33);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    i = 3;
+    g[i] = 5;
+    serial_putc(76);
+    serial_putc(69);
+    serial_putc(65);
+    serial_putc(75);
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
