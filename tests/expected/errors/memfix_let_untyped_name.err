@@ -1,0 +1,4 @@
+tests/errors/memfix_let_untyped_name.lap:7:9: error: 'u' needs a type: the value is a struct P; write 'let u: P = s;'
+      7 |     let u = s;
+        |         ^
+1 error, compilation failed

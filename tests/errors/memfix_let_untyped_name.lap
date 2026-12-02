@@ -1,0 +1,10 @@
+// `let u = s` with no type, where s is a struct (0.45.5). Before, u took the
+// address of s and print_int(u) printed it. The type is asked for.
+struct P { x: i64, y: i64 }
+
+fn main() -> i32 {
+    let s: P = P { x: 7, y: 8 };
+    let u = s;
+    print_int(u);
+    return 0;
+}

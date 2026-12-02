@@ -1,0 +1,4 @@
+tests/errors/memfix_ret_field_elem.lap:9:12: error: cannot return &h.ps[i]: 'h' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> u8'), or take a pointer from the caller (fn mk(out: *u8)) and fill it
+      9 |     return &h.ps[i] as *u8;
+        |            ^
+1 error, compilation failed

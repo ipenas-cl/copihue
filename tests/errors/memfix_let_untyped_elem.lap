@@ -1,0 +1,11 @@
+// `let u = a[i]` with no type, where a is an array of structs (0.45.5). Before,
+// u took the address of the element. The type is asked for.
+struct P { x: i64, y: i64 }
+
+fn main() -> i32 {
+    let a: [P; 2];
+    let i: i64 = 1;
+    let u = a[i];
+    print_int(u);
+    return 0;
+}

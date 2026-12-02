@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Silent memory corruption (0.45.1): struct arguments, p->f[i], &a[i], array literals; (0.45.2) the
 # bound of a local array of structs and the fields a struct literal does not name; (0.45.3) the
-# address of a struct literal and a field of a value that is not a struct; and (0.45.4) a struct
-# initialized or assigned only with a struct of its type, and the bound of an array field. Called by
+# address of a struct literal and a field of a value that is not a struct; (0.45.4) a struct
+# initialized or assigned only with a struct of its type, and the bound of an array field; and
+# (0.45.5) an untyped `let` of a struct, and a pointer into the frame given back by `return`. Called by
 # tests/run_tests.sh with the compiler path; also runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -18,7 +19,9 @@
 #    and tests/memfix/kernel_field_ptr.lap through a pointer field, a global pointer and an element.
 #    tests/memfix/kernel_struct_copy.lap (0.45.4) copies structs with `let t: P = *p`, `dst = *p` and
 #    `dst = P { ... }`; tests/memfix/kernel_field_bound.lap (--checked) indexes array fields and then
-#    writes past one, so COM1 must say MEMOK and never LEAK.
+#    writes past one, so COM1 must say MEMOK and never LEAK. tests/memfix/kernel_frame_ok.lap (0.45.5)
+#    returns pointers that are not into the frame (a global, a parameter, a field through one) and a
+#    struct by value, all still accepted by the check of returned frame addresses.
 #    Without qemu-system-x86_64 and perl it is skipped; CMP_REQUIRE=1 (the CI) makes that a failure.
 # The hosted executables are Linux ELF files and are not run here; tests/run_tests.sh runs them on
 # Linux and compares them with tests/expected/tests/lang.
@@ -80,7 +83,7 @@ done < tests/memfix/progs.txt
 # The kernels are the freestanding and flat case (print needs the hosted runtime).
 for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kernel_struct.lap \
          tests/memfix/kernel_struct_store.lap tests/memfix/kernel_lit_addr.lap tests/memfix/kernel_field_ptr.lap \
-         tests/memfix/kernel_struct_copy.lap tests/memfix/kernel_field_bound.lap; do
+         tests/memfix/kernel_struct_copy.lap tests/memfix/kernel_field_bound.lap tests/memfix/kernel_frame_ok.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -103,7 +106,8 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_struct_store.lap -O0 --checked" "kernel_struct_store.lap -O2 --checked" \
               "kernel_lit_addr.lap -O0" "kernel_lit_addr.lap -O2" "kernel_field_ptr.lap -O0" "kernel_field_ptr.lap -O2" \
               "kernel_struct_copy.lap -O0" "kernel_struct_copy.lap -O2" \
-              "kernel_field_bound.lap -O0 --checked" "kernel_field_bound.lap -O2 --checked"; do
+              "kernel_field_bound.lap -O0 --checked" "kernel_field_bound.lap -O2 --checked" \
+              "kernel_frame_ok.lap -O0" "kernel_frame_ok.lap -O2"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

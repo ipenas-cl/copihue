@@ -1,0 +1,14 @@
+// A pointer into the frame of the function must not be returned (0.45.5): the
+// frame is gone after the return, and the next call writes over it. Before,
+// `return &t` compiled and the caller read whatever the stack held by then.
+struct P { x: i64, y: i64 }
+
+fn mk() -> *P {
+    let t: P = P { x: 1, y: 2 };
+    return &t;
+}
+
+fn main() -> i64 {
+    let p: *P = mk();
+    return p.x;
+}

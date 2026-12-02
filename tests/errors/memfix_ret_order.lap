@@ -1,0 +1,21 @@
+// The check of `return q` does not follow the order of the statements
+// (0.45.5): q is set to &t once anywhere in the function, so `return q` is
+// refused even though q points to a global when it returns. The program is
+// correct; the message says why it is refused. Write `return &g;`, or use a
+// second variable for the address of the local.
+struct P { x: i64, y: i64 }
+
+let g: P;
+
+fn mk() -> *P {
+    let t: P = P { x: 1, y: 2 };
+    let q: *P = &t;
+    q.x = 5;
+    q = &g;
+    return q;
+}
+
+fn main() -> i64 {
+    let p: *P = mk();
+    return p.x;
+}

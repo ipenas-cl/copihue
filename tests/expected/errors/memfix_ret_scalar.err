@@ -1,0 +1,4 @@
+tests/errors/memfix_ret_scalar.lap:5:12: error: cannot return &n: 'n' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn mk(out: *i64)) and fill it
+      5 |     return &n;
+        |            ^
+1 error, compilation failed

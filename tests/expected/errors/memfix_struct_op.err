@@ -1,0 +1,7 @@
+tests/errors/memfix_struct_op.lap:9:9: error: cannot initialize 't' of type P with a + b on struct P; a struct has no '+'; build the result field by field: P { x: a.x + b.x, ... }
+      9 |     let t: P = a + b;
+        |         ^
+tests/errors/memfix_struct_op.lap:10:7: error: cannot assign a - b on struct P to 't' of type P; a struct has no '-'; build the result field by field: P { x: a.x - b.x, ... }
+     10 |     t = a - b;
+        |       ^
+2 errors, compilation failed

@@ -160,6 +160,8 @@ Cuando S0 esté firmado, el siguiente ticket es **S1**: devolver `str`/`[]T` y `
 
 **0.45.4 (2026-12-01), rama `fix/struct-init`:** el hallazgo 25 de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7 (un struct se inicia o se asigna solo con un valor de su tipo, `*pp` y un literal incluidos, y se copia; lo demás es error con el arreglo) y la parte de campos del 18 (el índice de un campo `[T; N]` se comprueba como el de un arreglo local; una constante fuera de rango es error). Antes de S2 siguen SEC-1 (`==` entre structs, el struct como escalar, R3) y los límites de los arreglos globales (hallazgo 18).
 
+**0.45.5 (2026-12-01), rama `fix/frame-escape`:** los hallazgos 28 (`let u = e` sin tipo con `e` un struct es error que pide el tipo; la llamada y el literal siguen dando el struct), 29 (el mensaje de `let t: P = a + b` nombra el operador) y el `return` del 24 (devolver un puntero al frame, directo o por una variable que lo recibe en cualquier punto de la función, es error de compilación) de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7. Siguen abiertos el resto del 24 (la dirección guardada en un global, un campo o por un puntero), SEC-1 y el hallazgo 18 de los globales.
+
 ## 7. Referencias
 
 - [SELFHOST_S0.md](SELFHOST_S0.md) — fase S0: inventario de módulos, corpus de igualdad y huecos de S1.

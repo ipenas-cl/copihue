@@ -1,0 +1,4 @@
+tests/errors/memfix_let_untyped_deref.lap:9:9: error: 'u' needs a type: the value is a struct P; write 'let u: P = *pp;'
+      9 |     let u = *pp;
+        |         ^
+1 error, compilation failed

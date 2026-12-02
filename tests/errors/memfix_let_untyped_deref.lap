@@ -1,0 +1,12 @@
+// `let u = e` with no type, where e is a struct (0.45.5). Before, `let u = *pp`
+// gave u the first 8 bytes of the struct as an integer, and `u.y` was then
+// refused as "u has type untyped". The type is asked for, with the line to write.
+struct P { x: i64, y: i64 }
+
+fn main() -> i32 {
+    let s: P = P { x: 7, y: 8 };
+    let pp: *P = &s;
+    let u = *pp;
+    print_int(u.y);
+    return 0;
+}

@@ -1,0 +1,13 @@
+// `return arr` of a local array in a function that returns a pointer: the array
+// is its address (0.45.5). Before, it compiled and the caller read a frame that
+// was gone.
+fn mk() -> *i64 {
+    let arr: [i64; 3];
+    arr[0] = 7;
+    return arr;
+}
+
+fn main() -> i64 {
+    let p: *i64 = mk();
+    return p[0];
+}

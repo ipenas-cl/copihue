@@ -1,0 +1,15 @@
+// `return q` where q holds `&arr[i]` of a local array (0.45.5). Before, it
+// compiled and the caller read a frame that was gone.
+struct P { x: i64, y: i64 }
+
+fn mk() -> *P {
+    let arr: [P; 3];
+    let i: i64 = 1;
+    let q: *P = &arr[i];
+    return q;
+}
+
+fn main() -> i64 {
+    let p: *P = mk();
+    return p.x;
+}
