@@ -1,0 +1,7 @@
+tests/errors/memfix_const_name.lap:4:4: error: 'status' is a constant; a function cannot reuse its name
+      4 | fn status() -> i64 { return 2; }
+        |    ^
+tests/errors/memfix_const_name.lap:5:5: error: 'limit' is a constant; a variable cannot reuse its name
+      5 | let limit: i64 = 5;
+        |     ^
+2 errors, compilation failed

@@ -354,6 +354,7 @@ typedef struct AstNode {
 #define AF_TAIL_ACC 262144 // return is `expr + self(...)` turned into acc + jmp
 #define AF_FOLDED   524288 // a number the parser folded from an expression (-O1 and up)
 #define AF_MS64    1048576 // ms64 fn, or a let/param of type `ms64 fn`: Microsoft x64 convention
+#define AF_BAD_CONST 2097152 // a use of a constant whose value is an error, already reported
 
 // Symbol table
 typedef struct {
@@ -1711,7 +1712,7 @@ void expect(Parser* p, TokType t) {
 
 // Check if both operands are compile-time constants
 int can_fold_constants(AstNode* left, AstNode* right) {
-    if (!left || !right) return 0;
+    if (!left || !right || ((left->flags | right->flags) & AF_BAD_CONST)) return 0;
     return (left->type == AST_NUMBER && right->type == AST_NUMBER);
 }
 
@@ -1900,26 +1901,46 @@ static void take_qual(Parser* p, Tok* name, char** qual) {
 
 // const NAME = <integer expression>; The parser folds a constant into a number
 // at every use, so the back end never sees the name. A module-level constant
-// lives for the file (a module's, under its link name); a function-level one
-// lasts to the end of its block. Both are declared before use.
+// lives for the file (a module's, under its link name) and may be used above
+// its declaration, as a function can (0.45.9): const_prescan registers it
+// before the file is parsed, and const_fold computes its value the first time
+// it is needed. A function-level one is declared before use and lasts to the
+// end of its block.
 #define MAX_CONSTS 1024
+typedef enum { CONST_LATER, CONST_FOLDING, CONST_OK, CONST_BAD } ConstState;
 typedef struct {
     char* key;            // source name (local) or link name (file level)
+    char* name;           // source name, for messages
     long long val;
     int local;
     int pub;
     const char* mod;
+    ConstState state;     // CONST_BAD: its error is reported; a use says nothing more
+    int declared;         // the parser is past its declaration
+    int hides;            // a local of a function hiding a constant declared further down
+    Tok at;               // its name in the declaration
+    Parser src;           // file level: its value, in the tokens of its file
+    int src_end;          // the token after its value, once folded
+    const char* file;     // file level: where it is, for the messages of its value
+    const char* text;
 } ConstDef;
 static ConstDef g_consts[MAX_CONSTS];
 static int g_nconsts = 0;
 static AstNode* parse_const_decl(Parser* p, int local);
 
-// qualified: the name is already a link name (mod::NAME).
+// The file-level constants being folded, innermost last (const_fold).
+static ConstDef* g_fold_stack[MAX_CONSTS];
+static int g_nfold = 0;
+
+// qualified: the name is already a link name (mod::NAME). The value of a
+// file-level constant sees only file-level constants, not the locals of the
+// function that happened to use it first.
 static ConstDef* const_find(const char* name, int qualified) {
     if (!name) return NULL;
-    if (!qualified) {
+    if (!qualified && g_nfold == 0) {
         for (int i = g_nconsts - 1; i >= 0; i--)
-            if (g_consts[i].local && !strcmp(g_consts[i].key, name)) return &g_consts[i];
+            if (g_consts[i].local && !strcmp(g_consts[i].key, name))
+                return g_consts[i].hides ? NULL : &g_consts[i];
     }
     {
         const char* key = qualified ? name : link_sym(g_file_mod, name);
@@ -1929,11 +1950,37 @@ static ConstDef* const_find(const char* name, int qualified) {
     return NULL;
 }
 
-// A let, a parameter or a loop variable may not reuse a constant's name.
-static void const_clash(Tok name) {
+static ConstDef* const_add(const char* key, const char* name, Tok at) {
+    ConstDef* cd;
+    if (g_nconsts >= MAX_CONSTS) {
+        diag_error(at.line, at.col, "too many constants (maximum %d)", MAX_CONSTS);
+        return NULL;
+    }
+    cd = &g_consts[g_nconsts++];
+    memset(cd, 0, sizeof *cd);
+    cd->key = strdup(key);
+    cd->name = strdup(name);
+    cd->at = at;
+    return cd;
+}
+
+// A global, or a local of a function (local = 1: a let, a parameter, a loop
+// variable or a match binding), named like a constant. Reusing a constant's
+// name is an error, except that a local may take the name of a file-level
+// constant declared further down: the local hides it to the end of its block,
+// as it did before 0.45.9, when that constant was not known there yet.
+static void const_clash(Tok name, int local) {
     char* s = strndup(name.s, name.len);
-    if (const_find(s, 0))
+    ConstDef* cd = const_find(s, 0);
+    if (cd && local && !cd->declared) {
+        ConstDef* h = const_add(s, s, name);
+        if (h) {
+            h->local = 1;
+            h->hides = 1;
+        }
+    } else if (cd) {
         diag_error(name.line, name.col, "'%s' is a constant; a variable cannot reuse its name", s);
+    }
     free(s);
 }
 
@@ -1976,11 +2023,14 @@ static int const_unop(char o, long long a, long long* out) {
     return 0;
 }
 
-// 1 = constant (value in *out), 0 = not a constant expression, -1 = division by zero.
+// 1 = constant (value in *out), 0 = not a constant expression, -1 = division by zero,
+// CONST_USES_BAD = it uses a constant whose own error is already reported.
+#define CONST_USES_BAD (-2)
 static int const_eval(AstNode* n, long long* out) {
     long long a, b;
     int r;
     if (!n) return 0;
+    if (n->flags & AF_BAD_CONST) return CONST_USES_BAD;
     if (n->type == AST_NUMBER && n->value) { *out = atoll(n->value); return 1; }
     if (n->type == AST_UNARY && n->op && n->child_count == 1) {
         if ((r = const_eval(n->children[0], &a)) != 1) return r;
@@ -1996,16 +2046,89 @@ static int const_eval(AstNode* n, long long* out) {
 }
 
 // A constant integer in the source: array lengths and const initializers.
-// Reports the error itself and returns `fallback` after one.
-static long long parse_const_int(Parser* p, const char* what, long long fallback) {
+// 1 with the value in *v; 0 after an error, reported here unless a constant it
+// uses already reported its own (*v is left alone).
+static int parse_const_int(Parser* p, const char* what, long long* v) {
     Tok at = peek_tok(p);
     AstNode* e = parse_expr(p);
+    int r = const_eval(e, v);
+    if (r == 1) return 1;
+    if (r == -1) diag_error(at.line, at.col, "%s divides by zero", what);
+    else if (r == 0) diag_error(at.line, at.col, "%s must be a constant integer expression", what);
+    return 0;
+}
+
+// Messages of a constant's value name its own file, whichever file used it first.
+typedef struct { const char* file; const char* text; const char* mod; } SrcFocus;
+
+static SrcFocus src_focus(const char* file, const char* text, const char* mod) {
+    SrcFocus was = { g_src_file, g_src_text, g_file_mod };
+    g_src_file = file;
+    g_src_text = text;
+    g_file_mod = mod;
+    return was;
+}
+
+// A constant that uses itself, through others or directly: one error, on the
+// first of the cycle, naming it. Every constant in it is then CONST_BAD.
+static void const_cycle(ConstDef* cd) {
+    char path[512];
+    size_t n = 0;
+    int k = g_nfold - 1;
+    while (k > 0 && g_fold_stack[k] != cd) k--;
+    for (int i = k; i <= g_nfold; i++) {
+        const char* nm = i < g_nfold ? g_fold_stack[i]->name : cd->name;
+        int w = snprintf(path + n, sizeof path - n, "%s%s", i > k ? " -> " : "", nm);
+        if (w < 0 || (size_t)w >= sizeof path - n) break;
+        n += (size_t)w;
+    }
+    {
+        SrcFocus was = src_focus(cd->file, cd->text, cd->mod);
+        if (k == g_nfold - 1)
+            diag_error(cd->at.line, cd->at.col, "constant '%s' depends on itself: %s; "
+                       "give it a value that does not use '%s'", cd->name, path, cd->name);
+        else
+            diag_error(cd->at.line, cd->at.col, "constant '%s' depends on itself: %s; "
+                       "give one of them a value that does not use the others", cd->name, path);
+        src_focus(was.file, was.text, was.mod);
+    }
+    for (int i = k; i < g_nfold; i++) g_fold_stack[i]->state = CONST_BAD;
+}
+
+// The value of a file-level constant, parsed where const_prescan found it and
+// in its own file. A constant it uses is folded first, from inside this one;
+// so the constants are folded in the order they depend on each other.
+static void const_fold(ConstDef* cd) {
+    Parser sub = cd->src;
     long long v = 0;
-    int r = const_eval(e, &v);
-    if (r == 1) return v;
-    if (r < 0) diag_error(at.line, at.col, "%s divides by zero", what);
-    else diag_error(at.line, at.col, "%s must be a constant integer expression", what);
-    return fallback;
+    int ok;
+    SrcFocus was;
+    if (cd->state != CONST_LATER) return;
+    was = src_focus(cd->file, cd->text, cd->mod);
+    cd->state = CONST_FOLDING;
+    g_fold_stack[g_nfold++] = cd;
+    ok = parse_const_int(&sub, "the value of a constant", &v);
+    g_nfold--;
+    src_focus(was.file, was.text, was.mod);
+    cd->src_end = sub.pos;
+    if (cd->state == CONST_FOLDING) cd->state = ok ? CONST_OK : CONST_BAD;
+    cd->val = ok ? v : 0;
+}
+
+// A use of constant cd at t: the number it stands for. Marked AF_BAD_CONST
+// when the constant's value is an error, so what uses it (an array length,
+// another constant, an index) does not report a second one.
+static AstNode* const_use(ConstDef* cd, Tok t) {
+    AstNode* num = ast_new(AST_NUMBER);
+    char nb[32];
+    if (cd->state == CONST_FOLDING) const_cycle(cd);
+    const_fold(cd);
+    if (cd->state == CONST_BAD) num->flags |= AF_BAD_CONST;
+    snprintf(nb, sizeof nb, "%lld", cd->val);
+    num->value = strdup(nb);
+    num->line = t.line;
+    num->col = t.col;
+    return num;
 }
 
 #define MAX_TPARAMS 8
@@ -2539,6 +2662,7 @@ static AstNode* parse_match(Parser* p) {
     if (check_tok(p, T_RBRACE))
         diag_error(kw.line, kw.col, "match needs an arm");
     while (!check_tok(p, T_RBRACE) && !check_tok(p, T_EOF)) {
+        int consts_at_entry = g_nconsts;   // the arm's bindings are its own
         Tok first = advance_tok(p);
         AstNode* arm = ast_new(AST_MATCH_ARM);
         arm->line = first.line;
@@ -2596,6 +2720,7 @@ static AstNode* parse_match(Parser* p) {
                         id->name = strdup("_");
                     } else {
                         id->name = strndup(b.s, b.len);
+                        const_clash(b, 1);
                     }
                     ast_add(arm, id);
                     if (!check_tok(p, T_RPAREN)) expect(p, T_COMMA);
@@ -2620,6 +2745,7 @@ static AstNode* parse_match(Parser* p) {
         } else {
             ast_add(arm, parse_expr(p));
         }
+        g_nconsts = consts_at_entry;
         ast_add(m, arm);
         if (!check_tok(p, T_RBRACE)) expect(p, T_COMMA);
     }
@@ -2684,8 +2810,6 @@ AstNode* parse_primary(Parser* p) {
             ConstDef* cd = const_find(cname, qual != NULL);
             free(cname);
             if (cd) {
-                AstNode* num = ast_new(AST_NUMBER);
-                char nb[32];
                 if (qual && !cd->pub && !same_mod(cd->mod, g_file_mod))
                     diag_error(t.line, t.col, "constant '%s::%.*s' is private to its module", qual,
                                (int)(t.len - strlen(qual) - 2), t.s + strlen(qual) + 2);
@@ -2699,12 +2823,8 @@ AstNode* parse_primary(Parser* p) {
                     advance_tok(p);
                     if (!incdec) parse_expr(p);
                 }
-                snprintf(nb, sizeof nb, "%lld", cd->val);
-                num->value = strdup(nb);
-                num->line = t.line;
-                num->col = t.col;
                 free(qual);
-                return num;
+                return const_use(cd, t);
             }
         }
         // `<...>` is a type-argument list only when a real `>` closes it and
@@ -3196,6 +3316,17 @@ static AstNode* inc_one(const char* name) {
     return as;
 }
 
+// The body of `for name in ...`, where name is bound (the range or the
+// sequence before it is not).
+static AstNode* for_in_body(Parser* p, Tok name) {
+    int consts_at_entry = g_nconsts;
+    AstNode* body;
+    const_clash(name, 1);
+    body = parse_block(p);
+    g_nconsts = consts_at_entry;
+    return body;
+}
+
 // `for x in e` or `for i in start..end`. The C `for (;;)` form stays in parse_stmt.
 static AstNode* parse_for_in(Parser* p) {
     if (!check_tok(p, T_IDENT)) {
@@ -3219,7 +3350,7 @@ static AstNode* parse_for_in(Parser* p) {
         g_no_brace = 1;
         AstNode* end = parse_expr(p);
         g_no_brace = saved_brace;
-        AstNode* body = parse_block(p);
+        AstNode* body = for_in_body(p, name);
         int seq = g_for_seq++;
         char endn[64];
         char* iname = strndup(name.s, name.len);
@@ -3260,7 +3391,7 @@ static AstNode* parse_for_in(Parser* p) {
         free(iname);
         return block;
     }
-    AstNode* body = parse_block(p);
+    AstNode* body = for_in_body(p, name);
     int seq = g_for_seq++;
     char it[64], ix[64];
     char* xname = strndup(name.s, name.len);
@@ -3349,7 +3480,7 @@ AstNode* parse_stmt(Parser* p) {
             is_volatile = 1;
         }
         Tok name = advance_tok(p);
-        const_clash(name);
+        const_clash(name, 1);
         AstNode* let = ast_new(AST_LET);
         let->name = strndup(name.s, name.len);
         if (is_volatile) let->flags |= AF_VOLATILE;
@@ -3431,6 +3562,7 @@ AstNode* parse_stmt(Parser* p) {
     if (match_tok(p, T_FOR)) {
         if (!check_tok(p, T_LPAREN)) return parse_for_in(p);
         // for (init; cond; inc) body → { init; while (cond) { body; inc; } }
+        int consts_at_entry = g_nconsts;   // the init's name is the loop's
         expect(p, T_LPAREN);
 
         // Parse init statement (usually let i = 0)
@@ -3448,6 +3580,7 @@ AstNode* parse_stmt(Parser* p) {
 
         // Parse body
         AstNode* body = parse_block(p);
+        g_nconsts = consts_at_entry;
 
         // Desugar to: { init; while (cond) { body; inc; } }
         AstNode* block = ast_new(AST_BLOCK);
@@ -4036,8 +4169,8 @@ TypeSpec parse_type(Parser* p) {
             // 0 is the declaration's error, which names it (diag_zero_length);
             // a length already refused here becomes 1 so it is not refused twice.
             Tok at = peek_tok(p);
-            long long n = parse_const_int(p, "an array length", 1);
-            if (n < 0 || n > INT_MAX) {
+            long long n = 1;
+            if (parse_const_int(p, "an array length", &n) && (n < 0 || n > INT_MAX)) {
                 diag_error(at.line, at.col, "an array length must be from 1 to %d", INT_MAX);
                 n = 1;
             }
@@ -4090,7 +4223,7 @@ AstNode* parse_global_var(Parser* p) {
         is_volatile = 1;
     }
     Tok name = advance_tok(p);
-    const_clash(name);
+    const_clash(name, 0);
 
     AstNode* global_var = ast_new(AST_GLOBAL_VAR);
     global_var->name = strndup(name.s, name.len);
@@ -4141,6 +4274,7 @@ AstNode* parse_func(Parser* p) {
     AstNode* func = ast_new(AST_FUNCTION);
     int saved_tp = 0;
     char* saved_tpn[MAX_TPARAMS];
+    int consts_at_entry = g_nconsts;   // a parameter hides a constant declared further down
     func->name = strndup(name.s, name.len);
     tparse_save(&saved_tp, saved_tpn);
     parse_tparams(p, func);
@@ -4149,7 +4283,7 @@ AstNode* parse_func(Parser* p) {
     expect(p, T_LPAREN);
     while (!check_tok(p, T_RPAREN)) {
         Tok param = advance_tok(p);
-        const_clash(param);
+        const_clash(param, 1);
         AstNode* par = ast_new(AST_IDENT);
         par->name = strndup(param.s, param.len);
         ast_add(func, par);
@@ -4268,6 +4402,7 @@ AstNode* parse_func(Parser* p) {
         // Full function definition
         ast_add(func, parse_block(p));
     }
+    g_nconsts = consts_at_entry;
     tparse_restore(saved_tp, saved_tpn);
     return func;
 }
@@ -4475,7 +4610,13 @@ static void note_top(AstNode* n) {
     if (!n || !n->name) return;
     const char* what = NULL;
     int fwd = 0;
-    if (n->type == AST_FUNCTION) { what = "function"; fwd = n->is_forward_decl; }
+    if (n->type == AST_FUNCTION) {
+        // `X` would fold to the constant and `X()` call the function (before 0.45.9, silently).
+        if (const_find(n->name, 0))
+            diag_error(n->line, n->col, "'%s' is a constant; a function cannot reuse its name", n->name);
+        what = "function";
+        fwd = n->is_forward_decl;
+    }
     else if (n->type == AST_GLOBAL_VAR && (n->flags & AF_EXTERN)) what = "extern";
     else if (n->type == AST_GLOBAL_VAR) what = "global";
     else if (n->type == AST_STRUCT_DEF) what = "struct";
@@ -4749,25 +4890,25 @@ static int import_active(const char* path) {
     return 0;
 }
 
-static int import_done(const char* path) {
-    for (int i = 0; i < g_nloaded; i++)
-        if (!strcmp(g_loaded[i].name, path)) return 1;
-    return 0;
-}
+static void const_prescan(Tok* toks, int count, const char* file, const char* text);
 
-static int parse_file_into(AstNode* prog, const char* path, int from_import, int line, int col) {
-    if (import_active(path)) {
-        const char* tm = module_of_path(path);
-        if (tm) diag_error(line, col, "import of '%s' (module %s) is a cycle", path, tm);
-        else diag_error(line, col, "import of '%s' is a cycle", path);
-        return 0;
-    }
-    if (import_done(path)) return 1;
+// The tokens of each file of g_loaded (same index), and whether it is parsed.
+typedef struct { Tok* toks; int count; int parsed; } LoadedToks;
+static LoadedToks g_loaded_toks[MAX_LOADED];
+
+// Reads and tokenizes a file once and registers its module-level constants
+// (const_prescan). The files on the command line are all loaded before the
+// first is parsed, so one may use a constant of a later one. The index in
+// g_loaded, or -1 after an error.
+static int load_source(const char* path, int from_import, int line, int col) {
+    int i;
+    for (i = 0; i < g_nloaded; i++)
+        if (!strcmp(g_loaded[i].name, path)) return i;
     FILE* f = fopen(path, "r");
     if (!f) {
         if (from_import) diag_error(line, col, "cannot open import '%s'", path);
         else fprintf(stderr, COMPILER_BIN ": error: cannot open '%s'\n", path);
-        return 0;
+        return -1;
     }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -4780,29 +4921,40 @@ static int parse_file_into(AstNode* prog, const char* path, int from_import, int
     if (g_nloaded >= MAX_LOADED) {
         diag_error(line, col, "too many source files (maximum %d)", MAX_LOADED);
         free(src);
+        return -1;
+    }
+    i = g_nloaded++;
+    g_loaded[i].name = strdup(path);
+    g_loaded[i].text = src;
+    g_loaded[i].mod = NULL;
+    {
+        SrcFocus was = src_focus(g_loaded[i].name, src, NULL);
+        g_loaded_toks[i].toks = tokenize(src, &g_loaded_toks[i].count);
+        const_prescan(g_loaded_toks[i].toks, g_loaded_toks[i].count, g_loaded[i].name, src);
+        src_focus(was.file, was.text, was.mod);
+    }
+    return i;
+}
+
+static int parse_file_into(AstNode* prog, const char* path, int from_import, int line, int col) {
+    if (import_active(path)) {
+        const char* tm = module_of_path(path);
+        if (tm) diag_error(line, col, "import of '%s' (module %s) is a cycle", path, tm);
+        else diag_error(line, col, "import of '%s' is a cycle", path);
         return 0;
     }
-    g_loaded[g_nloaded].name = strdup(path);
-    g_loaded[g_nloaded].text = src;
-    g_loaded[g_nloaded].mod = NULL;
-    const char* saved_file = g_src_file;
-    const char* saved_text = g_src_text;
-    const char* saved_mod = g_file_mod;
+    int i = load_source(path, from_import, line, col);
+    if (i < 0) return 0;
+    if (g_loaded_toks[i].parsed) return 1;
+    g_loaded_toks[i].parsed = 1;
+    SrcFocus was = src_focus(g_loaded[i].name, g_loaded[i].text, NULL);
     int saved_started = g_file_started;
-    g_src_file = g_loaded[g_nloaded].name;
-    g_src_text = src;
-    g_file_mod = NULL;
     g_file_started = 0;
-    g_import_stack[g_import_depth++] = g_loaded[g_nloaded].name;
-    g_nloaded++;
-    int count = 0;
-    Tok* toks = tokenize(src, &count);
-    Parser parser = {toks, 0, count};
+    g_import_stack[g_import_depth++] = g_loaded[i].name;
+    Parser parser = {g_loaded_toks[i].toks, 0, g_loaded_toks[i].count};
     parse_into(&parser, prog);
     g_import_depth--;
-    g_src_file = saved_file;
-    g_src_text = saved_text;
-    g_file_mod = saved_mod;
+    src_focus(was.file, was.text, was.mod);
     g_file_started = saved_started;
     return 1;
 }
@@ -5288,32 +5440,107 @@ static void set_fn_align(AstNode* fn, int align) {
 }
 
 // `const NAME = expr;` at module level (local = 0) or in a block (local = 1).
-// Nothing reaches the tree; a statement gets an empty block.
+// Nothing reaches the tree; a statement gets an empty block. A module-level
+// one was registered by const_prescan: here it is folded if no use did it
+// first, and from here on a local may no longer reuse its name.
 static AstNode* parse_const_decl(Parser* p, int local) {
-    Tok kw = advance_tok(p);
-    Tok name = advance_tok(p);
-    char* raw = strndup(name.s, name.len);
-    const char* key = local ? raw : link_sym(g_file_mod, raw);
-    int pub = g_item_pub;
-    long long v;
+    Tok name;
+    char* raw;
+    ConstDef* cd;
+    long long v = 0;
+    int ok;
+    advance_tok(p);
+    name = advance_tok(p);
+    raw = strndup(name.s, name.len);
     g_item_pub = 0;
     expect(p, T_EQ);
-    v = parse_const_int(p, "the value of a constant", 0);
+    cd = const_find(raw, 0);
+    if (!local && cd && cd->src.tokens == p->tokens && cd->src.pos == p->pos) {
+        const_fold(cd);
+        p->pos = cd->src_end;
+        cd->declared = 1;
+        expect(p, T_SEMI);
+        free(raw);
+        return NULL;
+    }
+    ok = parse_const_int(p, "the value of a constant", &v);
     expect(p, T_SEMI);
-    if (const_find(raw, 0))
+    // A module-level one that is not the registered one is a second
+    // declaration; a local may hide one declared further down.
+    if (local ? cd && cd->declared : cd != NULL)
         diag_error(name.line, name.col, "constant '%s' is already declared", raw);
-    else if (g_nconsts >= MAX_CONSTS)
-        diag_error(kw.line, kw.col, "too many constants (maximum %d)", MAX_CONSTS);
-    else {
-        ConstDef* cd = &g_consts[g_nconsts++];
-        cd->key = strdup(key);
+    else if (local && (cd = const_add(raw, raw, name)) != NULL) {
         cd->val = v;
-        cd->local = local;
-        cd->pub = pub;
-        cd->mod = g_file_mod;
+        cd->local = 1;
+        cd->declared = 1;
+        cd->state = ok ? CONST_OK : CONST_BAD;
     }
     free(raw);
     return local ? ast_new(AST_BLOCK) : NULL;
+}
+
+// `import "path"` in file: the imported file is loaded now, so its constants
+// are known above the import, as its functions are. One that cannot be
+// opened is reported where the import is parsed.
+static void prescan_import(const char* file, Tok str) {
+    char* rel = decode_string_literal(str.s + 1, str.len - 2, NULL);
+    char* dir = path_dir(file);
+    char* full = path_join(dir, rel);
+    FILE* f = fopen(full, "r");
+    if (f) {
+        fclose(f);
+        load_source(full, 1, str.line, str.col);
+    }
+    free(rel);
+    free(dir);
+    free(full);
+}
+
+// Registers the module-level constants of a file before it is parsed, with
+// where their values are; const_fold computes each one when it is first
+// needed. A `const` is module level outside every brace, or directly in a
+// `section "name" { }`. A name already registered is left to
+// parse_const_decl, which reports it.
+static void const_prescan(Tok* toks, int count, const char* file, const char* text) {
+    Parser p = { toks, 0, count, 0 };
+    const char* mod = NULL;
+    int depth = 0, section_next = 0, in_section = 0;
+    if (peek_word(&p, "module") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_SEMI))
+        mod = strndup(toks[1].s, toks[1].len);
+    for (; p.pos < count; p.pos++) {
+        Tok t = toks[p.pos];
+        if (t.t == T_LBRACE) {
+            if (depth++ == 0) in_section = section_next;
+            section_next = 0;
+        } else if (t.t == T_RBRACE) {
+            if (--depth == 0) in_section = 0;
+        } else if (depth == 0 && peek_word(&p, "section") && peek_tok_at(&p, 1, T_STR)) {
+            section_next = 1;
+        } else if (depth == 0 && peek_word(&p, "import") && peek_tok_at(&p, 1, T_STR)) {
+            prescan_import(file, toks[p.pos + 1]);
+        } else if ((depth == 0 || (in_section && depth == 1)) && peek_word(&p, "const") &&
+                   peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_EQ)) {
+            Tok name = toks[p.pos + 1];
+            char* raw = strndup(name.s, name.len);
+            const char* key = link_sym(mod, raw);
+            const char* saved_mod = g_file_mod;
+            ConstDef* cd;
+            g_file_mod = mod;
+            cd = const_find(raw, 0) ? NULL : const_add(key, raw, name);
+            g_file_mod = saved_mod;
+            if (cd) {
+                cd->pub = p.pos > 0 && toks[p.pos - 1].t == T_IDENT && toks[p.pos - 1].len == 3 &&
+                          !memcmp(toks[p.pos - 1].s, "pub", 3);
+                cd->mod = mod;
+                cd->state = CONST_LATER;
+                cd->src = p;
+                cd->src.pos = p.pos + 3;
+                cd->file = file;
+                cd->text = text;
+            }
+            free(raw);
+        }
+    }
 }
 
 static void parse_top_item(Parser* p, AstNode* prog) {
@@ -23162,12 +23389,14 @@ static long long wrap_to_int(int bits, int sg, long long v) {
     return (long long)u;
 }
 
-// 1 = constant (*out), 0 = not a constant (*why says what is in the way), -1 = division by zero.
+// 1 = constant (*out), 0 = not a constant (*why says what is in the way), -1 = division by zero,
+// CONST_USES_BAD = a constant it uses has its own error.
 static int gconst_eval(Codegen* cg, AstNode* n, long long* out, const char** why) {
     static char buf[200];
     long long a, b;
     int r;
     if (!n) { *why = "an empty expression"; return 0; }
+    if (n->flags & AF_BAD_CONST) return CONST_USES_BAD;
     switch (n->type) {
     case AST_NUMBER:
         *out = atoll(n->value ? n->value : "0");
@@ -23281,6 +23510,7 @@ static int fold_init_value(Codegen* cg, AstNode** slot, const char* what, const 
         }
     } else {
         r = gconst_eval(cg, e, &v, &why);
+        if (r == CONST_USES_BAD) return 1;
         if (r < 0) {
             diag_error(line, col, "%s divides by zero", what);
             return 1;
@@ -25236,11 +25466,16 @@ int main(int argc, char** argv) {
 
     AstNode* ast = ast_new(AST_PROGRAM);
     sections_reset();
-    for (int i = 0; i < ninputs; i++) {
-        if (!parse_file_into(ast, inputs[i], 0, 1, 1)) {
-            if (g_error_count > 0)
-                fprintf(stderr, "%d error%s, compilation failed\n", g_error_count, g_error_count == 1 ? "" : "s");
-            return 1;
+    // Every file is loaded (and its constants registered) before the first is parsed.
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < ninputs; i++) {
+            int ok = pass == 0 ? load_source(inputs[i], 0, 1, 1) >= 0
+                               : parse_file_into(ast, inputs[i], 0, 1, 1);
+            if (!ok) {
+                if (g_error_count > 0)
+                    fprintf(stderr, "%d error%s, compilation failed\n", g_error_count, g_error_count == 1 ? "" : "s");
+                return 1;
+            }
         }
     }
     // parse_file_into restores the previous buffer. Program-level errors

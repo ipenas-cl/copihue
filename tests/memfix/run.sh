@@ -5,8 +5,9 @@
 # initialized or assigned only with a struct of its type, and the bound of an array field;
 # (0.45.5) an untyped `let` of a struct, and a pointer into the frame given back by `return`; and
 # (0.45.6) a struct literal or call given to a `let` of another type, `return a + b` of structs, and
-# the bound of a global array; (0.45.7) the bound of a store into a local array; and (0.45.8) a
-# constant index out of range of a local array that is read or whose address is taken. Called by
+# the bound of a global array; (0.45.7) the bound of a store into a local array; (0.45.8) a
+# constant index out of range of a local array that is read or whose address is taken; and (0.45.9) a
+# constant used above its declaration, and constants that use each other. Called by
 # tests/run_tests.sh with the compiler path; also runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -30,6 +31,11 @@
 #    --checked) stores into local arrays and then writes past one, so COM1 must say MEMOK and never LEAK.
 #    tests/memfix/kernel_local_const.lap (0.45.8, with and without --checked) reads local arrays and
 #    takes the address of their elements at constant indices in range, which have no check at run time.
+#    tests/memfix/kernel_const_late.lap (0.45.9, with and without --checked) is two files concatenated
+#    into one, whose first part uses constants that only the second declares.
+# 2b. (0.45.9) Two files on one command, the first using the constants of the second
+#    (tests/memfix/const_part_a.lap, const_part_b.lap), and a module's constant used above its import
+#    (tests/memfix/const_import.lap): each builds in every mode with the constant folded in the assembly.
 #    Without qemu-system-x86_64 and perl it is skipped; CMP_REQUIRE=1 (the CI) makes that a failure.
 # The hosted executables are Linux ELF files and are not run here; tests/run_tests.sh runs them on
 # Linux and compares them with tests/expected/tests/lang.
@@ -92,7 +98,8 @@ done < tests/memfix/progs.txt
 for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kernel_struct.lap \
          tests/memfix/kernel_struct_store.lap tests/memfix/kernel_lit_addr.lap tests/memfix/kernel_field_ptr.lap \
          tests/memfix/kernel_struct_copy.lap tests/memfix/kernel_field_bound.lap tests/memfix/kernel_frame_ok.lap \
-         tests/memfix/kernel_global_bound.lap tests/memfix/kernel_local_bound.lap tests/memfix/kernel_local_const.lap; do
+         tests/memfix/kernel_global_bound.lap tests/memfix/kernel_local_bound.lap tests/memfix/kernel_local_const.lap \
+         tests/memfix/kernel_const_late.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -102,6 +109,17 @@ for opt in -O0 -O2; do
     ok
   fi
 done
+done
+
+# 2b. a constant of a later file, and of a module imported below the use
+for case in "11 tests/memfix/const_part_a.lap tests/memfix/const_part_b.lap" "7 tests/memfix/const_import.lap"; do
+  want=${case%% *}; srcs=${case#* }
+  for mode in -O0 -O2 "-c -O2" --freestanding; do
+    # shellcheck disable=SC2086
+    "$CC" -S $mode -o "$WORK/two.asm" $srcs 2>"$WORK/err.txt" || { bad "$srcs [$mode]: $(head -3 "$WORK/err.txt")"; continue; }
+    grep -qE "mov rax, $want\$" "$WORK/two.asm" || bad "$srcs [$mode]: the constant $want is not in the assembly"
+    ok
+  done
 done
 
 # 3. QEMU
@@ -120,7 +138,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_global_bound.lap -O0 --checked" "kernel_global_bound.lap -O2 --checked" \
               "kernel_local_bound.lap -O0 --checked" "kernel_local_bound.lap -O2 --checked" \
               "kernel_local_const.lap -O0" "kernel_local_const.lap -O2" \
-              "kernel_local_const.lap -O0 --checked" "kernel_local_const.lap -O2 --checked"; do
+              "kernel_local_const.lap -O0 --checked" "kernel_local_const.lap -O2 --checked" \
+              "kernel_const_late.lap -O0" "kernel_const_late.lap -O2" \
+              "kernel_const_late.lap -O0 --checked" "kernel_const_late.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

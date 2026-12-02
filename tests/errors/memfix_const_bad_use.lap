@@ -1,0 +1,20 @@
+// A constant whose value is an error (0.45.9): that one error, and nothing more where it is used:
+// a global array, a local array and an array field of that length, another constant, the
+// initializer of a global and an index. Before 0.45.9 the constant was 0, and each array of
+// length 0 and the division by zero were errors too.
+const SLOTS = PAGES + 1;
+const HALF = SLOTS / 2;
+
+struct Table {
+    cells: [i64; SLOTS],
+}
+
+let g: [i64; SLOTS];
+let per: i64 = 100 / (SLOTS - SLOTS);
+
+fn main() -> i64 {
+    let a: [i64; HALF];
+    let t: Table;
+    a[HALF - 1] = 1;
+    return a[0] + g[0] + t.cells[0] + per;
+}

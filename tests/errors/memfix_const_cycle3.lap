@@ -1,0 +1,10 @@
+// Three constants in a cycle, first used inside a function above them (0.45.9): one error, on
+// the first constant of the cycle that was reached, with the whole path. Before 0.45.9: "use of
+// undeclared variable 'HEAD'" and "the value of a constant must be a constant integer expression".
+fn main() -> i64 {
+    return HEAD;
+}
+
+const HEAD = TAIL - 1;
+const MID = HEAD * 2;
+const TAIL = MID + 1;

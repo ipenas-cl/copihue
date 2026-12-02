@@ -1,0 +1,68 @@
+// A constant used above its declaration, as a function can be (0.45.9): in an expression, a
+// comparison, an array length (local, global, struct field), the value of another constant
+// (declared before or after it), the initializer of a global and a constant index. A parameter, a
+// local and a loop variable with the name of one of those constants hide it, as before. Before
+// 0.45.9 every use above the declaration was "use of undeclared variable" or "must be a constant
+// integer expression".
+
+struct Ring {
+    cells: [i64; RING_LEN],
+    head: i64,
+}
+
+let ring: Ring;
+let pages: [i64; PAGE_SLOTS];
+let start: i64 = MAP_BASE * 2 + 1;
+
+fn map_code() -> i64 {
+    if (map_status() != MAP_OK) { return 1; }
+    return MAP_E_EXISTS;
+}
+
+fn local_len() -> i64 {
+    let a: [i64; LOCAL_LEN];
+    a[LOCAL_LEN - 1] = 7;
+    return a[LOCAL_LEN - 1] + LOCAL_LEN;
+}
+
+fn hidden(MAP_BASE: i64) -> i64 {
+    let RING_LEN = 100;
+    for PAGE_SLOTS in 0..3 { RING_LEN = RING_LEN + PAGE_SLOTS; }
+    return MAP_BASE + RING_LEN;
+}
+
+fn main() -> i64 {
+    print_int(map_code());
+    println("");
+    print_int(local_len());
+    println("");
+    ring.cells[RING_LEN - 1] = 3;
+    print_int(ring.cells[2]);
+    println("");
+    pages[PAGE_SLOTS - 1] = 4;
+    print_int(pages[5] + PAGE_SLOTS);
+    println("");
+    print_int(start);
+    println("");
+    print_int(MAP_LIMIT);
+    println("");
+    print_int(hidden(1000));
+    println("");
+    print_int(sizeof(Ring));
+    println("");
+    if (MAP_LIMIT == 17) {
+        print_int(1);
+        println("");
+    }
+    return 0;
+}
+
+const MAP_OK = 0;
+const MAP_E_EXISTS = 11;
+const MAP_LIMIT = PAGE_SLOTS + RING_LEN + LOCAL_LEN + MAP_BASE;
+const PAGE_SLOTS = RING_LEN * 2;
+const RING_LEN = 3;
+const LOCAL_LEN = 4;
+const MAP_BASE = 4;
+
+fn map_status() -> i64 { return MAP_OK; }

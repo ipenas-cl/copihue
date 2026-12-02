@@ -1,0 +1,8 @@
+// Imported by tests/memfix/const_import.lap.
+module limits;
+
+pub const PAGE = 7;
+
+pub fn pages(n: i64) -> i64 {
+    return n * PAGE;
+}

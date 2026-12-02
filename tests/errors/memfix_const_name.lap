@@ -1,0 +1,12 @@
+// A function or a global with the name of a constant (0.45.9), in either order: `status` would be
+// the constant and `status()` the function. Before 0.45.9 only a global declared after the
+// constant was refused; the function and the global declared before it compiled.
+fn status() -> i64 { return 2; }
+let limit: i64 = 5;
+
+const status = 1;
+const limit = 3;
+
+fn main() -> i64 {
+    return status + status() + limit;
+}
