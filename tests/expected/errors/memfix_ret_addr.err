@@ -1,0 +1,4 @@
+tests/errors/memfix_ret_addr.lap:8:12: error: cannot return &t: 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> P'), or take a pointer from the caller (fn mk(out: *P)) and fill it
+      8 |     return &t;
+        |            ^
+1 error, compilation failed

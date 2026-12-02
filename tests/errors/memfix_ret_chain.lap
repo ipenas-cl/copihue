@@ -1,0 +1,15 @@
+// `let r = q; return r` where q holds the address of a local (0.45.5): r holds
+// what q holds. Before, it compiled and the caller read a frame that was gone.
+struct P { x: i64, y: i64 }
+
+fn mk() -> *P {
+    let t: P = P { x: 1, y: 2 };
+    let q: *P = &t;
+    let r: *P = q;
+    return r;
+}
+
+fn main() -> i64 {
+    let p: *P = mk();
+    return p.x;
+}

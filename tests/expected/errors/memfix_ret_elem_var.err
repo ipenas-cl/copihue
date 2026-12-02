@@ -1,0 +1,4 @@
+tests/errors/memfix_ret_elem_var.lap:9:12: error: cannot return q: it holds &arr[i] (line 8), and 'arr' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> P'), or take a pointer from the caller (fn mk(out: *P)) and fill it
+      9 |     return q;
+        |            ^
+1 error, compilation failed

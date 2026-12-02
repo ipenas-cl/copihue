@@ -12186,7 +12186,7 @@ static StructType* literal_temp_type(Codegen* cg, AstNode* lit) {
 // `&P { ... }` (0.45.3): the literal built in a temporary of its own, its
 // address in rax. Each `&P { ... }` in the source has one slot, which no other
 // expression uses and which lives until the function returns, as a local
-// declared there would. check_literal_addresses refuses it in a loop (one slot
+// declared there would. check_frame_escapes refuses it in a loop (one slot
 // for every iteration) and in `return` (the frame is gone). Before, nothing was
 // emitted and the pointer was whatever rax held.
 static void gen_struct_literal_addr(Codegen* cg, AstNode* addr) {
@@ -21457,40 +21457,272 @@ static AstNode* addressed_struct_literal(AstNode* n) {
     return n->children[0]->type == AST_STRUCT_LITERAL ? n->children[0] : NULL;
 }
 
-// Where `&P { ... }` may stand (0.45.3). Its slot is one per literal in the
-// source and lives until the function returns (gen_struct_literal_addr). In a
-// loop, condition and step included, every iteration would reuse that slot
-// while a pointer from an earlier one may still be held; after `return` the
-// frame is gone, also through an `as` cast. Both are refused before any code
-// is generated.
-static void check_literal_addresses(AstNode* n, int in_loop) {
-    AstNode* addr = NULL;
-    AstNode* lit;
-    const char* t;
+// A variable of the function check_frame_escapes reads: its `let` or its
+// parameter, and a frame address it is set to somewhere in the function.
+typedef struct {
+    AstNode* decl;
+    AstNode* holds;
+    int live;          // 0 once the block that declares it has ended
+} FrameVar;
+
+typedef struct { int dst, src; } FrameCopy;         // `r = q`: r holds what q holds
+typedef struct { AstNode* at; int var; } FrameReturn;  // `return q`
+
+typedef struct {
+    Codegen* cg;
+    AstNode* fn;
+    FrameVar* vars;
+    int nvars;
+    FrameCopy* copies;
+    int ncopies;
+    FrameReturn* rets;
+    int nrets;
+} FrameScan;
+
+// What `let v = e` or `v = e` gives v: a frame address, or the variable whose
+// value it copies (-1 for none).
+typedef struct { AstNode* addr; int src; } FrameFlow;
+
+static AstNode* strip_casts(AstNode* n) {
+    while (n && n->type == AST_CAST && n->child_count > 0) n = n->children[0];
+    return n;
+}
+
+// The innermost variable of that name still in scope; -1 for a global.
+static int frame_var(FrameScan* fs, const char* name) {
+    int i;
+    for (i = fs->nvars - 1; i >= 0; i--)
+        if (fs->vars[i].live && !strcmp(fs->vars[i].decl->name, name)) return i;
+    return -1;
+}
+
+static void add_frame_var(FrameScan* fs, AstNode* decl) {
+    fs->vars = safe_realloc(fs->vars, sizeof(FrameVar) * (size_t)(fs->nvars + 1));
+    fs->vars[fs->nvars].decl = decl;
+    fs->vars[fs->nvars].holds = NULL;
+    fs->vars[fs->nvars].live = 1;
+    fs->nvars++;
+}
+
+// Storage of this function's frame that n names: a local or a parameter, a
+// field of one that is a struct, an element of one that is an array, and so
+// on down. *rec is its struct (its fields are in the frame too) and *elem its
+// element type if it is an array, else NULL. A pointer leads out of the frame.
+static int frame_object(FrameScan* fs, AstNode* n, const char** rec, const char** elem) {
+    const char* r;
+    const char* e;
+    *rec = *elem = NULL;
+    if (!n) return 0;
+    if (n->type == AST_IDENT && n->name && !n->qual) {
+        int v = frame_var(fs, n->name);
+        AstNode* d = v >= 0 ? fs->vars[v].decl : NULL;
+        int marker = d && d->struct_type && !strncmp(d->struct_type, "__", 2);  // array, slice, vec
+        if (!d) return 0;
+        if (marker && !strcmp(d->struct_type, "__array__")) *elem = d->value;
+        else if (!marker && !(d->is_pointer & 1) && is_record(fs->cg, d->value)) *rec = d->value;
+        return 1;
+    }
+    if (n->type == AST_FIELD_ACCESS && n->child_count == 1 && n->name) {
+        StructField* f;
+        if (!frame_object(fs, n->children[0], &r, &e) || !r) return 0;
+        f = typetab_field(fs->cg->types, (char*)r, n->name);
+        if (!f || !f->type_name) return 0;
+        if (f->array_len > 0) *elem = f->type_name;
+        else if (is_record(fs->cg, f->type_name)) *rec = f->type_name;
+        return 1;
+    }
+    if (n->type == AST_INDEX && n->child_count >= 1) {
+        if (!frame_object(fs, n->children[0], &r, &e) || !e) return 0;
+        if (is_record(fs->cg, e)) *rec = e;
+        return 1;
+    }
+    return 0;
+}
+
+// A frame address: `&` of frame storage, `&P { ... }`, or a local array used
+// as a value (it is its address), also under `as`. That node, or NULL.
+static AstNode* frame_address(FrameScan* fs, AstNode* n) {
+    const char* rec;
+    const char* elem;
+    n = strip_casts(n);
+    if (!n) return NULL;
+    if (addressed_struct_literal(n)) return n;
+    if (n->type == AST_ADDR_OF && n->child_count == 1 && frame_object(fs, n->children[0], &rec, &elem)) return n;
+    if (n->type == AST_IDENT && frame_object(fs, n, &rec, &elem) && elem) return n;
+    return NULL;
+}
+
+// Read before the name a `let` declares is visible: `let q = q` copies the outer q.
+static FrameFlow frame_flow(FrameScan* fs, AstNode* e) {
+    FrameFlow f;
+    f.addr = frame_address(fs, e);
+    e = strip_casts(e);
+    f.src = (!f.addr && e && e->type == AST_IDENT && e->name && !e->qual) ? frame_var(fs, e->name) : -1;
+    return f;
+}
+
+static void record_flow(FrameScan* fs, int v, FrameFlow f) {
+    if (v < 0) return;
+    if (f.addr && !fs->vars[v].holds) fs->vars[v].holds = f.addr;
+    if (f.src < 0 || f.src == v) return;
+    fs->copies = safe_realloc(fs->copies, sizeof(FrameCopy) * (size_t)(fs->ncopies + 1));
+    fs->copies[fs->ncopies].dst = v;
+    fs->copies[fs->ncopies].src = f.src;
+    fs->ncopies++;
+}
+
+// A frame address as the source spells it: `&t`, `&a[i]`, `&P { ... }`, `arr`.
+static void frame_address_text(AstNode* a, char* buf, int len) {
+    AstNode* lit = addressed_struct_literal(a);
+    if (lit) {
+        snprintf(buf, len, "&%s { ... }", lit->struct_type ? lit->struct_type : "T");
+    } else if (a->type == AST_ADDR_OF) {
+        snprintf(buf, len, "&");
+        append_place(a->children[0], buf, len);
+    } else {
+        place_text(a, buf, len);
+    }
+}
+
+// Whose storage a frame address is: "the literal", or the variable, quoted.
+static void frame_owner_text(AstNode* a, char* buf, int len) {
+    AstNode* n = a->type == AST_ADDR_OF ? a->children[0] : a;
+    if (addressed_struct_literal(a)) {
+        snprintf(buf, len, "the literal");
+        return;
+    }
+    while ((n->type == AST_FIELD_ACCESS || n->type == AST_INDEX) && n->child_count > 0) n = n->children[0];
+    snprintf(buf, len, "'%s'", n->name ? n->name : "?");
+}
+
+// `return at` gives back addr, a frame address: at is addr itself, or a
+// variable set to it somewhere in the function.
+static void diag_frame_return(FrameScan* fs, AstNode* at, AstNode* addr) {
+    char shown[128], owner[80], what[128], hint[320];
+    AstNode* lit = addressed_struct_literal(addr);
+    const char* t = (lit && lit->struct_type) ? lit->struct_type
+                  : (fs->fn->is_pointer & 1) ? after_star(fs->fn->value) : "T";
+    frame_address_text(addr, shown, sizeof shown);
+    frame_owner_text(addr, owner, sizeof owner);
+    if (lit)
+        snprintf(hint, sizeof hint, "declare the function '-> %s' and return %s { ... }", t, t);
+    else
+        snprintf(hint, sizeof hint, "return the value instead (declare the function '-> %s'), "
+                 "or take a pointer from the caller (fn %s(out: *%s)) and fill it", t, fs->fn->name, t);
+    if (at == addr) {
+        diag_error(at->line, at->col, "cannot return %s: %s lives in this function's frame, "
+                   "which is gone after the return; %s", shown, owner, hint);
+        return;
+    }
+    place_text(at, what, sizeof what);
+    diag_error(at->line, at->col, "cannot return %s: it holds %s (line %d), and %s lives in this function's frame, "
+               "which is gone after the return (this check does not follow which assignment runs last); %s",
+               what, shown, addr->line, owner, hint);
+}
+
+// `return e`: a frame address is refused here. A variable is checked when the
+// whole function has been read, since it may be set to one after this line.
+// A slice return has its own check (gen_slice_return), and a naked function
+// has no frame (its locals are slots of their own, naked_take_slot): there,
+// only `&P { ... }`, which needs a frame. 1 if refused.
+static int check_frame_return(FrameScan* fs, AstNode* e) {
+    int literal_only = fn_ret_slice(fs->fn) || (fs->fn->flags & AF_NAKED);
+    AstNode* addr = frame_address(fs, e);
+    int v;
+    if (addr && (!literal_only || addressed_struct_literal(addr))) {
+        diag_frame_return(fs, addr, addr);
+        return 1;
+    }
+    if (literal_only) return 0;
+    e = strip_casts(e);
+    v = (e && e->type == AST_IDENT && e->name && !e->qual) ? frame_var(fs, e->name) : -1;
+    if (v < 0) return 0;
+    fs->rets = safe_realloc(fs->rets, sizeof(FrameReturn) * (size_t)(fs->nrets + 1));
+    fs->rets[fs->nrets].at = e;
+    fs->rets[fs->nrets].var = v;
+    fs->nrets++;
+    return 0;
+}
+
+// `&P { ... }` in a loop (0.45.3): its slot is one per literal in the source
+// (gen_struct_literal_addr), and every iteration, condition and step
+// included, would reuse it while a pointer from an earlier one may be held.
+static void diag_literal_in_loop(AstNode* addr) {
+    AstNode* lit = addressed_struct_literal(addr);
+    const char* t = lit->struct_type ? lit->struct_type : "T";
+    diag_error(addr->line, addr->col,
+               "&%s { ... } in a loop: every iteration would reuse its one slot while a pointer from an earlier one "
+               "may still be held; declare it before the loop (let t: %s = %s { ... };) and take &t, "
+               "or, for one per iteration, an array before the loop (let a: [%s; N];) and take &a[i]", t, t, t, t);
+}
+
+static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
+    FrameFlow flow = { NULL, -1 };
+    int mark = fs->nvars;
     int i;
     if (!n || n->type == AST_FUNCTION) return;
     if (n->type == AST_RETURN && n->child_count > 0) {
-        addr = n->children[0];
-        while (addr && addr->type == AST_CAST && addr->child_count > 0) addr = addr->children[0];
-    } else if (in_loop) {
-        addr = n;
-    }
-    lit = addressed_struct_literal(addr);
-    if (lit) {
-        t = lit->struct_type ? lit->struct_type : "T";
-        if (n->type == AST_RETURN)
-            diag_error(addr->line, addr->col,
-                       "cannot return &%s { ... }: the literal lives in this function's frame, which is gone after the return; "
-                       "declare the function '-> %s' and return %s { ... }", t, t, t);
-        else
-            diag_error(addr->line, addr->col,
-                       "&%s { ... } in a loop: every iteration would reuse its one slot while a pointer from an earlier one "
-                       "may still be held; declare it before the loop (let t: %s = %s { ... };) and take &t, "
-                       "or, for one per iteration, an array before the loop (let a: [%s; N];) and take &a[i]", t, t, t, t);
+        if (check_frame_return(fs, n->children[0])) return;
+    } else if (in_loop && addressed_struct_literal(n)) {
+        diag_literal_in_loop(n);
         return;
     }
+    if ((n->type == AST_LET || n->type == AST_ASSIGN) && n->child_count > 0)
+        flow = frame_flow(fs, n->children[0]);
     for (i = 0; i < n->child_count; i++)
-        check_literal_addresses(n->children[i], in_loop || n->type == AST_WHILE);
+        scan_frame(fs, n->children[i], in_loop || n->type == AST_WHILE);
+    if (n->type == AST_LET && n->name) {
+        add_frame_var(fs, n);
+        record_flow(fs, fs->nvars - 1, flow);
+    } else if (n->type == AST_ASSIGN && n->name && !n->qual) {
+        record_flow(fs, frame_var(fs, n->name), flow);
+    } else if (n->type == AST_BLOCK) {
+        for (i = mark; i < fs->nvars; i++) fs->vars[i].live = 0;
+    }
+}
+
+// `return q` where q holds a frame address, directly or through `r = q`.
+static void report_frame_returns(FrameScan* fs) {
+    int changed = 1;
+    int i;
+    while (changed) {
+        changed = 0;
+        for (i = 0; i < fs->ncopies; i++) {
+            FrameVar* d = &fs->vars[fs->copies[i].dst];
+            AstNode* h = fs->vars[fs->copies[i].src].holds;
+            if (!d->holds && h) {
+                d->holds = h;
+                changed = 1;
+            }
+        }
+    }
+    for (i = 0; i < fs->nrets; i++)
+        if (fs->vars[fs->rets[i].var].holds)
+            diag_frame_return(fs, fs->rets[i].at, fs->vars[fs->rets[i].var].holds);
+}
+
+// A pointer into this function's frame must not outlive it (0.45.5; the
+// literal since 0.45.3). One walk over the body, before any code is
+// generated, finds the frame addresses (frame_address) and refuses `return`
+// of one, also of a variable set to one anywhere in the function, through
+// `let r = q` too, and `&P { ... }` in a loop. Not followed: a store of one
+// in a global, a field or through a pointer, a call that keeps or returns it,
+// arithmetic on it, and a slice of a local array.
+static void check_frame_escapes(Codegen* cg, AstNode* fn) {
+    FrameScan fs;
+    int i;
+    int params = fn->child_count - 1;
+    if (params < 0) return;
+    memset(&fs, 0, sizeof fs);
+    fs.cg = cg;
+    fs.fn = fn;
+    for (i = 0; i < params; i++)
+        if (fn->children[i] && fn->children[i]->name) add_frame_var(&fs, fn->children[i]);
+    scan_frame(&fs, fn->children[params], 0);
+    report_frame_returns(&fs);
+    free(fs.vars);
+    free(fs.copies);
+    free(fs.rets);
 }
 
 void gen_func(Codegen* cg, AstNode* n) {
@@ -21636,7 +21868,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     /* `str` compare becomes the same if/for a []u8 program writes, before
      * the frame and the hosted -O2 while shapes look at the body. */
     lower_str(n);
-    check_literal_addresses(n->children[param_count], 0);
+    check_frame_escapes(cg, n);
     if (!(n->is_pointer & 1) && n->value && enum_lookup(n->value) && !enum_ret_allowed(n))
         diag_error(n->line, n->col, "an enum cannot be returned");
     if (fn_ret_slice(n) && n->value && enum_lookup(n->value))

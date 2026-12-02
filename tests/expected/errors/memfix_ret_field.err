@@ -1,0 +1,4 @@
+tests/errors/memfix_ret_field.lap:7:12: error: cannot return &t.y: 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn mk(out: *i64)) and fill it
+      7 |     return &t.y;
+        |            ^
+1 error, compilation failed

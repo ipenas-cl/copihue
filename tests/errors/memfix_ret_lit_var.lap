@@ -1,0 +1,13 @@
+// `return q` where q holds `&P { ... }` (0.45.5). 0.45.3 refused `return &P { ... }`
+// itself but not through a variable: the caller read a frame that was gone.
+struct P { x: i64, y: i64 }
+
+fn mk() -> *P {
+    let q: *P = &P { x: 1, y: 2 };
+    return q;
+}
+
+fn main() -> i64 {
+    let p: *P = mk();
+    return p.x;
+}

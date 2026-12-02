@@ -1,4 +1,7 @@
+tests/errors/easy_ret.lap:4:12: error: cannot return p: it holds &b (line 3), and 'b' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> T'), or take a pointer from the caller (fn f(out: *T)) and fill it
+      4 |     return p;
+        |            ^
 tests/errors/easy_ret.lap:4:12: error: return value: expected i64, found *u8
       4 |     return p;
         |            ^
-1 error, compilation failed
+2 errors, compilation failed

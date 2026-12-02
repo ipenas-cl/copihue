@@ -1,0 +1,15 @@
+// `return &h.ps[i]` of an element of an array field of a local struct, through
+// an `as` cast (0.45.5). Before, it compiled and the caller read a frame that
+// was gone.
+struct P { x: i64, y: i64 }
+struct H { n: i64, ps: [P; 2] }
+
+fn mk(i: i64) -> *u8 {
+    let h: H;
+    return &h.ps[i] as *u8;
+}
+
+fn main() -> i64 {
+    let p: *u8 = mk(1);
+    return p[0];
+}
