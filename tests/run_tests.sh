@@ -1106,6 +1106,30 @@ else
   fi
 fi
 
+# One copy of the bounds trap text per program (0.45.8; before, every check
+# added its own): exactly one "Array bounds error\" in the data, and every
+# .Lbounds_error_ loads that label. Hosted -O0 and -O2, and kernels with
+# --flat --checked and --flat --pic --checked.
+one_trap_text() {
+  awk '/db 65, 114, 114, 97, 121, 32, 98, 111, 117, 110, 100, 115, 32, 101, 114, 114, 111, 114, 92, 0$/ { n++; lab = $1 }
+       /^\.Lbounds_error_[0-9]+:/ { t = 1; traps++; next }
+       t && /rsi/ { m = $0; sub(/.*[ []/, "", m); sub(/\]$/, "", m); used[m]++; t = 0 }
+       END { sub(/:$/, "", lab); k = 0; for (x in used) { k++; if (x != lab) bad = 1 }
+             exit !(n == 1 && traps > 1 && k == 1 && !bad) }' "$1"
+}
+if ! ( cd "$WORK" &&
+       "$CC" -O0 -S -o tt0.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>err.txt &&
+       "$CC" -O2 -S -o tt2.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>>err.txt &&
+       "$CC" --flat 0x8000 --checked -S -o ttf.asm "$ROOT/tests/memfix/kernel_local_bound.lap" >/dev/null 2>>err.txt &&
+       "$CC" -O2 --flat 0x10000 --pic --checked -S -o ttp.asm "$ROOT/tests/flat/min_kernel.lap" >/dev/null 2>>err.txt ); then
+  fail=$((fail+1)); failed+=("bounds trap text"); echo "FAIL bounds trap text:"; cat "$WORK/err.txt"
+elif ! one_trap_text "$WORK/tt0.asm" || ! one_trap_text "$WORK/tt2.asm" || \
+     ! one_trap_text "$WORK/ttf.asm" || ! one_trap_text "$WORK/ttp.asm"; then
+  fail=$((fail+1)); failed+=("bounds trap text"); echo "FAIL bounds trap text: not one copy shared by every trap"
+else
+  pass=$((pass+1))
+fi
+
 # --flat --elf joins several files and one module into an ELF64 executable.
 # Named sections keep the nasm vstart. The section bytes are the raw --flat
 # image. This image is not booted: .console is at 0x12000, not at its file

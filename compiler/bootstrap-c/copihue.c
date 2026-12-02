@@ -465,6 +465,7 @@ typedef struct {
     int code_cap;
     AstNode* program;         // Whole program, so calls can resolve functions
     int need_syscall_data;    // Emit __syscall_rsp / __syscall_user_rsp
+    char* bounds_text;        // Label of "Array bounds error\n", shared by every bounds trap
 } Codegen;
 
 static void emit_free_rax(Codegen* cg);
@@ -5541,11 +5542,12 @@ static void probe_frame(Codegen* cg, const char* fn, int frame) {
 }
 
 // The bounds trap at .Lbounds_error_<lab>: "Array bounds error" on stderr,
-// then exit(1). One text for every check; the caller places it.
+// then exit(1). One text for every check; the caller places it. The string
+// is in the data once per program or object (0.45.8; before, once per check).
 static void bounds_trap_text(Codegen* cg, int lab, char* buf, int len) {
-    char* err_msg = strtab_add(cg->strtab, "Array bounds error\\n", 19);
     char msg_addr[160];
-    snprintf(msg_addr, sizeof msg_addr, g_pic ? "lea rsi, [rel %s]" : "mov rsi, %s", err_msg);
+    if (!cg->bounds_text) cg->bounds_text = strtab_add(cg->strtab, "Array bounds error\\n", 19);
+    snprintf(msg_addr, sizeof msg_addr, g_pic ? "lea rsi, [rel %s]" : "mov rsi, %s", cg->bounds_text);
     snprintf(buf, len,
              ".Lbounds_error_%d:\n"
              "    %s\n"
@@ -23353,6 +23355,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
     cg.code_cap = 0;
     cg.program = ast;
     cg.need_syscall_data = 0;
+    cg.bounds_text = NULL;
 
     // Initialize global symbol table
     GlobalSymbolTable global_symtab;
