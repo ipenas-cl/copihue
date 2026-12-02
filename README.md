@@ -74,11 +74,11 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Enums with data and exhaustive `match`, `Option<T>`, `Result<T, E>` and `?` ([DESIGN_ENUMS](docs/DESIGN_ENUMS.md), [DESIGN_ERRORS](docs/DESIGN_ERRORS.md)).
 - Generics by monomorphization and traits without vtables ([DESIGN_GENERICS](docs/DESIGN_GENERICS.md), [DESIGN_TRAITS](docs/DESIGN_TRAITS.md)).
 - Atomics, `fence`, and hosted threads (`thread_spawn`, `thread_join`, `sched_setaffinity`) without libc.
-- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5).
+- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5); the bound of a global array, and a struct literal or call given to a `let` of another type (0.45.6).
 
-### Structs: the rules (0.45.2 to 0.45.5)
+### Structs: the rules (0.45.2 to 0.45.6)
 
-**1. An index past the end of a local array or of an array field stops the program, also for an array of structs.** In hosted code (and with `--checked` in kernel modes) every read and every store of `a[i]`, `a[i].x`, `a[i] = q` and `&a[i]` compares `i` with the length `N` of `[T; N]`. Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots, and a store to a field of an element was not compared at all, so `pts[2].x = 7` on `[Point; 2]` wrote past the array and the program went on.
+**1. An index past the end of a local array, an array field or a global array stops the program, also for an array of structs.** In hosted code (and with `--checked` in kernel modes) every read of `a[i]` and `a[i].x`, every store `a[i].x = v` and `a[i] = q` into an element of an array of structs, and `&a[i]` compare `i` with the length `N` of `[T; N]`; for an array field and a global array, so does the store `a[i] = v` of an integer or a pointer. **Not yet for a local array:** `a[i] = v` into a local array of integers or pointers is not compared, in any mode, and an index past the end writes past the array (finding 34 of [DESIGN_SELFHOST_S1](docs/DESIGN_SELFHOST_S1.md) §7; the documentation of 0.45.2 to 0.45.5 said it was). Keep such an index in range yourself, or use `for i in 0..N`. Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots, and a store to a field of an element was not compared at all, so `pts[2].x = 7` on `[Point; 2]` wrote past the array and the program went on.
 
 ```
 struct Point { x: i64, y: i64 }
@@ -124,7 +124,41 @@ field_idx_bad.lap:5:12: error: index 3 is out of range for b.data of type [i64; 
 1 error, compilation failed
 ```
 
-Fix: an index in the range the message gives, or a longer field. A constant index of a local array is still checked when the program runs, not at compile time, and global arrays are not checked.
+Fix: an index in the range the message gives, or a longer field. A constant index of a local array is still checked when the program runs (a read), not at compile time.
+
+A global array `[T; N]` is checked the same way since 0.45.6, with the same trap, in the same modes and with the same exceptions as a local array (not in `unsafe`, not for an index that a `for` proves, never in a `naked` or `bits 16`/`bits 32` function): `g[i]`, `g[i] = v`, `&g[i]`, and for an array of structs `ps[i].x`, `ps[i].x = v`, `ps[i] = q`, `&ps[i]` and `ps[i].arr[k]`. This prints `9`, then stops with `Array bounds error\` and exit code 1:
+
+```
+struct Point { x: i64, y: i64 }
+
+let grid: [i64; 3];
+let pts: [Point; 2];
+
+fn main() -> i32 {
+    let i: i64 = 2;
+    grid[i] = 5;       // fine: 2 < 3
+    pts[1].x = 4;
+    print_int(grid[i] + pts[1].x);
+    println("");
+    i = 3;
+    grid[i] = 7;       // stops here
+    return 0;
+}
+```
+
+Before 0.45.6 the index of a global was not compared: `grid` and `pts` are next to each other in `.bss`, so `grid[i] = 7` with `i = 3` wrote `pts[0].x` and the program went on. A constant index out of range is a compile error, as for a field (`global_idx_bad.lap`):
+
+```
+global_idx_bad.lap:7:10: error: index 3 is out of range for grid of type [i64; 3]; the valid indices are 0 to 2
+      7 |     grid[3] = 7;
+        |          ^
+global_idx_bad.lap:8:9: error: index 2 is out of range for pts of type [Point; 2]; the valid indices are 0 to 1
+      8 |     pts[2].x = 1;
+        |         ^
+2 errors, compilation failed
+```
+
+Fix: as for a field. This can break code that ran before: a hosted program, or a kernel built with `--checked`, that indexes a global past its end now stops there (see [CHANGELOG.md](CHANGELOG.md) 0.45.6). `--freestanding` and `--flat` without `--checked` build the same code as before.
 
 **2. A field a struct literal does not name is 0.** `let p: Point = Point { y: 9 }` gives `p.x == 0`, in a `let`, an element of an array literal, a nested literal, an argument, a `return` and `&Point { ... }`. Before 0.45.2 a `let` and an array element kept whatever the stack held there. A global cannot take a literal: `let origin: Point = Point { y: 0 };` is
 
@@ -271,6 +305,17 @@ op_bad.lap:6:9: error: cannot initialize 'c' of type Point with a + b on struct 
 1 error, compilation failed
 ```
 
+Since 0.45.6 `return a + b` in a function that returns `Point` says the same (`ret_op_bad.lap`, `fn add(a: Point, b: Point) -> Point { return a + b; }`; 0.45.5 said `return value: expected Point, found i64`):
+
+```
+ret_op_bad.lap:4:16: error: return value: expected Point, found a + b on struct Point; a struct has no '+'; build the result field by field: Point { x: a.x + b.x, ... }
+      4 |     return a + b;
+        |                ^
+1 error, compilation failed
+```
+
+Fix: `return Point { x: a.x + b.x, y: a.y + b.y };`; then `add(p, p)` with `p = Point { x: 1, y: 2 }` is `Point { x: 2, y: 4 }`, and `print_int(s.x * 10 + s.y)` prints 24.
+
 Before 0.45.4 `let a: Point = *pp`, `let a: Point = pp` and `let b: Point = 5` compiled and left the local as the stack held it, with no message; `a = *pp`, `a = Point { ... }` and `pts[1] = *pp` were refused with `cannot assign struct '(non-struct)' to struct 'Point'`, `h.ps[i] = q` with `cannot assign a whole struct element of field 'ps'`, and `h.ps = q` and `let t: Point = h.ps` took the first element. Fix: as each message says. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.4. Details: [reference, Struct values](docs/REFERENCE.md#struct-values-initialize-and-assign).
 
 **7. A local that copies a struct is declared with its type (0.45.5).** `let a: Point = *pp` copies the struct, as rule 6 says. Without `: Point`, the value `*pp`, a struct name, an element `pts[i]` or a field `s.b` is a compile error that gives the line to write. A call that returns `Point` and a literal still make an untyped local a `Point` (`let b = Point { x: 10 }`, `let p = make()`), and `let q = arr` of a local array is still its address. This prints 17:
@@ -353,6 +398,59 @@ Refused, in `return e` (also `return e as T`), when `e` is:
 - a local or a parameter `q` that is set to one of those anywhere in the function (`let q = ...` or `q = ...`), or that copies one that is (`let r = q; return r`).
 
 The check does not follow the order of the statements: `q = &t; ...; q = &origin; return q` is refused although `q` points to the global at the return (`frame_order.lap`, the message ends the same as above: `cannot return q: it holds &t (line 7), ...`). Use a second variable for the address of the local, or `return &origin`. Not detected: the address stored in a global, in a field (`out.next = &t`) or through a pointer (`*pp = &t`); a call that keeps it or gives it back (`return keep(&t)`); arithmetic on it (`return q + 8`); and `&q[i]` or `&q.f` where `q` holds a frame address. A slice that views the frame (`return s` with `let s: []i64 = a` of a local array) has its own check since 0.45.0, which this one leaves alone. In a `naked` function (no frame) only `&Point { ... }` is refused. Before 0.45.5 every form above compiled, and the caller read whatever the stack held by then. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.5. Details: [reference, Returning a pointer into the frame](docs/REFERENCE.md#returning-a-pointer-into-the-frame).
+
+The hint names the type to return by value. In a function that returns a pointer it is the pointee, as above. In one that does not (an address returned as an integer), since 0.45.6 it is the type of what lives in the frame, and the hint does not ask to change the return type (`frame_int_bad.lap`, `fn level() -> i64 { let n: i64 = 5; return &n as i64; }`; 0.45.5 said `declare the function '-> T'` and `fn level(out: *T)`):
+
+```
+frame_int_bad.lap:3:12: error: cannot return &n: 'n' lives in this function's frame, which is gone after the return; return the value instead (the i64 itself, not its address), or take a pointer from the caller (fn level(out: *i64)) and fill it
+      3 |     return &n as i64;
+        |            ^
+1 error, compilation failed
+```
+
+Fix: `return n;`. When the type is not known (a local declared without a type), the hint is `return a value instead, or take a pointer from the caller and fill it`.
+
+**9. A struct literal or a call that returns a struct is not a value of another type (0.45.6).** `Point { ... }` and `make(...)` with `fn make(...) -> Point` initialize or are assigned to a `Point` (rule 6). Given to a `let` or a variable of another type (an integer, a pointer, an array, a pointer to another struct), they are a compile error that says what to write. This prints 18:
+
+```
+struct Point { x: i64, y: i64 }
+
+fn make(x: i64) -> Point { return Point { x: x, y: x + 1 }; }
+
+fn main() -> i32 {
+    let t: Point = Point { x: 1, y: 2 };
+    let a: i64 = t.x;
+    let q: *Point = &Point { x: 3, y: 4 };
+    let u: Point = make(5);
+    let r: *Point = &u;
+    let n: i64 = 0;
+    let v: Point = make(6);
+    n = v.y;
+    print_int(a + q.y + r.y + n);
+    println("");
+    return 0;
+}
+```
+
+This does not compile (`built_bad.lap`, the same `make`):
+
+```
+built_bad.lap:6:9: error: cannot initialize 'a' of type i64 with Point; i64 is not a struct type; store the Point (let t: Point = Point { ... };) and use one of its fields: t.x
+      6 |     let a: i64 = Point { x: 1, y: 2 };
+        |         ^
+built_bad.lap:7:9: error: cannot initialize 'q' of type *Point with Point; take the address of a literal: let q: *Point = &Point { ... };
+      7 |     let q: *Point = Point { x: 3, y: 4 };
+        |         ^
+built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(...);) and take its address: let r: *Point = &t;
+      8 |     let r: *Point = make(5);
+        |         ^
+built_bad.lap:10:7: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(...);) and use one of its fields: t.x
+     10 |     n = make(6);
+        |       ^
+4 errors, compilation failed
+```
+
+Inside a loop `&Point { ... }` is refused (rule 4), so there the hint for a pointer is `declare one before the loop (let t: Point = Point { ... };) and take its address: let q: *Point = &t;`. Before 0.45.6 `let a: i64 = Point { ... }` and `let q: *Point = Point { ... }` compiled and made the local a `Point`, ignoring the type written (`print_int(a)` printed an address, `q.y` read the field), and `let r: *Point = make(5)`, `n = make(6)` and `n = Point { ... }` stored the address of a temporary. A named struct used as an integer (`let x: i64 = t`) is still its address (finding 21). This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.6. Details: [reference, Struct values](docs/REFERENCE.md#struct-values-initialize-and-assign).
 
 A trait and a generic function (from `tests/lang/trait.lap`):
 
