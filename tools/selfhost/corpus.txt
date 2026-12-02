@@ -97,6 +97,15 @@ tests/lang/global_arr_oob_store.lap
 tests/lang/global_init.lap
 tests/lang/global_shadow_store.lap
 tests/lang/global_struct_fields.lap
+tests/lang/local_arr_bound_ok.lap
+tests/lang/local_arr_oob_addr.lap
+tests/lang/local_arr_oob_call.lap
+tests/lang/local_arr_oob_i32.lap
+tests/lang/local_arr_oob_loop.lap
+tests/lang/local_arr_oob_neg.lap
+tests/lang/local_arr_oob_ptr.lap
+tests/lang/local_arr_oob_store.lap
+tests/lang/local_arr_oob_u8.lap
 tests/lang/local_array_idx.lap
 tests/lang/loops.lap
 tests/lang/modules.lap

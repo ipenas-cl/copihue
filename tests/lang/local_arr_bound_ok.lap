@@ -1,0 +1,84 @@
+// The bound of a store into a local array (0.45.7) lets every index in
+// [0, N) through: a[i] = v of i64, u8, i32, i16 and pointer elements with the
+// index in a variable, a constant, j + 1 or a call, a value that calls, a
+// byte from another array or the same one, a value kept in a register, a
+// loop up to the last index, a for, unsafe, and *p = v through &a[i]. The
+// locals declared around the arrays keep their values.
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn twice(v: i64) -> i64 { return v * 2; }
+
+fn idx(k: i64) -> i64 { return k; }
+
+fn put(p: *i64, v: i64) -> i64 {
+    *p = v;
+    return 0;
+}
+
+fn fill(n: i64, v: i64) -> i64 {
+    let t: [i64; 4];
+    let w: i64 = 0;
+    while (w < n) {
+        t[w & 3] = v;
+        w = w + idx(1);
+    }
+    return t[0] + t[1] + t[2] + t[3];
+}
+
+fn main() -> i32 {
+    let before: i64 = 11;
+    let a: [i64; 3];
+    let b: [u8; 4];
+    let b2: [u8; 4];
+    let c: [i32; 3];
+    let h: [i16; 2];
+    let x: i64 = 5;
+    let y: i64 = 6;
+    let ps: [*i64; 2];
+    let after: i64 = 22;
+    let i: i64 = 0;
+    while (i < 3) {
+        a[i] = (i + 1) * 10;
+        c[i] = (i + 5) as i32;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 4) {
+        b[i] = (i * 2 + 1) as u8;
+        i = i + 1;
+    }
+    show(a[0] + a[1] + a[2]);
+    let m: i64 = 2;
+    show(a[m] + c[m] + b[m + 1]);
+    let j: i64 = 1;
+    let k: i64 = 0;
+    a[j + 1] = 40;
+    a[k] = twice(a[j]);
+    b2[j] = (b[j] + 4) & 255;
+    b[j] = b[j] + 1;
+    show(a[0] + a[2] + b2[1] + b[1]);
+    a[idx(2)] = 3;
+    h[k] = 300;
+    h[j] = 7;
+    show(a[2] + h[0] + h[1]);
+    ps[k] = &x;
+    ps[j] = &y;
+    show(*ps[0] * 10 + *ps[1]);
+    show(fill(4, 9));
+    let f: [i64; 4];
+    for q in 0..4 {
+        f[q] = q * q;
+    }
+    show(f[0] + f[1] + f[2] + f[3]);
+    unsafe { a[k] = 8; }
+    let p: *i64 = &a[j];
+    *p = 50;
+    put(&a[m], 60);
+    show(a[0] + a[1] + a[2]);
+    show(before * 100 + after);
+    return 0;
+}

@@ -1,0 +1,10 @@
+// Compound assignment and ++/-- apply to a variable, not to an element: on an
+// element of a local array they are refused with how to write them out, so
+// a[i] = v, whose index is checked (0.45.7), is the only store into it.
+fn main() -> i64 {
+    let a: [i64; 3];
+    let i: i64 = 1;
+    a[i] += 5;
+    a[i]++;
+    return a[i];
+}

@@ -1,0 +1,18 @@
+// a[i] = v past the end of a local array of i64 traps before it writes
+// (0.45.7). Before, the index of a store was not checked: a[3] = 5 of an
+// [i64; 3] wrote b[0], the local declared before it, and the program printed
+// 5 and ended normally.
+fn main() -> i32 {
+    let b: [i64; 3];
+    let a: [i64; 3];
+    let i: i64 = 2;
+    b[0] = 7;
+    a[i] = 5;
+    print_int(a[i] + b[0]);
+    println("");
+    i = 3;
+    a[i] = 5;
+    print_int(b[0]);
+    println("");
+    return 0;
+}

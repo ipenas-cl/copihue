@@ -17,8 +17,9 @@ data gdt {
     dw 0xFFFF, 0, 0x9A00, 0x00CF;
 }
 
+// Two descriptors, 16 bytes: the limit is 15.
 data gdtr {
-    dw 23;
+    dw 15;
     dd gdt;
 }
 

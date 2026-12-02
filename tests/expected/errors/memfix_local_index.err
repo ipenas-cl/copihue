@@ -1,0 +1,19 @@
+tests/errors/memfix_local_index.lap:12:7: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     12 |     a[3] = 1;
+        |       ^
+tests/errors/memfix_local_index.lap:13:7: error: index 4 is out of range for b of type [u8; 4]; the valid indices are 0 to 3
+     13 |     b[4] = 1;
+        |       ^
+tests/errors/memfix_local_index.lap:14:7: error: index -1 is out of range for c of type [i32; 2]; the valid indices are 0 to 1
+     14 |     c[-1] = 1;
+        |       ^
+tests/errors/memfix_local_index.lap:15:11: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+     15 |     a[1 + 2] = 1;
+        |           ^
+tests/errors/memfix_local_index.lap:16:8: error: index 2 is out of range for ps of type [*i64; 2]; the valid indices are 0 to 1
+     16 |     ps[2] = &x;
+        |        ^
+tests/errors/memfix_local_index.lap:17:7: error: index 0 is out of range for z of type [i64; 0]; it has no elements: declare it with a length of at least 1
+     17 |     z[0] = 1;
+        |       ^
+6 errors, compilation failed

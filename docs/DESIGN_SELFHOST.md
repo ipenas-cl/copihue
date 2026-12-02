@@ -164,6 +164,8 @@ Cuando S0 esté firmado, el siguiente ticket es **S1**: devolver `str`/`[]T` y `
 
 **0.45.6 (2026-12-02), rama `fix/global-bounds`:** los hallazgos 31 (un literal o una llamada que devuelve un struct, dados a un `let` o una variable de otro tipo, son error con el mensaje de la copia y lo que hay que escribir), 32 (`return a + b` de dos structs nombra el operador), 33 (la pista del escape nombra el tipo real cuando la función no devuelve un puntero) y la parte de globales del 18 (el índice de un arreglo global se comprueba como el de un local; una constante fuera de rango es error) de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, y el 36 visto en la rama (una escritura de `-O2` por un local con el nombre de un global iba al global). Abiertos, entre otros: la escritura `a[i] = v` en un arreglo local de enteros o punteros sin comprobación (34), el resto del 24 y SEC-1.
 
+**0.45.7 (2026-12-02), rama `fix/local-array-writes`:** los hallazgos 34 (la escritura `a[i] = v` en un arreglo local de enteros o punteros se comprueba como la de un global, con la misma función; una constante fuera de rango es error, y a `-O2` ya no termina en `symbol 'rbp0' not defined`, punto 41), 30 (`&a[i]` de un local usa el chequeo de la lectura, con el trap fuera del camino caliente a `-O2`) y 38 (`tests/flat/min_kernel.lap` declara las 33 entradas de la IDT que instala) de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, y los vistos en la rama 42, 43, 45 y 48 (indexar un local struct es error). Abiertos, entre otros: el índice constante de una lectura de un local (44), el resto del 24 y SEC-1.
+
 ## 7. Referencias
 
 - [SELFHOST_S0.md](SELFHOST_S0.md) — fase S0: inventario de módulos, corpus de igualdad y huecos de S1.

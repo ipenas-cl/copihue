@@ -1,0 +1,21 @@
+// A loop that stores one element past a local array traps at that element,
+// at -O0 and at -O2, where the index lives in a register (0.45.7). Before,
+// a[3] = 3 wrote b[0], the local declared before a, and the program printed
+// 6 instead of 0 + 0 + 1 + 2.
+fn main() -> i32 {
+    let b: [i64; 3];
+    let a: [i64; 3];
+    b[0] = 0;
+    a[0] = 1;
+    print_int(a[0]);
+    println("");
+    let i: i64 = 0;
+    let n: i64 = 4;
+    while (i < n) {
+        a[i] = i;
+        i = i + 1;
+    }
+    print_int(b[0] + a[0] + a[1] + a[2]);
+    println("");
+    return 0;
+}
