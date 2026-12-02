@@ -1,0 +1,17 @@
+// ps[i] = p past the end of a local array of pointers traps before it writes
+// (0.45.7). Before, the store was not checked and ps[2] of a [*i64; 2] wrote
+// the address of x over y, the local declared before ps.
+fn main() -> i32 {
+    let x: i64 = 4;
+    let y: i64 = 8;
+    let ps: [*i64; 2];
+    let i: i64 = 1;
+    ps[i] = &y;
+    print_int(*ps[1]);
+    println("");
+    i = 2;
+    ps[i] = &x;
+    print_int(x);
+    println("");
+    return 0;
+}

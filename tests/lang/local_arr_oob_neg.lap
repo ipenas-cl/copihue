@@ -1,0 +1,14 @@
+// a[i] = v with a negative index into a local array traps before it writes
+// (0.45.7). Before, a[-1] = 5 wrote the eight bytes before a.
+fn main() -> i32 {
+    let a: [i64; 3];
+    let i: i64 = 0;
+    a[i] = 3;
+    print_int(a[0]);
+    println("");
+    i = i - 1;
+    a[i] = 5;
+    print_int(a[0]);
+    println("");
+    return 0;
+}

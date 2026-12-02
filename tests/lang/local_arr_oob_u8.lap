@@ -1,0 +1,15 @@
+// a[i] = v past the end of a local array of u8 traps before it writes
+// (0.45.7). Before, the store was not checked and a[i] with i = 4 wrote a
+// byte past the four of a.
+fn main() -> i32 {
+    let a: [u8; 4];
+    let i: i64 = 3;
+    a[i] = 9;
+    print_int(a[3]);
+    println("");
+    i = i + 1;
+    a[i] = 1;
+    print_int(a[3]);
+    println("");
+    return 0;
+}

@@ -10293,32 +10293,48 @@ static void emit_index_check(Codegen* cg, const char* reg, AstNode* ix, int coun
 
 static void place_text(AstNode* n, char* buf, int len);
 
-// A constant index of arr, a [elem; n] array field (0.45.4) or global array
-// (0.45.6), is in [0, n); an error that gives the valid range if not.
-// *is_const tells the caller that the run-time check is not needed. Any
-// other index is checked at run time.
+// A constant index of arr, a [elem; n] array field (0.45.4), global array
+// (0.45.6) or local array being stored into (0.45.7), is in [0, n); an error
+// that gives the valid range if not. *is_const tells the caller that the
+// run-time check is not needed. Any other index is checked at run time.
 static int const_index_ok(AstNode* arr, const char* elem, int n, AstNode* index, int* is_const) {
     long long k = 0;
     char what[128];
     *is_const = index && const_eval(index, &k) == 1;
     if (!*is_const || (k >= 0 && k < n)) return 1;
     place_text(arr, what, sizeof what);
-    diag_error(index->line, index->col,
-               "index %lld is out of range for %s of type [%s; %d]; the valid indices are 0 to %d",
-               k, what, elem ? elem : "?", n, n - 1);
+    if (n <= 0)
+        diag_error(index->line, index->col,
+                   "index %lld is out of range for %s of type [%s; %d]; it has no elements: declare it with a length of at least %lld",
+                   k, what, elem ? elem : "?", n, k < 0 ? 1 : k + 1);
+    else
+        diag_error(index->line, index->col,
+                   "index %lld is out of range for %s of type [%s; %d]; the valid indices are 0 to %d",
+                   k, what, elem ? elem : "?", n, n - 1);
     return 0;
 }
 
-// Index ix of the global array g (written arr), in reg, is checked as a local
-// array's (0.45.6; before, a global was not checked at all and g[i] past the
-// end read or wrote the next global): a constant out of [0, N) is an error, a
-// constant in range needs nothing, any other index is emit_index_check's
-// unless the loop proves it.
+// Index ix of arr, an array of count elements of type elem, in reg: a constant
+// out of [0, count) is an error, a constant in range needs nothing, any other
+// index is emit_index_check's unless the loop proves it. A global array
+// (0.45.6; before, a global was not checked at all and g[i] past the end read
+// or wrote the next global) and the store into a local array (0.45.7; before,
+// a[i] = v of integers or pointers wrote past the array in the frame).
+static void emit_array_index_check(Codegen* cg, AstNode* arr, const char* elem, int count,
+                                   AstNode* ix, const char* reg, int skip_neg) {
+    int is_const;
+    if (!const_index_ok(arr, elem, count, ix, &is_const) || is_const) return;
+    if (!loop_proves_index(ix, count)) emit_index_check(cg, reg, ix, count, skip_neg);
+}
+
 static void emit_global_index_check(Codegen* cg, AstNode* arr, GlobalVar* g, AstNode* ix,
                                     const char* reg, int skip_neg) {
-    int is_const;
-    if (!const_index_ok(arr, g->elem_type, g->array_count, ix, &is_const) || is_const) return;
-    if (!loop_proves_index(ix, g->array_count)) emit_index_check(cg, reg, ix, g->array_count, skip_neg);
+    emit_array_index_check(cg, arr, g->elem_type, g->array_count, ix, reg, skip_neg);
+}
+
+static void emit_local_index_check(Codegen* cg, AstNode* arr, Symbol* sym, AstNode* ix,
+                                   const char* reg, int skip_neg) {
+    emit_array_index_check(cg, arr, sym->type_name, local_array_len(sym), ix, reg, skip_neg);
 }
 
 static void emit_trap_cold(Codegen* cg, int lab, const char* tag, const char* msg, int len) {
@@ -12051,9 +12067,10 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         }
 
         // Bounds checking. idxreg is non-NULL only at hosted -O2; the rax
-        // text is what -O0 and freestanding already emit.
+        // text is what -O0 and freestanding already emit. An array of length
+        // 0 has no element to read (before 0.45.7 it was not checked at all).
         const char* breg = idxreg ? idxreg : "rax";
-        if (!loop_proves_index(n->children[1], array_count) && sym->size > 0)
+        if (!loop_proves_index(n->children[1], array_count))
             emit_index_check(cg, breg, n->children[1], array_count,
                              g_nonneg_reg && !strcmp(g_nonneg_reg, breg));
 
@@ -14249,6 +14266,21 @@ static int emit_imm_store(Codegen* cg, AstNode* value, const char* mem, int el) 
 static int try_emit_byte_add(Codegen* cg, AstNode* value, const char* dst_mem,
                              const char* dst_name, AstNode* ix, const char* ireg);
 
+// Hosted -O2: arr[i] = value with i already in ireg is one store into mem,
+// base+ireg*el, of an array of count elements of type elem. The index is
+// checked before the store. A value that calls is computed first, as on the
+// general path; one that does not cannot tell the difference.
+static void store_reg_index(Codegen* cg, AstNode* arr, const char* elem, int count, AstNode* ix,
+                            const char* ireg, const char* mem, int el, AstNode* value) {
+    int calls = node_has_call(value);
+    if (!calls) emit_array_index_check(cg, arr, elem, count, ix, ireg, 0);
+    if (el == 1 && try_emit_byte_add(cg, value, mem, arr->name, ix, ireg)) return;
+    if (emit_imm_store(cg, value, mem, el)) return;
+    gen_expr(cg, peel_store_cast(value, el * 8));
+    if (calls) emit_array_index_check(cg, arr, elem, count, ix, ireg, 0);
+    emit_scaled_store(cg, mem, el, "rax");
+}
+
 // Hosted -O2: p->field when p is already in a register is one memory operand.
 // A constant store is an immediate. A volatile pointee or a volatile field
 // keeps the "; volatile" mark and is not an immediate (those stores must stay).
@@ -16091,12 +16123,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 if (scale_ok(el)) {
                     char mem[96];
                     snprintf(mem, sizeof mem, "rbp%d+%s*%d", asym->offset, ireg, el);
-                    if (el == 1 && try_emit_byte_add(cg, value_expr, mem, arr->name, index_expr, ireg))
-                        return;
-                    if (!emit_imm_store(cg, value_expr, mem, el)) {
-                        gen_expr(cg, peel_store_cast(value_expr, el * 8));
-                        emit_scaled_store(cg, mem, el, "rax");
-                    }
+                    store_reg_index(cg, arr, asym->type_name, local_array_len(asym), index_expr,
+                                    ireg, mem, el, value_expr);
                     return;
                 }
             }
@@ -16112,34 +16140,26 @@ void gen_expr(Codegen* cg, AstNode* n) {
                         else if (!strcmp(gv->elem_type, "i16") || !strcmp(gv->elem_type, "u16")) el = 2;
                     }
                     if (scale_ok(el)) {
-                        // The index is checked before the store. A value that
-                        // calls is computed first, as on the general path;
-                        // one that does not cannot tell the difference.
-                        int calls = node_has_call(value_expr);
                         char mem[128];
                         snprintf(mem, sizeof mem, "%s+%s*%d", gv->name, ireg, el);
-                        if (!calls) emit_global_index_check(cg, arr, gv, index_expr, ireg, 0);
-                        if (el == 1 && try_emit_byte_add(cg, value_expr, mem, arr->name, index_expr, ireg))
-                            return;
-                        if (!emit_imm_store(cg, value_expr, mem, el)) {
-                            gen_expr(cg, peel_store_cast(value_expr, el * 8));
-                            if (calls) emit_global_index_check(cg, arr, gv, index_expr, ireg, 0);
-                            emit_scaled_store(cg, mem, el, "rax");
-                        }
+                        store_reg_index(cg, arr, gv->elem_type, gv->array_count, index_expr,
+                                        ireg, mem, el, value_expr);
                         return;
                     }
                 }
             }
         }
 
-        // a[j+1] is [base+8+j*scale]. The value is computed first. Stores do
-        // not bounds-check; the load of the value still does, as before.
+        // a[j+1] is [base+8+j*scale]. The value is computed first. Only where
+        // the index is not checked (unsafe, a proven for); a checked one, of
+        // a global (0.45.6) or a local (0.45.7), takes the general path,
+        // where the index is in rax.
         if (o2_hosted() && index_expr) {
             const char* ireg = NULL;
             long long add = 0;
             if (parse_index_disp(cg, index_expr, &ireg, &add)) {
                 Symbol* asym = symtab_lookup_symbol(cg->symtab, arr->name);
-                if (asym && !asym->is_pointer) {
+                if (asym && !asym->is_pointer && !index_check_needed(index_expr, local_array_len(asym))) {
                     int el = 8;
                     if (asym->type_name) {
                         if (!strcmp(asym->type_name, "i8") || !strcmp(asym->type_name, "u8")) el = 1;
@@ -16150,7 +16170,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     long long off = (long long)asym->offset + add * (long long)el;
                     if (scale_ok(el) && off >= -2147483648LL && off <= 2147483647LL) {
                         char mem[96];
-                        snprintf(mem, sizeof mem, "rbp%lld+%s*%d", off, ireg, el);
+                        snprintf(mem, sizeof mem, "rbp%+lld+%s*%d", off, ireg, el);
                         if (!emit_imm_store(cg, value_expr, mem, el)) {
                             gen_expr(cg, peel_store_cast(value_expr, el * 8));
                             emit_scaled_store(cg, mem, el, "rax");
@@ -16158,8 +16178,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                         return;
                     }
                 }
-                // A global (no local hides it) whose index is checked takes
-                // the general path, where the index is in rax (0.45.6).
+                // A global, when no local hides it.
                 GlobalVar* gv = asym ? NULL : global_symtab_lookup(cg->global_symtab, arr->name);
                 if (gv && gv->is_array && !index_check_needed(index_expr, gv->array_count)) {
                     int el = 1;
@@ -16183,12 +16202,14 @@ void gen_expr(Codegen* cg, AstNode* n) {
         }
 
         // arr[2] = 0 is one immediate store. The index is not in a register,
-        // so the ident and reg±imm paths above do not see it.
+        // so the ident and reg±imm paths above do not see it. A constant past
+        // the end is refused on the general path, of a local (0.45.7; before,
+        // this path wrote [rbp0] or past the array) as of a global.
         if (o2_hosted() && index_expr && index_expr->type == AST_NUMBER) {
             long long ix = 0;
             if (parse_i64(index_expr->value, &ix) && ix >= 0 && ix <= 2147483647LL) {
                 Symbol* asym = symtab_lookup_symbol(cg->symtab, arr->name);
-                if (asym && asym->is_array && !asym->is_pointer) {
+                if (asym && asym->is_array && !asym->is_pointer && ix < local_array_len(asym)) {
                     int el = 8;
                     if (asym->type_name) {
                         if (!strcmp(asym->type_name, "i8") || !strcmp(asym->type_name, "u8")) el = 1;
@@ -16203,8 +16224,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                         if (emit_imm_store(cg, value_expr, mem, el)) return;
                     }
                 }
-                // A global no local hides; a constant past its end is refused
-                // on the general path.
+                // A global, when no local hides it.
                 GlobalVar* gvar = asym ? NULL : global_symtab_lookup(cg->global_symtab, arr->name);
                 if (gvar && gvar->is_array && ix < gvar->array_count) {
                     int el = 1;
@@ -16244,6 +16264,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     }
                     if (el == 8 && scale_ok(el)) {
                         gen_expr(cg, index_expr);
+                        emit_local_index_check(cg, arr, lsym, index_expr, "rax", 0);
                         char mem[96];
                         snprintf(mem, sizeof mem, "rbp%d+rax*%d", lsym->offset, el);
                         emit_scaled_store(cg, mem, el, vr);
@@ -16324,8 +16345,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     }
                 }
             } else {
-                // Local array assignment
-                // Determine element size from type_name
+                // Local array assignment, the index checked as a read's
+                // (0.45.7; before, a[i] = v wrote past the array).
+                emit_local_index_check(cg, arr, sym, index_expr, "rax", 0);
                 int elem_size = 8;  // Default to 8 bytes (i64)
                 if (sym->type_name) {
                     if (!strcmp(sym->type_name, "i8") || !strcmp(sym->type_name, "u8")) elem_size = 1;
@@ -18797,8 +18819,9 @@ static int byte_plus_imm(AstNode* val, const char** arr, const char** idx, long 
 // `dst[i] = (src[i] + imm) & 255` or `dst[i] = src[i] + imm` on a byte array.
 // The same array is one `add byte`. A different array uses al, not a movzx
 // of the sum. Volatile arrays stay on the scalar path (lookup rejects them),
-// and so does a global src whose index is checked (0.45.6): the general path
-// reads it through gen_array_index, with the check.
+// and so does a src other than dst whose index is checked, a global (0.45.6)
+// or a local (0.45.7; before, src[i] was read unchecked): the general path
+// reads it through gen_array_index, with the check. The caller checked dst.
 static int try_emit_byte_add(Codegen* cg, AstNode* value, const char* dst_mem,
                              const char* dst_name, AstNode* ix, const char* ireg) {
     const char* src = NULL;
@@ -18810,7 +18833,8 @@ static int try_emit_byte_add(Codegen* cg, AstNode* value, const char* dst_mem,
     if (!byte_plus_imm(value, &src, &six, &imm)) return 0;
     if (!ix || !ix->name || !six || strcmp(six, ix->name) || !dst_name) return 0;
     if (!lookup_byte_arr(cg, src, &is_g, &gname, &off, &len)) return 0;
-    if (is_g && strcmp(src, dst_name) && index_check_needed(ix, (int)len)) return 0;
+    if (strcmp(src, dst_name) && index_check_needed(ix, (int)len) && !loop_proves_index(ix, (int)len))
+        return 0;
     b = (int)(imm & 255);
     if (!strcmp(src, dst_name)) {
         if (b == 0) return 1;

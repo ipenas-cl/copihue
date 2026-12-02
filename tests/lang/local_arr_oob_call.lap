@@ -1,0 +1,21 @@
+// a[i] = f() past the end of a local array: the value is computed first, as
+// for any store, and then the index traps before the write (0.45.7). Before,
+// the store was not checked and wrote b[0], the local declared before a.
+fn noisy(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return v;
+}
+
+fn main() -> i32 {
+    let b: [i64; 3];
+    let a: [i64; 3];
+    b[0] = 0;
+    let i: i64 = 2;
+    a[i] = noisy(1);
+    i = i + 1;
+    a[i] = noisy(5);
+    print_int(b[0]);
+    println("");
+    return 0;
+}

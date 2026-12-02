@@ -1,0 +1,7 @@
+tests/errors/memfix_elem_compound.lap:7:5: error: the assignment target is not assignable: compound assignment and ++/-- apply to a variable, not to an element, a field or a dereference; write it out (x[i] = x[i] + v)
+      7 |     a[i] += 5;
+        |     ^
+tests/errors/memfix_elem_compound.lap:8:5: error: the assignment target is not assignable: compound assignment and ++/-- apply to a variable, not to an element, a field or a dereference; write it out (x[i] = x[i] + v)
+      8 |     a[i]++;
+        |     ^
+2 errors, compilation failed
