@@ -9,7 +9,7 @@ gdt:
     dq 0
     dw 0xFFFF, 0, 0x9A00, 0x00CF
 gdtr:
-    dw 23
+    dw 15
     dd gdt
 bits 16
 real_mode:

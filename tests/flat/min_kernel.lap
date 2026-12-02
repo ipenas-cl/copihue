@@ -23,7 +23,8 @@ packed struct DescPtr { limit: u16, base: u64 }
 let volatile ticks: i64 = 0;
 let hp: i64 = 0;
 let heap: [u8; 128];
-let idt: [IdtEntry; 32];
+// Vectors 0 to 32: the timer gate is vector 32, so the table has 33 entries.
+let idt: [IdtEntry; 33];
 let kstack: [u8; 256];
 let regs: [u32; 2];
 
@@ -96,7 +97,7 @@ fn _start() -> i64 {
     set_syscall_stack(kstack + 256);
     set_gate(32, &timer);
     let idtr: DescPtr;
-    idtr.limit = (32 * 16 - 1) as u16;
+    idtr.limit = (33 * 16 - 1) as u16;
     idtr.base = idt as u64;
     lidt(&idtr);
     let buf = alloc(8);
