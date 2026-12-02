@@ -11633,10 +11633,10 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             // Bounds checking for address-of, against the declared length.
             // Before 0.45.1 an array of integers was checked against its slot
             // count / 8 (0 for fewer than 8 elements), so &a[1] always trapped.
-            int array_count = local_array_len(sym);
-            if (sym->size > 0 && array_checks() &&
-                !hosted_array_check_skipped(var->children[1], array_count))
-                emit_bounds_check(cg, "rax", array_count);
+            // The check of a[i]: at hosted -O2 the trap is out of the hot
+            // path (0.45.7; before, in line), and an array of length 0 has
+            // no element to point to (before, it was not checked).
+            emit_index_check(cg, "rax", var->children[1], local_array_len(sym), 0);
 
             // Address: rbp + offset + index * stride, the element size that
             // a[i] reads with. Before 0.45.1 an array of u8, i16 or i32 used 8.
