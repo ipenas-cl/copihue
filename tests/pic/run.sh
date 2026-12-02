@@ -12,13 +12,27 @@
 #    assembly built without --pic), `default rel` is there, and the assembly assembles with nasm.
 # 4. The image: tests/pic/kernel.lap built with --flat 0x10000 --pic and with --flat 0x40000 --pic is
 #    the same bytes (-O0 and -O2); built without --pic they differ.
+#    Both images must fit in the 6144 bytes the harness copies (read from tests/pic/harness.in).
 # 5. QEMU: the payload is copied to 0x10000 (its --flat base) and to 0x40000 by a harness
 #    (tests/pic/harness.in) and must print PIC both times. The mutation, the same program built
-#    without --pic and run at 0x40000, must not print PIC.
+#    without --pic and run at 0x40000, must not print PIC. The disk is made with
+#    tests/lib/kernel_image.sh, which refuses a harness over 1024 bytes and a payload over 6144 with
+#    their size; a payload of 6145 bytes is refused before QEMU runs (0.45.10; before, any payload
+#    went on the disk and the harness ran it cut off).
 #    Without qemu-system-x86_64 and perl, 5 is skipped; CMP_REQUIRE=1 (the CI) makes that a failure.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 1
+. tests/lib/kernel_image.sh
+# The layout of tests/pic/harness.in: the payload is read at 0x8400 (the harness has the bytes before
+# it) and the harness copies PAYLOAD_MAX bytes of it.
+HARNESS=tests/pic/harness.in
+PAYLOAD_AT=$(( $(sed -n 's/.*asm("mov rsi, \(0x[0-9A-Fa-f]*\)");.*/\1/p' $HARNESS) - 0x8000 ))
+PAYLOAD_MAX=$(sed -n 's/.*asm("mov rcx, \([0-9]*\)");.*/\1/p' $HARNESS)
+boot_sectors tests/usermode/boot.lap
+PAYLOAD_ROOM=$((BOOT_SECTORS * 512 - PAYLOAD_AT))
+PAYLOAD_WHAT="the $PAYLOAD_MAX bytes the harness copies"
+PAYLOAD_FIX="build it with -O2, split the test, or raise the bytes the harness copies (mov rcx, $PAYLOAD_MAX in $HARNESS; up to $PAYLOAD_ROOM fit in the sectors the boot sector reads)"
 CC=${1:-$ROOT/compiler/bootstrap-c/copihue}
 [ -x "$CC" ] || { echo "tests/pic/run.sh: no compiler at $CC" >&2; exit 2; }
 CC=$(cd "$(dirname "$CC")" && pwd)/$(basename "$CC")
@@ -144,7 +158,11 @@ for opt in -O0 -O2; do
     || { bad "kernel $opt: $(head -2 "$WORK/err.txt")"; continue; }
   cmp -s "$WORK/c$opt.bin" "$WORK/d$opt.bin" && bad "kernel $opt without --pic: the two images are equal; the comparison proves nothing"
   ok
-  [ "$(wc -c < "$WORK/a$opt.bin" | tr -d ' ')" -le 6144 ] || bad "kernel $opt: larger than the 6144 bytes the harness copies"
+  # Both are payloads in 5 (the one without --pic is the mutation), so both must fit the harness.
+  image_fits "tests/pic/kernel.lap $opt --pic" "$WORK/a$opt.bin" "$PAYLOAD_MAX" "$PAYLOAD_WHAT" "$PAYLOAD_FIX" \
+    || bad "$KERNEL_IMAGE_ERROR"
+  image_fits "tests/pic/kernel.lap $opt" "$WORK/c$opt.bin" "$PAYLOAD_MAX" "$PAYLOAD_WHAT" "$PAYLOAD_FIX" \
+    || bad "$KERNEL_IMAGE_ERROR"
 done
 
 # 5. QEMU
@@ -158,17 +176,27 @@ boot_run() {  # $1 = disk image, $2 = seconds, $3 = serial file
     qemu-system-x86_64 -display none -boot a -drive file="$1",format=raw,if=floppy,index=0 \
     -serial file:"$3" </dev/null >/dev/null 2>&1 || true
 }
-run_at() {  # $1 = payload.bin, $2 = load address, $3 = seconds; prints the serial output
-  sed "s/@DEST@/$2/g" "$ROOT/tests/pic/harness.in" > "$WORK/harness.lap"
+run_at() {  # $1 = payload.bin, $2 = load address, $3 = seconds, $4 = label; prints the serial output
+  sed "s/@DEST@/$2/g" "$ROOT/$HARNESS" > "$WORK/harness.lap"
   ( cd "$WORK" && "$CC" --flat 0x8000 -o harness.bin harness.lap ) 2>"$WORK/err.txt" || { echo "HARNESS-BUILD-FAILED $(head -1 "$WORK/err.txt")"; return; }
-  [ "$(wc -c < "$WORK/harness.bin" | tr -d ' ')" -le 1024 ] || { echo "HARNESS-TOO-BIG"; return; }
-  dd if=/dev/zero of="$WORK/pad.bin" bs=8192 count=1 2>/dev/null
-  dd if="$WORK/harness.bin" of="$WORK/pad.bin" conv=notrunc 2>/dev/null
-  dd if="$1" of="$WORK/pad.bin" bs=1 seek=1024 conv=notrunc 2>/dev/null
+  kernel_pad "$WORK/pad.bin" tests/usermode/boot.lap || { echo "$KERNEL_IMAGE_ERROR"; return; }
+  kernel_place "$HARNESS" "$WORK/harness.bin" "$WORK/pad.bin" 0 "$PAYLOAD_AT" \
+    "the $PAYLOAD_AT bytes before the payload" \
+    "make the harness smaller, or move the payload (mov rsi, $((0x8000 + PAYLOAD_AT)) in $HARNESS)" \
+    || { echo "$KERNEL_IMAGE_ERROR"; return; }
+  kernel_place "$4" "$1" "$WORK/pad.bin" "$PAYLOAD_AT" "$PAYLOAD_MAX" "$PAYLOAD_WHAT" "$PAYLOAD_FIX" \
+    || { echo "$KERNEL_IMAGE_ERROR"; return; }
   cat "$WORK/boot.bin" "$WORK/pad.bin" > "$WORK/disk.img"
   SERIAL="$WORK/serial.txt" boot_run "$WORK/disk.img" "$3" "$WORK/serial.txt"
   cat "$WORK/serial.txt" 2>/dev/null
 }
+# (0.45.10) A payload one byte larger than the harness copies is refused before the disk is made (and
+# before QEMU), with its size; before, run_at put it on the disk and the harness ran it cut off.
+dd if=/dev/zero of="$WORK/big.bin" bs=1 count=$((PAYLOAD_MAX + 1)) 2>/dev/null
+got=$(run_at "$WORK/big.bin" 0x10000 1 "payload of 6145 bytes")
+want="payload of 6145 bytes: the kernel image is 6145 bytes, 1 more than the 6144 bytes the harness copies; build it with -O2, split the test, or raise the bytes the harness copies (mov rcx, 6144 in tests/pic/harness.in; up to 7168 fit in the sectors the boot sector reads)"
+[ "$got" = "$want" ] || bad "a payload of $((PAYLOAD_MAX + 1)) bytes: expected '$want', got '$got'"
+ok
 if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
   if ! ( cd "$WORK" && "$CC" --boot -o boot.bin "$ROOT/tests/usermode/boot.lap" 2>err.txt ); then
     bad "boot sector: $(cat "$WORK/err.txt")"
@@ -176,16 +204,16 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
     for opt in -O0 -O2; do
       [ -s "$WORK/a$opt.bin" ] || continue
       for dest in 0x10000 0x40000; do
-        got=$(run_at "$WORK/a$opt.bin" $dest 8)
+        got=$(run_at "$WORK/a$opt.bin" $dest 8 "tests/pic/kernel.lap $opt --pic")
         [ "$got" = PIC ] || bad "payload $opt at $dest: COM1 should be PIC, got '$got'"
         ok
       done
       # mutation: without --pic the image only works at its own base
       [ -s "$WORK/c$opt.bin" ] || continue
-      got=$(run_at "$WORK/c$opt.bin" 0x10000 8)
+      got=$(run_at "$WORK/c$opt.bin" 0x10000 8 "tests/pic/kernel.lap $opt")
       [ "$got" = PIC ] || bad "mutation control $opt: without --pic at its own base 0x10000 COM1 should be PIC, got '$got'"
       ok
-      got=$(run_at "$WORK/c$opt.bin" 0x40000 5)
+      got=$(run_at "$WORK/c$opt.bin" 0x40000 5 "tests/pic/kernel.lap $opt")
       [ "$got" != PIC ] || bad "mutation $opt: without --pic at 0x40000 still printed PIC; the test does not detect the problem"
       ok
     done

@@ -15,6 +15,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 1
+. tests/lib/kernel_image.sh
 CC=${1:-$ROOT/compiler/bootstrap-c/copihue}
 [ -x "$CC" ] || { echo "tests/sret/run.sh: no compiler at $CC" >&2; exit 2; }
 CC=$(cd "$(dirname "$CC")" && pwd)/$(basename "$CC")
@@ -91,10 +92,8 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
       if ! ( cd "$WORK" && "$CC" $opt --flat 0x8000 -o kern.bin "$ROOT/$k" 2>err.txt ); then
         bad "$k $opt: $(cat "$WORK/err.txt")"; continue
       fi
-      if [ "$(wc -c < "$WORK/kern.bin" | tr -d ' ')" -gt 8192 ]; then bad "$k $opt: larger than the 16 sectors the boot sector reads"; continue; fi
-      dd if=/dev/zero of="$WORK/pad.bin" bs=8192 count=1 2>/dev/null
-      dd if="$WORK/kern.bin" of="$WORK/pad.bin" conv=notrunc 2>/dev/null
-      cat "$WORK/boot.bin" "$WORK/pad.bin" > "$WORK/disk.img"
+      kernel_disk "$k $opt" tests/usermode/boot.lap "$WORK/boot.bin" "$WORK/kern.bin" "$WORK/disk.img" \
+        || { bad "$KERNEL_IMAGE_ERROR"; continue; }
       rm -f "$WORK/serial.txt"
       perl -e 'my $p = fork(); if (!$p) { exec @ARGV; exit 127 } $SIG{ALRM} = sub { kill "KILL", $p }; alarm 8; waitpid($p, 0);' \
         qemu-system-x86_64 -display none -boot a -drive file="$WORK/disk.img",format=raw,if=floppy,index=0 \

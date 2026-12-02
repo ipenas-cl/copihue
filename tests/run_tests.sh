@@ -65,6 +65,7 @@
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$PWD
+. tests/lib/kernel_image.sh
 CC=$ROOT/compiler/bootstrap-c/copihue
 UPDATE=0; NATIVE=0; NASM=0; NATFLAG=
 for a in "$@"; do
@@ -506,12 +507,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
     fail=$((fail+1)); failed+=("tests/align/kernel.lap"); echo "FAIL tests/align/kernel.lap:"; cat "$WORK/err.txt"
   else
     for kern in akern0.bin akern2.bin; do
-      if [ "$(wc -c < "$WORK/$kern" | tr -d ' ')" -gt 8192 ]; then
-        fail=$((fail+1)); failed+=("tests/align $kern (size)"); echo "FAIL tests/align $kern: larger than the 16 sectors the boot sector reads"; continue
+      if ! kernel_disk "tests/align/kernel.lap ($kern)" tests/usermode/boot.lap "$WORK/aboot.bin" "$WORK/$kern" "$WORK/adisk.img"; then
+        fail=$((fail+1)); failed+=("tests/align $kern (size)"); echo "FAIL $KERNEL_IMAGE_ERROR"; continue
       fi
-      dd if=/dev/zero of="$WORK/apad.bin" bs=8192 count=1 2>/dev/null
-      dd if="$WORK/$kern" of="$WORK/apad.bin" conv=notrunc 2>/dev/null
-      cat "$WORK/aboot.bin" "$WORK/apad.bin" > "$WORK/adisk.img"
       rm -f "$WORK/aserial.txt"
       timeout 8 qemu-system-x86_64 -display none -boot a \
         -drive file="$WORK/adisk.img",format=raw,if=floppy,index=0 \
@@ -592,12 +590,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
     fail=$((fail+1)); failed+=("tests/stackprobe/flat/kernel.lap"); echo "FAIL tests/stackprobe/flat/kernel.lap:"; cat "$WORK/err.txt"
   else
     for kern in skern0.bin skern2.bin; do
-      if [ "$(wc -c < "$WORK/$kern" | tr -d ' ')" -gt 8192 ]; then
-        fail=$((fail+1)); failed+=("tests/stackprobe $kern (size)"); echo "FAIL tests/stackprobe $kern: larger than the 16 sectors the boot sector reads"; continue
+      if ! kernel_disk "tests/stackprobe/flat/kernel.lap ($kern)" tests/usermode/boot.lap "$WORK/sboot.bin" "$WORK/$kern" "$WORK/sdisk.img"; then
+        fail=$((fail+1)); failed+=("tests/stackprobe $kern (size)"); echo "FAIL $KERNEL_IMAGE_ERROR"; continue
       fi
-      dd if=/dev/zero of="$WORK/spad.bin" bs=8192 count=1 2>/dev/null
-      dd if="$WORK/$kern" of="$WORK/spad.bin" conv=notrunc 2>/dev/null
-      cat "$WORK/sboot.bin" "$WORK/spad.bin" > "$WORK/sdisk.img"
       rm -f "$WORK/sserial.txt"
       timeout 8 qemu-system-x86_64 -display none -boot a \
         -drive file="$WORK/sdisk.img",format=raw,if=floppy,index=0 \
@@ -694,20 +689,16 @@ if [ -f tests/usermode/boot.lap ] && [ -f tests/usermode/kernel.lap ]; then
     if ! ( cd "$WORK" && "$CC" --flat 0x8000 -o ukernel.bin "$ROOT/tests/usermode/kernel.lap" 2>err.txt && "$CC" -O2 --flat 0x8000 -o ukernel2.bin "$ROOT/tests/usermode/kernel.lap" 2>>err.txt ); then
       fail=$((fail+1)); failed+=("tests/usermode/kernel.lap"); echo "FAIL tests/usermode/kernel.lap:"; cat "$WORK/err.txt"
     else
-      ksz=$(wc -c < "$WORK/ukernel.bin")
-      ksz2=$(wc -c < "$WORK/ukernel2.bin")
       if ! cmp -s "$WORK/ukernel.bin" "$WORK/ukernel2.bin"; then
         fail=$((fail+1)); failed+=("tests/usermode/kernel.lap (-O0 vs -O2)"); echo "FAIL tests/usermode/kernel.lap: -O0 and -O2 images differ"
-      elif [ "$ksz" -gt 8192 ] || [ "$ksz2" -gt 8192 ]; then
-        fail=$((fail+1)); failed+=("tests/usermode/kernel.lap"); echo "FAIL tests/usermode/kernel.lap: image is larger than 16 sectors ($ksz / $ksz2)"
+      elif ! kernel_fits tests/usermode/kernel.lap tests/usermode/boot.lap "$WORK/ukernel.bin"; then
+        fail=$((fail+1)); failed+=("tests/usermode/kernel.lap"); echo "FAIL $KERNEL_IMAGE_ERROR"
       else
         od -An -tx1 -v "$WORK/ukernel.bin" | tr -s ' ' | sed -e 's/ *$//' -e '/^$/d' > "$WORK/ukernel.hex"
         check "tests/usermode/kernel.lap" "tests/expected/usermode/kernel.hex" "$WORK/ukernel.hex"
         if command -v qemu-system-x86_64 >/dev/null 2>&1; then
           for kern in ukernel.bin ukernel2.bin; do
-            dd if=/dev/zero of="$WORK/upad.bin" bs=8192 count=1 status=none
-            dd if="$WORK/$kern" of="$WORK/upad.bin" conv=notrunc status=none
-            cat "$WORK/uboot.bin" "$WORK/upad.bin" > "$WORK/udisk.img"
+            kernel_disk "tests/usermode/kernel.lap ($kern)" tests/usermode/boot.lap "$WORK/uboot.bin" "$WORK/$kern" "$WORK/udisk.img"
             rm -f "$WORK/userial.txt"
             timeout 8 qemu-system-x86_64 -display none -boot a \
               -drive file="$WORK/udisk.img",format=raw,if=floppy,index=0 \
@@ -739,20 +730,16 @@ if [ -f tests/ctx/boot.lap ] && [ -f tests/ctx/kernel.lap ]; then
     if ! ( cd "$WORK" && "$CC" --flat 0x8000 -o ckernel.bin "$ROOT/tests/ctx/kernel.lap" 2>err.txt && "$CC" -O2 --flat 0x8000 -o ckernel2.bin "$ROOT/tests/ctx/kernel.lap" 2>>err.txt ); then
       fail=$((fail+1)); failed+=("tests/ctx/kernel.lap"); echo "FAIL tests/ctx/kernel.lap:"; cat "$WORK/err.txt"
     else
-      ksz=$(wc -c < "$WORK/ckernel.bin")
-      ksz2=$(wc -c < "$WORK/ckernel2.bin")
       if ! cmp -s "$WORK/ckernel.bin" "$WORK/ckernel2.bin"; then
         fail=$((fail+1)); failed+=("tests/ctx/kernel.lap (-O0 vs -O2)"); echo "FAIL tests/ctx/kernel.lap: -O0 and -O2 images differ"
-      elif [ "$ksz" -gt 8192 ] || [ "$ksz2" -gt 8192 ]; then
-        fail=$((fail+1)); failed+=("tests/ctx/kernel.lap"); echo "FAIL tests/ctx/kernel.lap: image is larger than 16 sectors ($ksz / $ksz2)"
+      elif ! kernel_fits tests/ctx/kernel.lap tests/ctx/boot.lap "$WORK/ckernel.bin"; then
+        fail=$((fail+1)); failed+=("tests/ctx/kernel.lap"); echo "FAIL $KERNEL_IMAGE_ERROR"
       else
         od -An -tx1 -v "$WORK/ckernel.bin" | tr -s ' ' | sed -e 's/ *$//' -e '/^$/d' > "$WORK/ckernel.hex"
         check "tests/ctx/kernel.lap" "tests/expected/ctx/kernel.hex" "$WORK/ckernel.hex"
         if command -v qemu-system-x86_64 >/dev/null 2>&1; then
           for kern in ckernel.bin ckernel2.bin; do
-            dd if=/dev/zero of="$WORK/cpad.bin" bs=8192 count=1 status=none
-            dd if="$WORK/$kern" of="$WORK/cpad.bin" conv=notrunc status=none
-            cat "$WORK/cboot.bin" "$WORK/cpad.bin" > "$WORK/cdisk.img"
+            kernel_disk "tests/ctx/kernel.lap ($kern)" tests/ctx/boot.lap "$WORK/cboot.bin" "$WORK/$kern" "$WORK/cdisk.img"
             rm -f "$WORK/cserial.txt"
             timeout 8 qemu-system-x86_64 -display none -boot a \
               -drive file="$WORK/cdisk.img",format=raw,if=floppy,index=0 \
@@ -1021,15 +1008,14 @@ elif ! ( cd "$WORK" && "$CC" --boot -o link_boot.bin "$ROOT/tests/usermode/boot.
   fail=$((fail+1)); failed+=("link boot"); echo "FAIL link boot:"; cat "$WORK/err.txt"
 elif ! link_fs -O0 fs0.bin || ! link_fs -O2 fs2.bin; then
   fail=$((fail+1)); failed+=("link freestanding"); echo "FAIL link freestanding:"; cat "$WORK/err.txt"
-elif [ "$(wc -c < "$WORK/fs0.bin")" -gt 8192 ] || [ "$(wc -c < "$WORK/fs2.bin")" -gt 8192 ]; then
-  fail=$((fail+1)); failed+=("link freestanding"); echo "FAIL link freestanding: image larger than 16 sectors"
+elif ! kernel_fits "link freestanding (fs0.bin)" tests/usermode/boot.lap "$WORK/fs0.bin" ||
+     ! kernel_fits "link freestanding (fs2.bin)" tests/usermode/boot.lap "$WORK/fs2.bin"; then
+  fail=$((fail+1)); failed+=("link freestanding"); echo "FAIL $KERNEL_IMAGE_ERROR"
 else
   pass=$((pass+1))
   if command -v qemu-system-x86_64 >/dev/null 2>&1; then
     for kern in fs0.bin fs2.bin; do
-      dd if=/dev/zero of="$WORK/lpad.bin" bs=8192 count=1 status=none
-      dd if="$WORK/$kern" of="$WORK/lpad.bin" conv=notrunc status=none
-      cat "$WORK/link_boot.bin" "$WORK/lpad.bin" > "$WORK/ldisk.img"
+      kernel_disk "link freestanding ($kern)" tests/usermode/boot.lap "$WORK/link_boot.bin" "$WORK/$kern" "$WORK/ldisk.img"
       rm -f "$WORK/lserial.txt"
       timeout 8 qemu-system-x86_64 -display none -boot a \
         -drive file="$WORK/ldisk.img",format=raw,if=floppy,index=0 \
@@ -1217,7 +1203,7 @@ fi
 # and a store through a call result is emitted (assembly, both objects, and a kernel run under QEMU).
 # The details are in tests/assign/run.sh.
 if asg=$(bash "$ROOT/tests/assign/run.sh" "$CC" 2>&1); then
-  pass=$((pass+1)); echo "$asg" | grep -E '^skip|^tests/assign:'
+  pass=$((pass+1)); echo "$asg" | grep -E '^skip|^warning:|^tests/assign:'
 else
   fail=$((fail+1)); failed+=("tests/assign"); echo "$asg" | head -40
 fi
@@ -1226,7 +1212,7 @@ fi
 # is refused on the let in every way the compiler builds, and a kernel reads the values back under QEMU.
 # The details are in tests/ginit/run.sh.
 if gin=$(bash "$ROOT/tests/ginit/run.sh" "$CC" 2>&1); then
-  pass=$((pass+1)); echo "$gin" | grep -E '^skip|^tests/ginit:'
+  pass=$((pass+1)); echo "$gin" | grep -E '^skip|^warning:|^tests/ginit:'
 else
   fail=$((fail+1)); failed+=("tests/ginit"); echo "$gin" | head -40
 fi
@@ -1235,7 +1221,7 @@ fi
 # sequence in the assembly (System V programs unchanged), and a kernel that calls and defines ms64
 # functions with 0, 1, 4, 5, 6, 8 and 9 arguments under QEMU. The details are in tests/ms64/run.sh.
 if ms=$(bash "$ROOT/tests/ms64/run.sh" "$CC" 2>&1); then
-  pass=$((pass+1)); echo "$ms" | grep -E '^skip|^tests/ms64:'
+  pass=$((pass+1)); echo "$ms" | grep -E '^skip|^warning:|^tests/ms64:'
 else
   fail=$((fail+1)); failed+=("tests/ms64"); echo "$ms" | head -40
 fi
@@ -1245,7 +1231,7 @@ fi
 # QEMU runs at both addresses (the same program without --pic must fail at the second). The details are in
 # tests/pic/run.sh.
 if pic=$(bash "$ROOT/tests/pic/run.sh" "$CC" 2>&1); then
-  pass=$((pass+1)); echo "$pic" | grep -E '^skip|^tests/pic:'
+  pass=$((pass+1)); echo "$pic" | grep -E '^skip|^warning:|^tests/pic:'
 else
   fail=$((fail+1)); failed+=("tests/pic"); echo "$pic" | head -40
 fi
@@ -1264,7 +1250,7 @@ fi
 # the compiler builds, the programs that use it in every mode, and a kernel that runs the returns under
 # QEMU at -O0 and -O2. The details are in tests/sret/run.sh.
 if sr=$(bash "$ROOT/tests/sret/run.sh" "$CC" 2>&1); then
-  pass=$((pass+1)); echo "$sr" | grep -E '^skip|^tests/sret:'
+  pass=$((pass+1)); echo "$sr" | grep -E '^skip|^warning:|^tests/sret:'
 else
   fail=$((fail+1)); failed+=("tests/sret"); echo "$sr" | head -40
 fi
@@ -1274,10 +1260,28 @@ fi
 # kernels that run the fixes under QEMU at -O0 and -O2 (one also with --checked). The details are in
 # tests/memfix/run.sh.
 if mf=$(bash "$ROOT/tests/memfix/run.sh" "$CC" 2>&1); then
-  pass=$((pass+1)); echo "$mf" | grep -E '^skip|^tests/memfix:'
+  pass=$((pass+1)); echo "$mf" | grep -E '^skip|^warning:|^tests/memfix:'
 else
   fail=$((fail+1)); failed+=("tests/memfix"); echo "$mf" | head -40
 fi
+
+# 4n. The disks of the QEMU kernels (0.45.10): tests/lib/kernel_image.sh makes them for every run.sh and
+# for this script. An image that fits the 16 sectors tests/usermode/boot.lap reads (8192 bytes) makes a
+# disk of the sector and the pad, with a warning above 90%; one byte more is refused with its size and
+# by how much (before, tests/pic/run.sh put any payload on its disk and the rest was not read).
+# tests/pic/run.sh checks the same for its harness (6144 bytes).
+kimg() { dd if=/dev/zero of="$WORK/$1" bs=1 count="$2" 2>/dev/null; }
+kimg kboot.bin 512; kimg k8192.bin 8192; kimg k8193.bin 8193
+if ! kernel_disk k8192 tests/usermode/boot.lap "$WORK/kboot.bin" "$WORK/k8192.bin" "$WORK/kdisk.img" 2>"$WORK/kwarn.txt" ||
+   [ "$(wc -c < "$WORK/kdisk.img" | tr -d ' ')" != 8704 ] ||
+   [ "$(cat "$WORK/kwarn.txt")" != "warning: k8192: the kernel image is 8192 bytes, 100% of the 8192 bytes (16 sectors) the boot sector reads" ]; then
+  fail=$((fail+1)); failed+=("kernel_disk 8192"); echo "FAIL kernel_disk: 8192 bytes should make a disk of 8704 with a warning: $KERNEL_IMAGE_ERROR $(cat "$WORK/kwarn.txt")"
+else pass=$((pass+1)); fi
+want="k8193: the kernel image is 8193 bytes, 1 more than the 8192 bytes (16 sectors) the boot sector reads; build it with -O2, split the test, or raise the sectors the boot sector reads (mov al, 16 after mov ah, 0x02 in tests/usermode/boot.lap; the pad follows it; at most 17 fit on the first track of the floppy)"
+if kernel_disk k8193 tests/usermode/boot.lap "$WORK/kboot.bin" "$WORK/k8193.bin" "$WORK/kdisk2.img" || [ -e "$WORK/kdisk2.img" ] ||
+   [ "$KERNEL_IMAGE_ERROR" != "$want" ]; then
+  fail=$((fail+1)); failed+=("kernel_disk 8193"); echo "FAIL kernel_disk: 8193 bytes should be refused with '$want', got '$KERNEL_IMAGE_ERROR'"
+else pass=$((pass+1)); fi
 
 rm -f "$CC"
 echo
