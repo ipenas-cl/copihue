@@ -120,6 +120,10 @@ Ninguno se corrigió en el cambio que escribió este documento (solo documentaci
 
 Comprobado y descartado: con 13 comparaciones de `str` en una sola sentencia (tope de 24 sentencias izadas, `copihue.c:20202`) la sentencia se vuelve a procesar y las 13 quedan bajadas (13 trampas de índice en `t16_many_cmp.lap`). No es un hallazgo.
 
+### 2.8 La trampa de límites de un kernel (0.45.9)
+
+Un chequeo de límites que falla en un kernel compilado con `--checked` (`--freestanding`, `--flat`, `--boot`, `--pe-efi`) ejecuta `ud2`: el CPU levanta #UD (vector 6) con el RIP guardado en ese `ud2`, uno por chequeo, y el kernel decide qué hacer en su manejador del vector 6 (sin manejador: triple falta y reinicio). Hasta 0.45.8 era la salida de Linux (`write` del texto y `exit`, dos `syscall`), que en un kernel no existe: con `EFER.SCE` apagado levantaba #UD en el `syscall`, y con `SCE` encendido saltaba a `IA32_LSTAR`, es decir, el código del kernel recibía una "llamada al sistema" que nadie hizo, con `rax = 1`, `rdi = 2` y `rsi` apuntando al texto. Ahora el acceso fuera de rango nunca sigue y nunca entra en otro código. Los programas hosted no cambian. Detalle y manejador de ejemplo: [REFERENCE.md](REFERENCE.md), Bounds traps in a kernel; prueba en QEMU: `tests/memfix/kernel_ud.lap`.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
