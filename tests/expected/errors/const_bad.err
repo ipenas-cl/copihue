@@ -28,7 +28,7 @@ tests/errors/const_bad.lap:18:11: error: constant 'A' is already declared
 tests/errors/const_bad.lap:19:20: error: an array length must be a constant integer expression
      19 |     let arr: [i64; runtime];
         |                    ^
-tests/errors/const_bad.lap:20:20: error: an array length must be from 0 to 2147483647
+tests/errors/const_bad.lap:20:20: error: an array length must be from 1 to 2147483647
      20 |     let neg: [i64; -3];
         |                    ^
 11 errors, compilation failed

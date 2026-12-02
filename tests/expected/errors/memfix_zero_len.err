@@ -1,0 +1,13 @@
+tests/errors/memfix_zero_len.lap:8:5: error: array 'gz' of type [i64; 0] has no elements: declare it with a length of at least 1, or, for a buffer whose length is only known when the program runs, use a slice ([]i64) or a pointer (*i64) and a length
+      8 | let gz: [i64; 0];
+        |     ^
+tests/errors/memfix_zero_len.lap:11:9: error: array 'z' of type [i64; 0] has no elements: declare it with a length of at least 1, or, for a buffer whose length is only known when the program runs, use a slice ([]i64) or a pointer (*i64) and a length
+     11 |     let z: [i64; 0];
+        |         ^
+tests/errors/memfix_zero_len.lap:12:9: error: array 'zs' of type [P; 0] has no elements: declare it with a length of at least 1, or, for a buffer whose length is only known when the program runs, use a slice ([]P) or a pointer (*P) and a length
+     12 |     let zs: [P; 0];
+        |         ^
+tests/errors/memfix_zero_len.lap:5:36: error: field 'data' of type [u8; 0] has no elements: declare it with a length of at least 1, or, for a buffer whose length is only known when the program runs, use a slice ([]u8) or a pointer (*u8) and a length
+      5 | struct Msg { len: i64, data: [u8; 0] }
+        |                                    ^
+4 errors, compilation failed

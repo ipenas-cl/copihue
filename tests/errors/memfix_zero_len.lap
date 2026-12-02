@@ -1,0 +1,16 @@
+// An array of length 0 is a compile error that names it (0.45.8): a local, a
+// global and a field. Before, a local or a global [T; 0] compiled with no
+// bytes, so any element of it was past its end, and the field said only
+// "cannot lay out field 'data' of type '[u8; 0]'".
+struct Msg { len: i64, data: [u8; 0] }
+struct P { x: i64, y: i64 }
+
+let gz: [i64; 0];
+
+fn main() -> i64 {
+    let z: [i64; 0];
+    let zs: [P; 0];
+    let ok: [i64; 1];
+    ok[0] = 1;
+    return ok[0];
+}

@@ -701,8 +701,21 @@ static int type_layout(TypeTable* tt, const char* name, int is_pointer, int* ali
     return -1;
 }
 
-// array_len > 0 is [T; N]. array_len < 0 is an array whose count is not a
-// positive integer. 0 is a scalar or a pointer field.
+// [elem; 0] has no element to read, write or point to: an error for a local or
+// global array (what = "array") and for a field (0.45.8; before, the array
+// compiled with no bytes, and the field said only "cannot lay out field").
+static void diag_zero_length(int line, int col, const char* what, const char* name, const char* elem) {
+    const char* e = elem ? elem : "i64";
+    diag_error(line, col,
+               "%s '%s' of type [%s; 0] has no elements: declare it with a length of at least 1, or, "
+               "for a buffer whose length is only known when the program runs, use a slice ([]%s) "
+               "or a pointer (*%s) and a length",
+               what, name ? name : "?", e, e, e);
+}
+
+// array_len > 0 is [T; N]. array_len < 0 is [T; 0] (parse_type turns any
+// other length that is not a positive integer into an error and 1). 0 is a
+// scalar or a pointer field.
 void typetab_add_field(TypeTable* tt, char* struct_name, char* field_name, char* field_type,
                        int is_pointer, int is_volatile, int array_len, int req_align,
                        int line, int col) {
@@ -727,8 +740,8 @@ void typetab_add_field(TypeTable* tt, char* struct_name, char* field_name, char*
         else fsize = elem * array_len;
         snprintf(shown, sizeof shown, "[%s; %d]", field_type ? field_type : "?", array_len);
     } else if (array_len < 0) {
-        snprintf(shown, sizeof shown, "[%s; %d]", field_type ? field_type : "?", 0);
-        fsize = -1;
+        diag_zero_length(line, col, "field", field_name, field_type);
+        fsize = 0;
     } else {
         fsize = type_layout(tt, field_type, is_pointer, &al, 0);
         if (is_pointer && field_type && field_type[0] != '*')
@@ -3344,6 +3357,8 @@ AstNode* parse_stmt(Parser* p) {
         if (match_tok(p, T_COLON)) {
             g_ms64_ok = 1;
             TypeSpec spec = parse_type(p);
+            if (spec.is_array && spec.array_count == 0)
+                diag_zero_length(name.line, name.col, "array", let->name, spec.base_type);
 
             // Store type info in AST node (similar to global vars)
             let->value = spec.base_type;          // Base type name
@@ -4017,11 +4032,13 @@ TypeSpec parse_type(Parser* p) {
         spec.base_type = pointee_name(inner);
         expect(p, T_SEMI);
         {
+            // 0 is the declaration's error, which names it (diag_zero_length);
+            // a length already refused here becomes 1 so it is not refused twice.
             Tok at = peek_tok(p);
-            long long n = parse_const_int(p, "an array length", 0);
+            long long n = parse_const_int(p, "an array length", 1);
             if (n < 0 || n > INT_MAX) {
-                diag_error(at.line, at.col, "an array length must be from 0 to %d", INT_MAX);
-                n = 0;
+                diag_error(at.line, at.col, "an array length must be from 1 to %d", INT_MAX);
+                n = 1;
             }
             spec.array_count = (int)n;
         }
@@ -4082,6 +4099,8 @@ AstNode* parse_global_var(Parser* p) {
     if (match_tok(p, T_COLON)) {
         g_ms64_ok = 1;
         TypeSpec spec = parse_type(p);
+        if (spec.is_array && spec.array_count == 0)
+            diag_zero_length(name.line, name.col, "array", global_var->name, spec.base_type);
 
         // Store type info in AST node (creative use of fields)
         if (spec.is_vec || spec.is_own) {
@@ -10303,15 +10322,11 @@ static int const_index_ok(AstNode* arr, const char* elem, int n, AstNode* index,
     char what[128];
     *is_const = index && const_eval(index, &k) == 1;
     if (!*is_const || (k >= 0 && k < n)) return 1;
+    if (n <= 0) return 0;  // its declaration was refused (diag_zero_length)
     place_text(arr, what, sizeof what);
-    if (n <= 0)
-        diag_error(index->line, index->col,
-                   "index %lld is out of range for %s of type [%s; %d]; it has no elements: declare it with a length of at least %lld",
-                   k, what, elem ? elem : "?", n, k < 0 ? 1 : k + 1);
-    else
-        diag_error(index->line, index->col,
-                   "index %lld is out of range for %s of type [%s; %d]; the valid indices are 0 to %d",
-                   k, what, elem ? elem : "?", n, n - 1);
+    diag_error(index->line, index->col,
+               "index %lld is out of range for %s of type [%s; %d]; the valid indices are 0 to %d",
+               k, what, elem ? elem : "?", n, n - 1);
     return 0;
 }
 
