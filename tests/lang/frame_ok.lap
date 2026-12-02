@@ -47,22 +47,29 @@ fn local_use(p: *P) -> *P {
 fn main() -> i32 {
     let a: P = by_value(5);
     print_int(a.x + a.y);
+    println("");
     let b: P;
     fill(&b, 7);
     print_int(b.x * 10 + b.y);
+    println("");
     let gp: *P = global_addr();
     print_int(gp.y);
+    println("");
     let c: P = P { x: 1, y: 2 };
     print_int(id(&c).y);
+    println("");
     let yp: *i64 = field_of(&c);
     *yp = 9;
     print_int(c.y);
+    println("");
     let h: H;
     h.ps[1].x = 21;
     let ep: *P = elem_of(&h, 1);
     print_int(ep.x);
+    println("");
     let d: P = P { x: 0, y: 0 };
     let dp: *P = local_use(&d);
     print_int(dp.x * 10 + dp.y);
+    println("");
     return 0;
 }

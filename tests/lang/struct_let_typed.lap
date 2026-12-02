@@ -22,17 +22,25 @@ fn main() -> i32 {
     a[i].y = 99;
     h.p.y = 99;
     print_int(u1.y);
+    println("");
     print_int(u2.y);
+    println("");
     print_int(u3.y);
+    println("");
     print_int(u4.y);
+    println("");
     print_int(s.y + a[1].y + h.p.y);
+    println("");
     let u5 = mk(5);
     print_int(u5.y);
+    println("");
     let u6 = P { x: 1, y: 2 };
     print_int(u6.x + u6.y);
+    println("");
     let arr: [i64; 3];
     arr[2] = 12;
     let q = arr;
     print_int(q[2]);
+    println("");
     return 0;
 }
