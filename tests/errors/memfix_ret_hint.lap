@@ -1,0 +1,37 @@
+// The hint of a returned frame address names the type to return by value: the
+// function's pointee when it returns a pointer, and the type of the storage in
+// the frame when it does not (0.45.6; before, '-> T'). When that type is not
+// known (an untyped local), the hint does not propose one.
+struct P { x: i64, y: i64 }
+
+fn scalar() -> i64 {
+    let n: i64 = 5;
+    return &n as i64;
+}
+
+fn field() -> i64 {
+    let t: P;
+    t.y = 2;
+    let q: *i64 = &t.y;
+    return q as i64;
+}
+
+fn elem() -> i64 {
+    let a: [i32; 4];
+    let i: i64 = 1;
+    return &a[i] as i64;
+}
+
+fn whole() -> i64 {
+    let t: P;
+    return &t as i64;
+}
+
+fn untyped() -> i64 {
+    let k = 3;
+    return &k as i64;
+}
+
+fn main() -> i64 {
+    return scalar() + field() + elem() + whole() + untyped();
+}

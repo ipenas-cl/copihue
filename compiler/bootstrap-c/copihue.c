@@ -21666,6 +21666,7 @@ static AstNode* addressed_struct_literal(AstNode* n) {
 typedef struct {
     AstNode* decl;
     AstNode* holds;
+    const char* holds_type;  // frame_pointee of holds, found while its names were live
     int live;          // 0 once the block that declares it has ended
 } FrameVar;
 
@@ -21685,7 +21686,7 @@ typedef struct {
 
 // What `let v = e` or `v = e` gives v: a frame address, or the variable whose
 // value it copies (-1 for none).
-typedef struct { AstNode* addr; int src; } FrameFlow;
+typedef struct { AstNode* addr; const char* type; int src; } FrameFlow;
 
 static AstNode* strip_casts(AstNode* n) {
     while (n && n->type == AST_CAST && n->child_count > 0) n = n->children[0];
@@ -21704,6 +21705,7 @@ static void add_frame_var(FrameScan* fs, AstNode* decl) {
     fs->vars = safe_realloc(fs->vars, sizeof(FrameVar) * (size_t)(fs->nvars + 1));
     fs->vars[fs->nvars].decl = decl;
     fs->vars[fs->nvars].holds = NULL;
+    fs->vars[fs->nvars].holds_type = NULL;
     fs->vars[fs->nvars].live = 1;
     fs->nvars++;
 }
@@ -21756,10 +21758,36 @@ static AstNode* frame_address(FrameScan* fs, AstNode* n) {
     return NULL;
 }
 
+// The type of the frame storage a frame address points to, for a hint: the
+// struct of &P { ... } or &t, the element of &a[i] or of an array used as a
+// value, the declared type of &x or &x.f. NULL if not known, or if it is an
+// array or a pointer. Its names must be live (frame_var).
+static const char* frame_pointee(FrameScan* fs, AstNode* addr) {
+    const char* rec;
+    const char* elem;
+    AstNode* lit = addressed_struct_literal(addr);
+    AstNode* obj = addr->type == AST_ADDR_OF ? addr->children[0] : NULL;
+    if (lit) return lit->struct_type;
+    if (!obj) return frame_object(fs, addr, &rec, &elem) ? elem : NULL;
+    if (!frame_object(fs, obj, &rec, &elem) || elem) return NULL;
+    if (rec) return rec;
+    if (obj->type == AST_IDENT) {
+        AstNode* d = fs->vars[frame_var(fs, obj->name)].decl;
+        return (d->is_pointer & 1) ? NULL : d->value;
+    }
+    if (!frame_object(fs, obj->children[0], &rec, &elem)) return NULL;
+    if (obj->type == AST_INDEX) return elem;
+    {
+        StructField* f = rec ? typetab_field(fs->cg->types, (char*)rec, obj->name) : NULL;
+        return (f && !f->is_pointer) ? f->type_name : NULL;
+    }
+}
+
 // Read before the name a `let` declares is visible: `let q = q` copies the outer q.
 static FrameFlow frame_flow(FrameScan* fs, AstNode* e) {
     FrameFlow f;
     f.addr = frame_address(fs, e);
+    f.type = f.addr ? frame_pointee(fs, f.addr) : NULL;
     e = strip_casts(e);
     f.src = (!f.addr && e && e->type == AST_IDENT && e->name && !e->qual) ? frame_var(fs, e->name) : -1;
     return f;
@@ -21767,7 +21795,10 @@ static FrameFlow frame_flow(FrameScan* fs, AstNode* e) {
 
 static void record_flow(FrameScan* fs, int v, FrameFlow f) {
     if (v < 0) return;
-    if (f.addr && !fs->vars[v].holds) fs->vars[v].holds = f.addr;
+    if (f.addr && !fs->vars[v].holds) {
+        fs->vars[v].holds = f.addr;
+        fs->vars[v].holds_type = f.type;
+    }
     if (f.src < 0 || f.src == v) return;
     fs->copies = safe_realloc(fs->copies, sizeof(FrameCopy) * (size_t)(fs->ncopies + 1));
     fs->copies[fs->ncopies].dst = v;
@@ -21800,19 +21831,27 @@ static void frame_owner_text(AstNode* a, char* buf, int len) {
 }
 
 // `return at` gives back addr, a frame address: at is addr itself, or a
-// variable set to it somewhere in the function.
-static void diag_frame_return(FrameScan* fs, AstNode* at, AstNode* addr) {
+// variable set to it somewhere in the function. The hint names the type to
+// return by value: the function's pointee, or, when it does not return a
+// pointer, pointee, the type of the storage in the frame (0.45.6; before,
+// '-> T'), if frame_pointee knew it.
+static void diag_frame_return(FrameScan* fs, AstNode* at, AstNode* addr, const char* pointee) {
     char shown[128], owner[80], what[128], hint[320];
     AstNode* lit = addressed_struct_literal(addr);
-    const char* t = (lit && lit->struct_type) ? lit->struct_type
-                  : (fs->fn->is_pointer & 1) ? after_star(fs->fn->value) : "T";
+    int ptr_fn = fs->fn->is_pointer & 1;
+    const char* t = (lit && lit->struct_type) ? lit->struct_type : ptr_fn ? after_star(fs->fn->value) : pointee;
     frame_address_text(addr, shown, sizeof shown);
     frame_owner_text(addr, owner, sizeof owner);
     if (lit)
         snprintf(hint, sizeof hint, "declare the function '-> %s' and return %s { ... }", t, t);
-    else
+    else if (ptr_fn)
         snprintf(hint, sizeof hint, "return the value instead (declare the function '-> %s'), "
                  "or take a pointer from the caller (fn %s(out: *%s)) and fill it", t, fs->fn->name, t);
+    else if (t)
+        snprintf(hint, sizeof hint, "return the value instead (the %s itself, not its address), "
+                 "or take a pointer from the caller (fn %s(out: *%s)) and fill it", t, fs->fn->name, t);
+    else
+        snprintf(hint, sizeof hint, "return a value instead, or take a pointer from the caller and fill it");
     if (at == addr) {
         diag_error(at->line, at->col, "cannot return %s: %s lives in this function's frame, "
                    "which is gone after the return; %s", shown, owner, hint);
@@ -21834,7 +21873,7 @@ static int check_frame_return(FrameScan* fs, AstNode* e) {
     AstNode* addr = frame_address(fs, e);
     int v;
     if (addr && (!literal_only || addressed_struct_literal(addr))) {
-        diag_frame_return(fs, addr, addr);
+        diag_frame_return(fs, addr, addr, frame_pointee(fs, addr));
         return 1;
     }
     if (literal_only) return 0;
@@ -21861,7 +21900,7 @@ static void diag_literal_in_loop(AstNode* addr) {
 }
 
 static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
-    FrameFlow flow = { NULL, -1 };
+    FrameFlow flow = { NULL, NULL, -1 };
     int mark = fs->nvars;
     int i;
     if (!n || n->type == AST_FUNCTION) return;
@@ -21893,16 +21932,18 @@ static void report_frame_returns(FrameScan* fs) {
         changed = 0;
         for (i = 0; i < fs->ncopies; i++) {
             FrameVar* d = &fs->vars[fs->copies[i].dst];
-            AstNode* h = fs->vars[fs->copies[i].src].holds;
-            if (!d->holds && h) {
-                d->holds = h;
+            FrameVar* s = &fs->vars[fs->copies[i].src];
+            if (!d->holds && s->holds) {
+                d->holds = s->holds;
+                d->holds_type = s->holds_type;
                 changed = 1;
             }
         }
     }
-    for (i = 0; i < fs->nrets; i++)
-        if (fs->vars[fs->rets[i].var].holds)
-            diag_frame_return(fs, fs->rets[i].at, fs->vars[fs->rets[i].var].holds);
+    for (i = 0; i < fs->nrets; i++) {
+        FrameVar* r = &fs->vars[fs->rets[i].var];
+        if (r->holds) diag_frame_return(fs, fs->rets[i].at, r->holds, r->holds_type);
+    }
 }
 
 // A pointer into this function's frame must not outlive it (0.45.5; the
