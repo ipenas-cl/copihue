@@ -33,6 +33,11 @@
 #    takes the address of their elements at constant indices in range, which have no check at run time.
 #    tests/memfix/kernel_const_late.lap (0.45.9, with and without --checked) is two files concatenated
 #    into one, whose first part uses constants that only the second declares.
+#    tests/memfix/kernel_ud.lap (0.45.9, --checked) handles #UD (vector 6) and makes a local array, a
+#    global array and a slice check fail: each trap must be a ud2 (0F 0B at the saved RIP) in the
+#    function that failed, and COM1 must say UD6OK (not MEMOK) and never LEAK or FAIL.
+#    The kernels with --checked that do not handle #UD (kernel_struct, kernel_local_bound, ...) end
+#    in a triple fault at their trap and QEMU restarts them: COM1 repeats MEMOK, never LEAK.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
 #    (tests/memfix/const_part_a.lap, const_part_b.lap), and a module's constant used above its import
 #    (tests/memfix/const_import.lap): each builds in every mode with the constant folded in the assembly.
@@ -99,7 +104,7 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_struct_store.lap tests/memfix/kernel_lit_addr.lap tests/memfix/kernel_field_ptr.lap \
          tests/memfix/kernel_struct_copy.lap tests/memfix/kernel_field_bound.lap tests/memfix/kernel_frame_ok.lap \
          tests/memfix/kernel_global_bound.lap tests/memfix/kernel_local_bound.lap tests/memfix/kernel_local_const.lap \
-         tests/memfix/kernel_const_late.lap; do
+         tests/memfix/kernel_const_late.lap tests/memfix/kernel_ud.lap tests/memfix/trap_ud2.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -140,7 +145,8 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_local_const.lap -O0" "kernel_local_const.lap -O2" \
               "kernel_local_const.lap -O0 --checked" "kernel_local_const.lap -O2 --checked" \
               "kernel_const_late.lap -O0" "kernel_const_late.lap -O2" \
-              "kernel_const_late.lap -O0 --checked" "kernel_const_late.lap -O2 --checked"; do
+              "kernel_const_late.lap -O0 --checked" "kernel_const_late.lap -O2 --checked" \
+              "kernel_ud.lap -O0 --checked" "kernel_ud.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
@@ -154,8 +160,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
       perl -e 'my $p = fork(); if (!$p) { exec @ARGV; exit 127 } $SIG{ALRM} = sub { kill "KILL", $p }; alarm 8; waitpid($p, 0);' \
         qemu-system-x86_64 -display none -boot a -drive file="$WORK/disk.img",format=raw,if=floppy,index=0 \
         -serial file:"$WORK/serial.txt" </dev/null >/dev/null 2>&1 || true
-      grep -q MEMOK "$WORK/serial.txt" 2>/dev/null || bad "$K $build: COM1 should be MEMOK, got '$(cat "$WORK/serial.txt" 2>/dev/null)'"
-      grep -q LEAK "$WORK/serial.txt" 2>/dev/null && bad "$K $build: an access past the array was not stopped (COM1 says LEAK)"
+      want=MEMOK; [ "$K" = tests/memfix/kernel_ud.lap ] && want=UD6OK
+      grep -q "$want" "$WORK/serial.txt" 2>/dev/null || bad "$K $build: COM1 should be $want, got '$(cat "$WORK/serial.txt" 2>/dev/null)'"
+      grep -q -e LEAK -e FAIL "$WORK/serial.txt" 2>/dev/null && bad "$K $build: COM1 says '$(cat "$WORK/serial.txt")'"
       ok
     done
   fi

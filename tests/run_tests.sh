@@ -1072,8 +1072,9 @@ fi
 # add none. One shorter array keeps the local-array trap (three mentions of
 # one .Lbounds_error_). unsafe { a[i] } adds none (a constant out of range,
 # a[9], is a compile error since 0.45.8, unsafe or not). --freestanding and --flat
-# omit the slice trap and the local-array trap, and do not emit syscall,
-# unless --checked, which brings both back.
+# omit the slice trap and the local-array trap unless --checked, which brings
+# both back; with or without it they emit no syscall (since 0.45.9 a kernel's
+# trap is ud2).
 slice_traps() { grep -c 'jae \.Lslice_trap_' "$1" || true; }
 if ! ( cd "$WORK" &&
        "$CC" -O0 -S -o slice0.asm "$ROOT/tests/link/parts/slice_chk.lap" >/dev/null 2>err.txt &&
@@ -1096,6 +1097,8 @@ else
      [ "$(slice_traps "$WORK/sliceflat.asm")" != 0 ] || \
      grep -qE '^[[:space:]]*syscall' "$WORK/slicefs.asm" || \
      grep -qE '^[[:space:]]*syscall' "$WORK/sliceflat.asm" || \
+     grep -qE '^[[:space:]]*syscall' "$WORK/slicefsc.asm" || \
+     grep -qE '^[[:space:]]*syscall' "$WORK/sliceflatc.asm" || \
      [ "$(slice_traps "$WORK/slicefsc.asm")" != 3 ] || \
      [ "$(slice_traps "$WORK/sliceflatc.asm")" != 3 ] || \
      [ "$bfsc" != 3 ] || [ "$bflatc" != 3 ]; then
@@ -1108,9 +1111,11 @@ fi
 
 # One copy of each trap text per program or object (the bounds text since 0.45.8, the slice text
 # since 0.45.9; before, every check added its own): exactly one copy of the text (its db bytes, $2) in
-# the data, and every trap label .L<$3>N loads that label. The bounds text in hosted -O0 and -O2 and
-# in kernels with --flat --checked and --flat --pic --checked; "index out of range" of the slices
-# (tests/lang/slice.lap, four traps) in hosted -O0, -O2 and a -c object.
+# the data, and every trap label .L<$3>N loads that label. The bounds text in hosted -O0 and -O2;
+# "index out of range" of the slices (tests/lang/slice.lap, four traps) in hosted -O0, -O2 and a -c
+# object. A kernel's trap is ud2 with no text (0.45.9; before, the Linux write and exit, and the text):
+# in --flat --checked and --flat --pic --checked every trap label is followed by ud2, and there is no
+# trap text and no syscall.
 BOUNDS_TEXT="65, 114, 114, 97, 121, 32, 98, 111, 117, 110, 100, 115, 32, 101, 114, 114, 111, 114, 92"
 SLICE_TEXT="105, 110, 100, 101, 120, 32, 111, 117, 116, 32, 111, 102, 32, 114, 97, 110, 103, 101, 10"
 one_trap_text() {
@@ -1121,6 +1126,13 @@ one_trap_text() {
        END { sub(/:$/, "", lab); k = 0; for (x in used) { k++; if (x != lab) bad = 1 }
              exit !(n == 1 && traps > 1 && k == 1 && !bad) }' "$1"
 }
+kernel_traps_ud2() {
+  awk -v bt="db $BOUNDS_TEXT, 0" -v st="db $SLICE_TEXT, 0" '
+       index($0, bt) || index($0, st) || $1 == "syscall" { bad = 1 }
+       t { if ($1 != "ud2") bad = 1; t = 0 }
+       $1 ~ /^.L(bounds_error|slice_[a-z]+)_[0-9]+:$/ { t = 1; traps++ }
+       END { exit !(traps > 1 && !bad) }' "$1"
+}
 if ! ( cd "$WORK" &&
        "$CC" -O0 -S -o tt0.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>err.txt &&
        "$CC" -O2 -S -o tt2.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>>err.txt &&
@@ -1130,14 +1142,29 @@ if ! ( cd "$WORK" &&
        "$CC" -O2 -S -o ts2.asm "$ROOT/tests/lang/slice.lap" >/dev/null 2>>err.txt &&
        "$CC" -O2 -c -S -o tsc.asm "$ROOT/tests/lang/slice.lap" >/dev/null 2>>err.txt ); then
   fail=$((fail+1)); failed+=("trap text"); echo "FAIL trap text:"; cat "$WORK/err.txt"
-elif ! one_trap_text "$WORK/tt0.asm" "$BOUNDS_TEXT" Lbounds_error_ || ! one_trap_text "$WORK/tt2.asm" "$BOUNDS_TEXT" Lbounds_error_ || \
-     ! one_trap_text "$WORK/ttf.asm" "$BOUNDS_TEXT" Lbounds_error_ || ! one_trap_text "$WORK/ttp.asm" "$BOUNDS_TEXT" Lbounds_error_; then
+elif ! one_trap_text "$WORK/tt0.asm" "$BOUNDS_TEXT" Lbounds_error_ || ! one_trap_text "$WORK/tt2.asm" "$BOUNDS_TEXT" Lbounds_error_; then
   fail=$((fail+1)); failed+=("bounds trap text"); echo "FAIL bounds trap text: not one copy shared by every trap"
+elif ! kernel_traps_ud2 "$WORK/ttf.asm" || ! kernel_traps_ud2 "$WORK/ttp.asm"; then
+  fail=$((fail+1)); failed+=("kernel trap ud2"); echo "FAIL kernel trap: not ud2 at every trap, or a trap text or syscall left"
 elif ! one_trap_text "$WORK/ts0.asm" "$SLICE_TEXT" Lslice_trap_ || ! one_trap_text "$WORK/ts2.asm" "$SLICE_TEXT" Lslice_trap_ || \
      ! one_trap_text "$WORK/tsc.asm" "$SLICE_TEXT" Lslice_trap_; then
   fail=$((fail+1)); failed+=("slice trap text"); echo "FAIL slice trap text: not one copy shared by every trap"
 else
   pass=$((pass+1))
+fi
+
+# The traps of a kernel built with --checked (0.45.9): tests/memfix/trap_ud2.lap at --flat 0x10000
+# --checked, its assembly (without comments and blank lines) and its bytes. Each check jumps to its
+# own ud2 (0F 0B) and the data has no trap text. tests/memfix/kernel_ud.lap boots the same traps.
+src=tests/memfix/trap_ud2.lap
+if ! ( cd "$WORK" && "$CC" --flat 0x10000 --checked -S -o tu.asm "$ROOT/$src" >/dev/null 2>err.txt &&
+       "$CC" --flat 0x10000 --checked -o tu.bin "$ROOT/$src" >/dev/null 2>>err.txt ); then
+  fail=$((fail+1)); failed+=("$src"); echo "FAIL $src:"; cat "$WORK/err.txt"
+else
+  grep -vE '^\s*(;|$)' "$WORK/tu.asm" > "$WORK/tu.norm"
+  check "$src (assembly)" tests/expected/memfix/trap_ud2.asm.txt "$WORK/tu.norm"
+  od -An -tx1 -v "$WORK/tu.bin" | tr -s ' ' | sed -e 's/ *$//' -e '/^$/d' > "$WORK/tu.hex"
+  check "$src (bytes)" tests/expected/memfix/trap_ud2.hex "$WORK/tu.hex"
 fi
 
 # --flat --elf joins several files and one module into an ELF64 executable.

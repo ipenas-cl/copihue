@@ -1,7 +1,7 @@
 // Flat kernel at 0x8000 for QEMU, loaded by tests/usermode/boot.lap, like tests/memfix/kernel.lap.
 // It runs `&a[i]` (0.45.1) and tests/memfix/run.sh builds it with --checked as well, so the
 // bounds of `&a[i]` and `a[i]` are compiled in: a check against a wrong length (0 for an array
-// of integers before 0.45.1) ends in `syscall`, which faults here and COM1 stays empty.
+// of integers before 0.45.1) ends in `ud2` (a `syscall` before 0.45.9), which faults here and COM1 stays empty.
 // COM1: MEMOK when every check holds, FAIL and the number of the first one that does not.
 
 struct B { ptr: *u8, n: i64 }

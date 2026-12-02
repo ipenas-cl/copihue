@@ -4,7 +4,7 @@
 // call, a value that calls, a byte from another array, a value kept in a register, a loop, a for,
 // unsafe, *p = v through &a[i]) must leave the locals around them, with the same values that
 // tests/lang/local_arr_bound_ok.lap prints, then COM1 says MEMOK. a[i] = 5 with i = 3 comes next:
-// the check ends in `syscall`, which faults here, so LEAK must never follow. Before 0.45.7 the
+// the check ends in `ud2` (a `syscall` before 0.45.9), which faults here, so LEAK must never follow. Before 0.45.7 the
 // index of that store was not checked, it wrote `before`, the local declared before a, and COM1
 // said MEMOKLEAK.
 

@@ -5786,10 +5786,18 @@ static char* trap_text(Codegen* cg, const char* msg, int len) {
     return cg->trap_label[i];
 }
 
-// The code of a trap at label (the caller places it): msg (len bytes) on
-// stderr, then exit(1).
+// The code of a trap at label (the caller places it). On Linux: msg (len
+// bytes) on stderr, then exit(1). A kernel (--freestanding, and so --flat,
+// --boot and --pe-efi) has no Linux under it, so a syscall would go wherever
+// IA32_LSTAR points, or raise #UD: there it is ud2 (0.45.9), with no text.
+// The CPU raises #UD, vector 6, with the saved RIP on this ud2; every check
+// has its own, so RIP tells which check failed.
 static void trap_code(Codegen* cg, const char* label, const char* msg, int len, char* buf, int buflen) {
     char msg_addr[160];
+    if (g_freestanding) {
+        snprintf(buf, buflen, "%s:\n    ud2\n", label);
+        return;
+    }
     snprintf(msg_addr, sizeof msg_addr, g_pic ? "lea rsi, [rel %s]" : "mov rsi, %s",
              trap_text(cg, msg, len));
     snprintf(buf, buflen,

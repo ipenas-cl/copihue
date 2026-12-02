@@ -1,0 +1,31 @@
+// The traps of a kernel built with --checked (0.45.9), compared as assembly and as bytes by
+// tests/run_tests.sh (--flat 0x10000 --checked): a store into a local array, a store into a global
+// array and a read of a slice, each past its end. Each check jumps to its own label, which is a
+// single ud2 (0F 0B), and the data has no trap text. Before 0.45.9 each label was a Linux write of
+// "Array bounds error" or "index out of range" and an exit, two `syscall`s that a kernel cannot
+// take, and the texts were in .data. Not booted (tests/memfix/kernel_ud.lap is).
+let table: [i64; 4];
+
+fn store_local(i: i64) -> i64 {
+    let a: [i64; 4];
+    a[i] = 5;
+    return a[0];
+}
+
+fn store_global(i: i64) -> i64 {
+    table[i] = 6;
+    return table[0];
+}
+
+fn read_slice(i: i64) -> i64 {
+    let a: [i64; 4];
+    let s: []i64 = a;
+    return s[i];
+}
+
+fn _start() {
+    store_local(4);
+    store_global(4);
+    read_slice(4);
+    while (1) { hlt(); }
+}
