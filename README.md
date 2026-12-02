@@ -74,11 +74,11 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Enums with data and exhaustive `match`, `Option<T>`, `Result<T, E>` and `?` ([DESIGN_ENUMS](docs/DESIGN_ENUMS.md), [DESIGN_ERRORS](docs/DESIGN_ERRORS.md)).
 - Generics by monomorphization and traits without vtables ([DESIGN_GENERICS](docs/DESIGN_GENERICS.md), [DESIGN_TRAITS](docs/DESIGN_TRAITS.md)).
 - Atomics, `fence`, and hosted threads (`thread_spawn`, `thread_join`, `sched_setaffinity`) without libc.
-- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5); the bound of a global array, and a struct literal or call given to a `let` of another type (0.45.6).
+- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5); the bound of a global array, and a struct literal or call given to a `let` of another type (0.45.6); the bound of a store `a[i] = v` into a local array of integers or pointers (0.45.7).
 
-### Structs: the rules (0.45.2 to 0.45.6)
+### Structs: the rules (0.45.2 to 0.45.7)
 
-**1. An index past the end of a local array, an array field or a global array stops the program, also for an array of structs.** In hosted code (and with `--checked` in kernel modes) every read of `a[i]` and `a[i].x`, every store `a[i].x = v` and `a[i] = q` into an element of an array of structs, and `&a[i]` compare `i` with the length `N` of `[T; N]`; for an array field and a global array, so does the store `a[i] = v` of an integer or a pointer. **Not yet for a local array:** `a[i] = v` into a local array of integers or pointers is not compared, in any mode, and an index past the end writes past the array (finding 34 of [DESIGN_SELFHOST_S1](docs/DESIGN_SELFHOST_S1.md) §7; the documentation of 0.45.2 to 0.45.5 said it was). Keep such an index in range yourself, or use `for i in 0..N`. Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots, and a store to a field of an element was not compared at all, so `pts[2].x = 7` on `[Point; 2]` wrote past the array and the program went on.
+**1. An index past the end of a local array, an array field or a global array stops the program, also for an array of structs.** In hosted code (and with `--checked` in kernel modes) every read of `a[i]` and `a[i].x`, every store `a[i] = v`, `a[i].x = v` and `a[i] = q`, and `&a[i]` compare `i` with the length `N` of `[T; N]`. Before 0.45.7 the store `a[i] = v` into a local array of integers or pointers was not compared, in any mode, and an index past the end wrote past the array (finding 34 of [DESIGN_SELFHOST_S1](docs/DESIGN_SELFHOST_S1.md) §7; the documentation of 0.45.2 to 0.45.5 said it was). Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots, and a store to a field of an element was not compared at all, so `pts[2].x = 7` on `[Point; 2]` wrote past the array and the program went on.
 
 ```
 struct Point { x: i64, y: i64 }
@@ -96,6 +96,34 @@ fn main() -> i32 {
 ```
 
 The output is `7`, then `Array bounds error\` on standard error (the text ends in a backslash, without a newline), and the exit code is 1. Fix: keep the index below the length (with `for i in 0..2` the compiler knows it and omits the check), or declare a longer array.
+
+The store `a[i] = v` into a local array of integers or pointers is compared too since 0.45.7. This prints `9`, then stops with `Array bounds error\` and exit code 1:
+
+```
+fn main() -> i32 {
+    let before: [i64; 3];
+    let a: [i64; 3];
+    before[0] = 4;
+    let i: i64 = 2;
+    a[i] = 5;          // fine: 2 < 3
+    print_int(a[i] + before[0]);
+    println("");
+    i = 3;
+    a[i] = 7;          // stops here
+    return 0;
+}
+```
+
+Before 0.45.7 `a[i] = 7` with `i = 3` wrote `before[0]`, the local declared before `a`, and the program went on. A constant index out of range in such a store is a compile error (`local_idx_bad.lap`, with `a[3] = 7;` on line 4); before 0.45.7 it compiled at `-O0` and wrote past `a`, and at `-O2` the assembler failed with `symbol 'rbp0' not defined`:
+
+```
+local_idx_bad.lap:4:7: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+      4 |     a[3] = 7;
+        |       ^
+1 error, compilation failed
+```
+
+Fix: an index in the range the message gives, or a longer array. This can break code that built or ran before: a store past the end with a constant index no longer compiles, and a hosted program, or a kernel built with `--checked`, that stores past the end of a local array with a variable index now stops there (see [CHANGELOG.md](CHANGELOG.md) 0.45.7). `--freestanding` and `--flat` without `--checked` build the same code as before for every program that still compiles. A constant index that only reads a local array, `a[3]` in an expression or `&a[3]`, is still checked when the program runs, not at compile time. `a[i] += v` and `a[i]++` are not part of the language (they apply to a variable only): they are refused with `the assignment target is not assignable: compound assignment and ++/-- apply to a variable, not to an element, a field or a dereference; write it out (x[i] = x[i] + v)`, so write `a[i] = a[i] + v`, whose index is checked.
 
 An array field `[T; N]` of a struct is checked the same way (0.45.4), with the same trap and in the same modes: `s.data[i]`, `p.data[i]` with `p: *S`, `ss[j].data[i]`, `h.s.data[i]` and `&s.data[i]`. This prints `104`, then stops with `Array bounds error\` and exit code 1:
 
@@ -124,7 +152,7 @@ field_idx_bad.lap:5:12: error: index 3 is out of range for b.data of type [i64; 
 1 error, compilation failed
 ```
 
-Fix: an index in the range the message gives, or a longer field. A constant index of a local array is still checked when the program runs (a read), not at compile time.
+Fix: an index in the range the message gives, or a longer field.
 
 A global array `[T; N]` is checked the same way since 0.45.6, with the same trap, in the same modes and with the same exceptions as a local array (not in `unsafe`, not for an index that a `for` proves, never in a `naked` or `bits 16`/`bits 32` function): `g[i]`, `g[i] = v`, `&g[i]`, and for an array of structs `ps[i].x`, `ps[i].x = v`, `ps[i] = q`, `&ps[i]` and `ps[i].arr[k]`. This prints `9`, then stops with `Array bounds error\` and exit code 1:
 
