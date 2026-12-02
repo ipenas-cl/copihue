@@ -14609,6 +14609,24 @@ static void gen_struct_call_into(Codegen* cg, AstNode* call, int off) {
     snprintf(g_enum_dst_name, sizeof g_enum_dst_name, "%s", sn);
 }
 
+// `return src` of a value that is not the struct dt the function returns.
+// `a + b` on structs is named as in a `let` (struct_operator_text; 0.45.6,
+// before "found i64"); anything else is its type.
+static void diag_struct_return(Codegen* cg, AstNode* src, const char* dt) {
+    char found[160], hint[320];
+    const char* op_st;
+    // In a generic copy, typing `a + b` on structs already said why (AF_DIAG).
+    found_spelling(cg, src, found, sizeof found);
+    if (src->flags & AF_DIAG) return;
+    op_st = struct_operand(cg, src);
+    if (!op_st) {
+        mismatch(src, "return value", dt, found);
+        return;
+    }
+    struct_operator_text(cg, dt, src, op_st, found, sizeof found, hint, sizeof hint);
+    diag_error(src->line, src->col, "return value: expected %s, found %s; %s", dt, found, hint);
+}
+
 // `return e` in a function that returns struct `st` (0.45.0). The bytes go to
 // the caller's destination, the pointer saved from rdi. A call that returns
 // the same struct writes there itself. Anything else is copied from its
@@ -14648,11 +14666,7 @@ static void gen_struct_return(Codegen* cg, AstNode* src, StructType* st) {
     } else {
         const char* got = struct_value_type(cg, src);
         if (!got || strcmp(got, st->name)) {
-            char found[160];
-            found_spelling(cg, src, found, sizeof found);
-            // `a + b` of two structs in a generic copy already said why.
-            if (!(src->flags & AF_DIAG))
-                mismatch(src, "return value", st->name, found);
+            diag_struct_return(cg, src, st->name);
             return;
         }
         if (!gen_struct_addr(cg, src)) {
