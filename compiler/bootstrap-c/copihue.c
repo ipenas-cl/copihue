@@ -12677,6 +12677,9 @@ static void append_place(AstNode* n, char* buf, int len) {
     } else if (n->type == AST_CALL && n->name) {
         append_text(buf, len, n->name);
         append_text(buf, len, "(...)");
+    } else if (n->type == AST_STRUCT_LITERAL && n->struct_type) {
+        append_text(buf, len, n->struct_type);
+        append_text(buf, len, " { ... }");
     } else {
         append_text(buf, len, "this expression");
     }
@@ -12952,13 +12955,18 @@ static void operand_field_text(Codegen* cg, AstNode* v, const char* field, char*
     else snprintf(buf, len, "%s", t);
 }
 
+// The first field of struct st, to show one in a hint; "x" if it has none.
+static const char* first_field_name(Codegen* cg, const char* st) {
+    StructType* d = typetab_lookup(cg->types, (char*)st);
+    return (d && d->field_count > 0 && d->fields[0].name) ? d->fields[0].name : "x";
+}
+
 // `a + b` on struct st where a dt is wanted (0.45.5; before, "with i64"):
 // what the value is, and the field-by-field P { ... } to write instead.
 static void struct_operator_text(Codegen* cg, const char* dt, AstNode* v, const char* st,
                                  char* found, int flen, char* hint, int hlen) {
     char l[64], r[64], lf[96], rf[96];
-    StructType* d = typetab_lookup(cg->types, (char*)dt);
-    const char* f = (d && d->field_count > 0 && d->fields[0].name) ? d->fields[0].name : "x";
+    const char* f = first_field_name(cg, dt);
     short_place_text(v->children[0], l, sizeof l);
     short_place_text(v->children[1], r, sizeof r);
     snprintf(found, flen, "%s %s %s on struct %s", l, v->op, r, st);
@@ -12972,13 +12980,47 @@ static void struct_operator_text(Codegen* cg, const char* dt, AstNode* v, const 
              v->op, dt, f, lf, v->op, rf);
 }
 
-// `let dst: P = src` (init) or `dst = src` where src is not a P.
+// The fix for a struct st where dt, which is not a struct, is wanted (0.45.6).
+// A pointer to a struct takes an address: of a literal, `&D { ... }`, where
+// one is allowed (not in a loop: diag_literal_in_loop), else of a local set
+// first. Anything else takes one field of a local set first.
+static void nonstruct_target_hint(Codegen* cg, const char* dt, const char* target, AstNode* src,
+                                  const char* st, int init, char* buf, int len) {
+    char from[64], set[192], other[96];
+    const char* tmp = strcmp(target, "t") ? "t" : "u";
+    StructType* d = dt[0] == '*' ? typetab_lookup(cg->types, (char*)after_star(dt)) : NULL;
+    int same = d && !strcmp(d->name, st);
+    short_place_text(src, from, sizeof from);
+    if (!d) {
+        snprintf(buf, len, "%s is not a struct type; store the %s (let %s: %s = %s;) and use one of its fields: %s.%s",
+                 dt, st, tmp, st, from, tmp, first_field_name(cg, st));
+        return;
+    }
+    if (init) snprintf(set, sizeof set, "let %s: %s = ", target, dt);
+    else snprintf(set, sizeof set, "%s = ", target);
+    other[0] = '\0';
+    if (!same) snprintf(other, sizeof other, "%s and %s are different structs; ", st, d->name);
+    if ((!same || src->type == AST_STRUCT_LITERAL) && g_loop_depth == 0)
+        snprintf(buf, len, "%stake the address of a literal: %s&%s { ... };", other, set, d->name);
+    else if (!same || src->type == AST_STRUCT_LITERAL)
+        snprintf(buf, len, "%sdeclare one before the loop (let %s: %s = %s { ... };) and take its address: %s&%s;",
+                 other, tmp, d->name, d->name, set, tmp);
+    else
+        snprintf(buf, len, "store it first (let %s: %s = %s;) and take its address: %s&%s;",
+                 tmp, st, from, set, tmp);
+}
+
+// `let dst: P = src` (init) or `dst = src` where src is not a P. dt may also
+// be a type that is not a struct, with src a struct (refuse_built_struct).
 static void diag_struct_source(Codegen* cg, AstNode* dst, const char* dt, AstNode* src, int init) {
     char target[128], found[160], hint[320];
     const char* op_st = struct_operand(cg, src);
     place_text(dst, target, sizeof target);
     if (op_st) {
         struct_operator_text(cg, dt, src, op_st, found, sizeof found, hint, sizeof hint);
+    } else if (!typetab_lookup(cg->types, (char*)dt)) {
+        value_spelling(cg, src, found, sizeof found);
+        nonstruct_target_hint(cg, dt, target, src, struct_value_type(cg, src), init, hint, sizeof hint);
     } else {
         value_spelling(cg, src, found, sizeof found);
         struct_source_hint(cg, dt, src, struct_value_type(cg, src), hint, sizeof hint);
@@ -13009,6 +13051,52 @@ static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     diag_error(n->line, n->col, "'%s' needs a type: the value is a struct %s; write 'let %s: %s = %s;'",
                n->name, st->name, n->name, st->name, shown);
     symtab_add_struct(cg->symtab, n->name, st->name, st->size);
+    return 1;
+}
+
+// `let dst: T = src` (init) or `dst = src`, where T is not a struct and src is
+// a struct built for it: a literal or a call that returns one (0.45.6).
+// Before, a literal made the `let` local that struct and T was ignored, and
+// otherwise dst got the address of a temporary. A named struct as a scalar
+// (`let x: i64 = p`) is its address, as before. dt spells T; NULL is the type
+// of the declared dst. 1 if refused.
+static int refuse_built_struct(Codegen* cg, AstNode* dst, const char* dt, AstNode* src, int init) {
+    char spelled[160];
+    if (!src || (src->type != AST_STRUCT_LITERAL && !call_return_struct(cg, src))) return 0;
+    if (!struct_value_type(cg, src)) return 0;
+    if (!dt) {
+        found_spelling(cg, dst, spelled, sizeof spelled);
+        dt = spelled;
+    }
+    diag_struct_source(cg, dst, dt, src, init);
+    return 1;
+}
+
+// The type a `let` writes, for a message: `i64`, `*P`, `[i64; 3]`.
+static void let_type_spelling(Codegen* cg, AstNode* n, char* buf, int len) {
+    if (n->struct_type && !strcmp(n->struct_type, "__array__"))
+        snprintf(buf, len, "[%s; %d]", n->value ? n->value : "i64", n->array_size);
+    else
+        snprintf(buf, len, "%s", ty_decl(cg, 0, n->is_pointer, n->value).disp);
+}
+
+void gen_stmt(Codegen* cg, AstNode* n);
+
+// `let x: T = P { ... }` or `= make()` with T not a struct: refused
+// (refuse_built_struct), and x is declared with no value so that its uses
+// do not report again. A struct T is gen_struct_assign's. 1 if refused.
+static int refuse_built_struct_let(Codegen* cg, AstNode* n) {
+    char dt[160];
+    AstNode bare;
+    AstNode dst;
+    if (n->child_count < 1 || (!n->value && !n->is_pointer)) return 0;
+    if (n->struct_type && typetab_lookup(cg->types, n->struct_type)) return 0;
+    let_type_spelling(cg, n, dt, sizeof dt);
+    dst = assigned_name(n);
+    if (!refuse_built_struct(cg, &dst, dt, n->children[0], 1)) return 0;
+    bare = *n;
+    bare.child_count = 0;
+    gen_stmt(cg, &bare);
     return 1;
 }
 
@@ -15465,6 +15553,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 gen_struct_assign(cg, &dst, n->children[0], 0);
                 return;
             }
+            if (refuse_built_struct(cg, &dst, NULL, n->children[0], 0)) return;
         }
         widen_assign(cg, n);
         if (!assign_dest_narrow(cg, n) &&
@@ -19694,6 +19783,7 @@ void gen_stmt(Codegen* cg, AstNode* n) {
             emit(cg, "    mov [rbp%d], rax\n", off + 16);
             return;
         }
+        if (refuse_built_struct_let(cg, n)) return;
 
         // Check if this is a typed array: let arr: [i32; 10];
         if (n->struct_type && !strcmp(n->struct_type, "__array__")) {

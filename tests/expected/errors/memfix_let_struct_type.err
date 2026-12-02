@@ -1,0 +1,37 @@
+tests/errors/memfix_let_struct_type.lap:11:9: error: cannot initialize 'a' of type i64 with P; i64 is not a struct type; store the P (let t: P = P { ... };) and use one of its fields: t.x
+     11 |     let a: i64 = P { x: 1, y: 2 };
+        |         ^
+tests/errors/memfix_let_struct_type.lap:12:9: error: cannot initialize 'q' of type *P with P; take the address of a literal: let q: *P = &P { ... };
+     12 |     let q: *P = P { x: 3, y: 4 };
+        |         ^
+tests/errors/memfix_let_struct_type.lap:13:9: error: cannot initialize 'b' of type u8 with P; u8 is not a struct type; store the P (let t: P = P { ... };) and use one of its fields: t.x
+     13 |     let b: u8 = P { x: 5, y: 6 };
+        |         ^
+tests/errors/memfix_let_struct_type.lap:14:9: error: cannot initialize 'r' of type *Q with P; P and Q are different structs; take the address of a literal: let r: *Q = &Q { ... };
+     14 |     let r: *Q = P { x: 1 };
+        |         ^
+tests/errors/memfix_let_struct_type.lap:15:9: error: cannot initialize 'arr' of type [i64; 2] with P; [i64; 2] is not a struct type; store the P (let t: P = P { ... };) and use one of its fields: t.x
+     15 |     let arr: [i64; 2] = P { x: 1 };
+        |         ^
+tests/errors/memfix_let_struct_type.lap:16:9: error: cannot initialize 't' of type Q with P; P and Q are different structs; build one: Q { ... }
+     16 |     let t: Q = P { x: 1 };
+        |         ^
+tests/errors/memfix_let_struct_type.lap:17:9: error: cannot initialize 'c' of type i64 with P; i64 is not a struct type; store the P (let t: P = mk(...);) and use one of its fields: t.x
+     17 |     let c: i64 = mk();
+        |         ^
+tests/errors/memfix_let_struct_type.lap:18:9: error: cannot initialize 'd' of type *P with P; store it first (let t: P = mk(...);) and take its address: let d: *P = &t;
+     18 |     let d: *P = mk();
+        |         ^
+tests/errors/memfix_let_struct_type.lap:20:7: error: cannot assign P to 'e' of type i64; i64 is not a struct type; store the P (let t: P = P { ... };) and use one of its fields: t.x
+     20 |     e = P { x: 1, y: 2 };
+        |       ^
+tests/errors/memfix_let_struct_type.lap:22:7: error: cannot assign P to 'f' of type *P; take the address of a literal: f = &P { ... };
+     22 |     f = P { x: 2 };
+        |       ^
+tests/errors/memfix_let_struct_type.lap:25:13: error: cannot initialize 'w' of type *P with P; declare one before the loop (let t: P = P { ... };) and take its address: let w: *P = &t;
+     25 |         let w: *P = P { x: i };
+        |             ^
+tests/errors/memfix_let_struct_type.lap:26:13: error: cannot initialize 'z' of type *Q with P; P and Q are different structs; declare one before the loop (let t: Q = Q { ... };) and take its address: let z: *Q = &t;
+     26 |         let z: *Q = P { x: i };
+        |             ^
+12 errors, compilation failed
