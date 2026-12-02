@@ -74,9 +74,9 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Enums with data and exhaustive `match`, `Option<T>`, `Result<T, E>` and `?` ([DESIGN_ENUMS](docs/DESIGN_ENUMS.md), [DESIGN_ERRORS](docs/DESIGN_ERRORS.md)).
 - Generics by monomorphization and traits without vtables ([DESIGN_GENERICS](docs/DESIGN_GENERICS.md), [DESIGN_TRAITS](docs/DESIGN_TRAITS.md)).
 - Atomics, `fence`, and hosted threads (`thread_spawn`, `thread_join`, `sched_setaffinity`) without libc.
-- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5); the bound of a global array, and a struct literal or call given to a `let` of another type (0.45.6); the bound of a store `a[i] = v` into a local array of integers or pointers (0.45.7).
+- Struct rules, below: the bound of an array of structs, the fields a literal does not name, and the type of a struct argument (0.45.2); the address of a literal, `&Point { ... }`, and which values have fields (0.45.3); the bound of an array field and what a struct can be initialized or assigned with (0.45.4); an untyped `let` of a struct, and a pointer into the frame given back by `return` (0.45.5); the bound of a global array, and a struct literal or call given to a `let` of another type (0.45.6); the bound of a store `a[i] = v` into a local array of integers or pointers (0.45.7); a constant index past the end of a local array that is read or whose address is taken, and an array of length 0, are compile errors (0.45.8).
 
-### Structs: the rules (0.45.2 to 0.45.7)
+### Structs: the rules (0.45.2 to 0.45.8)
 
 **1. An index past the end of a local array, an array field or a global array stops the program, also for an array of structs.** In hosted code (and with `--checked` in kernel modes) every read of `a[i]` and `a[i].x`, every store `a[i] = v`, `a[i].x = v` and `a[i] = q`, and `&a[i]` compare `i` with the length `N` of `[T; N]`. Before 0.45.7 the store `a[i] = v` into a local array of integers or pointers was not compared, in any mode, and an index past the end wrote past the array (finding 34 of [DESIGN_SELFHOST_S1](docs/DESIGN_SELFHOST_S1.md) §7; the documentation of 0.45.2 to 0.45.5 said it was). Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots, and a store to a field of an element was not compared at all, so `pts[2].x = 7` on `[Point; 2]` wrote past the array and the program went on.
 
@@ -123,7 +123,68 @@ local_idx_bad.lap:4:7: error: index 3 is out of range for a of type [i64; 3]; th
 1 error, compilation failed
 ```
 
-Fix: an index in the range the message gives, or a longer array. This can break code that built or ran before: a store past the end with a constant index no longer compiles, and a hosted program, or a kernel built with `--checked`, that stores past the end of a local array with a variable index now stops there (see [CHANGELOG.md](CHANGELOG.md) 0.45.7). `--freestanding` and `--flat` without `--checked` build the same code as before for every program that still compiles. A constant index that only reads a local array, `a[3]` in an expression or `&a[3]`, is still checked when the program runs, not at compile time. `a[i] += v` and `a[i]++` are not part of the language (they apply to a variable only): they are refused with `the assignment target is not assignable: compound assignment and ++/-- apply to a variable, not to an element, a field or a dereference; write it out (x[i] = x[i] + v)`, so write `a[i] = a[i] + v`, whose index is checked.
+Fix: an index in the range the message gives, or a longer array. This can break code that built or ran before: a store past the end with a constant index no longer compiles, and a hosted program, or a kernel built with `--checked`, that stores past the end of a local array with a variable index now stops there (see [CHANGELOG.md](CHANGELOG.md) 0.45.7). `--freestanding` and `--flat` without `--checked` build the same code as before for every program that still compiles. `a[i] += v` and `a[i]++` are not part of the language (they apply to a variable only): they are refused with `the assignment target is not assignable: compound assignment and ++/-- apply to a variable, not to an element, a field or a dereference; write it out (x[i] = x[i] + v)`, so write `a[i] = a[i] + v`, whose index is checked.
+
+A constant index is compared when the program is compiled, for every array (local, field or global) and every access: a read, a store and `&a[k]`. Since 0.45.8 that includes the read and `&a[3]` of a local array, which before compiled and stopped the program when it ran (finding 44). A constant in range has no check at run time; one out of range is an error, also inside `unsafe` and with `--freestanding` or `--flat` without `--checked` (`local_read_bad.lap`, with `print_int(a[3]);` on line 4 and `let p: *i64 = &a[3];` on line 6):
+
+```
+local_read_bad.lap:4:17: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+      4 |     print_int(a[3]);
+        |                 ^
+local_read_bad.lap:6:22: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+      6 |     let p: *i64 = &a[3];
+        |                      ^
+2 errors, compilation failed
+```
+
+Fix: an index in the range the message gives, or a longer array. This prints `31`:
+
+```
+fn main() -> i32 {
+    let a: [i64; 3];
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    let p: *i64 = &a[2];   // a constant in range: no check at run time
+    *p = 30;
+    print_int(a[0] + a[2]);
+    println("");
+    return 0;
+}
+```
+
+An array of length 0 is refused, local, global or field (0.45.8, finding 43; before, a local or a global `[T; 0]` compiled with no bytes, so every element was past its end, and a field said only `cannot lay out field 'data' of type '[u8; 0]'`). `zero_bad.lap`, with `struct Msg { len: i64, data: [u8; 0] }` on line 1 and `let z: [i64; 0];` on line 4:
+
+```
+zero_bad.lap:4:9: error: array 'z' of type [i64; 0] has no elements: declare it with a length of at least 1, or, for a buffer whose length is only known when the program runs, use a slice ([]i64) or a pointer (*i64) and a length
+      4 |     let z: [i64; 0];
+        |         ^
+zero_bad.lap:1:36: error: field 'data' of type [u8; 0] has no elements: declare it with a length of at least 1, or, for a buffer whose length is only known when the program runs, use a slice ([]u8) or a pointer (*u8) and a length
+      1 | struct Msg { len: i64, data: [u8; 0] }
+        |                                    ^
+2 errors, compilation failed
+```
+
+Fix, as the message says. This prints `16`:
+
+```
+struct Msg { len: i64, data: *u8 }
+
+fn main() -> i32 {
+    let z: [i64; 1];
+    let bytes: [u8; 4];
+    let m: Msg;
+    z[0] = 5;
+    bytes[3] = 7;
+    m.data = &bytes[0];
+    m.len = 4;
+    print_int(z[0] + m.data[3] + m.len);
+    println("");
+    return 0;
+}
+```
+
+This can break code that built before (see [CHANGELOG.md](CHANGELOG.md) 0.45.8): a read or `&` with a constant index past the end of a local array, and any `[T; 0]`, no longer compile. What the checks cost in time and size is measured by `bench/bounds/run.sh`: [docs/BENCH_BOUNDS.md](docs/BENCH_BOUNDS.md) (the sizes are there; the times are taken on Linux).
 
 An array field `[T; N]` of a struct is checked the same way (0.45.4), with the same trap and in the same modes: `s.data[i]`, `p.data[i]` with `p: *S`, `ss[j].data[i]`, `h.s.data[i]` and `&s.data[i]`. This prints `104`, then stops with `Array bounds error\` and exit code 1:
 
@@ -539,7 +600,7 @@ These numbers are from the `CHANGELOG.md` entry of each version, on one machine,
 | Growing `vec` (`vec_push`) | 4.50 ms | g++ 6.89 ms, rustc 3.99 ms | 0.42.3 |
 | Matching engine (`examples/lowlat/match`) | about 1.4× gcc | gcc | see CHANGELOG |
 
-Copihue is slower on recursive code (`fib`), on the matching engine, and on a growing `vec` compared with Rust. Methods, ranges and more cases: [bench/RESULTS.md](bench/RESULTS.md) (measured with an older version, 0.31.1, and not refreshed), [examples/lowlat/RESULTS.md](examples/lowlat/RESULTS.md) and [bench/lowlat/RESULTS.md](bench/lowlat/RESULTS.md). The `examples/lowlat/` programs (pool, order book, matching engine, SPSC ring, false sharing, CPU affinity, watchdog, `vec`) are the demonstration cases.
+Copihue is slower on recursive code (`fib`), on the matching engine, and on a growing `vec` compared with Rust. Methods, ranges and more cases: [bench/RESULTS.md](bench/RESULTS.md) (measured with an older version, 0.31.1, and not refreshed), [examples/lowlat/RESULTS.md](examples/lowlat/RESULTS.md) and [bench/lowlat/RESULTS.md](bench/lowlat/RESULTS.md). The `examples/lowlat/` programs (pool, order book, matching engine, SPSC ring, false sharing, CPU affinity, watchdog, `vec`) are the demonstration cases. The cost of the bounds checks (the same programs with and without them): method, script and sizes in [docs/BENCH_BOUNDS.md](docs/BENCH_BOUNDS.md); its times are not taken yet.
 
 ## Repository layout
 

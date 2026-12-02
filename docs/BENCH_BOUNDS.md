@@ -59,14 +59,14 @@ Qué hace: compila `bench/bounds/runtime.c` (un medidor: `fork`, `execv`, `wait4
 
 Salida en `bench/bounds/out/` (ignorado por git): `results.md` (la tabla, también impresa), `results.tsv` (una fila por programa, nivel y variante con todos los números) y `samples.tsv` (cada corrida). Termina con código 1 si algo no compila, un checksum no coincide o un programa no termina con 0.
 
-Para que los números sean comparables: la máquina sin otro trabajo, `PIN` en una CPU que no atienda interrupciones, el gobernador de frecuencia fijo si se puede, y la misma sesión para todas las configuraciones.
+Para que los números sean comparables: la máquina sin otro trabajo, `PIN` en una CPU que no atienda interrupciones, el gobernador de frecuencia fijo si se puede, y una sola corrida del script para todas las configuraciones.
 
 ## Cómo leer la dispersión
 
 Por configuración (programa, nivel, variante) el script da la **mediana**, el **mínimo** y el **máximo**, el **rango intercuartil** (IQR, Q3 − Q1; Q1 y Q3 son las medianas de la mitad baja y la alta) y la **dispersión** (máx − mín) / mediana en porcentaje. La diferencia es (mediana con chequeos − mediana sin) / mediana sin.
 
 - Una diferencia de medianas menor que la dispersión de cualquiera de las dos variantes no distingue los chequeos del ruido.
-- La diferencia de `for_control` (mismo código en las dos variantes) es la escala del ruido de esa sesión.
+- La diferencia de `for_control` (mismo código en las dos variantes) es la escala del ruido de esa corrida.
 - El tiempo de CPU es el que importa para el costo de los chequeos; el tiempo real suma lo que la máquina hizo en paralelo.
 - Si aparece el aviso de carga, conviene repetir.
 

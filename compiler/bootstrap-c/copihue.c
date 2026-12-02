@@ -16,7 +16,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.7"
+#define LANG_VERSION  "0.45.8"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -465,7 +465,7 @@ typedef struct {
     int code_cap;
     AstNode* program;         // Whole program, so calls can resolve functions
     int need_syscall_data;    // Emit __syscall_rsp / __syscall_user_rsp
-    char* bounds_text;        // Label of "Array bounds error\n", shared by every bounds trap
+    char* bounds_text;        // Label of the bounds trap text (bounds_trap_text), one per program
 } Codegen;
 
 static void emit_free_rax(Codegen* cg);

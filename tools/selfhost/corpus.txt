@@ -98,6 +98,7 @@ tests/lang/global_init.lap
 tests/lang/global_shadow_store.lap
 tests/lang/global_struct_fields.lap
 tests/lang/local_arr_bound_ok.lap
+tests/lang/local_arr_const_ok.lap
 tests/lang/local_arr_oob_addr.lap
 tests/lang/local_arr_oob_call.lap
 tests/lang/local_arr_oob_i32.lap
@@ -168,6 +169,8 @@ tests/lang/struct_str.lap
 tests/lang/struct_width.lap
 tests/lang/threads.lap
 tests/lang/trait.lap
+tests/lang/trap_text_field.lap
+tests/lang/trap_text_local.lap
 tests/lang/tss.lap
 tests/lang/type_as.lap
 tests/lang/unsigned_widths.lap
