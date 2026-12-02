@@ -1,0 +1,10 @@
+// The value of a constant that names a function without calling it (0.45.10).
+fn four() -> i64 {
+    return 4;
+}
+
+const SLOTS = four;
+
+fn main() -> i32 {
+    return 0;
+}

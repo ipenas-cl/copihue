@@ -1,0 +1,4 @@
+tests/errors/memfix_const_sizeof.lap:5:14: error: the value of a constant uses sizeof, which is known only after the constants; a constant's value can use only integer literals and other consts: write the number, or compute it in the initializer of a global (let size: i64 = sizeof(...);)
+      5 | const SIZE = sizeof(P);
+        |              ^
+1 error, compilation failed

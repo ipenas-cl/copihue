@@ -1,4 +1,4 @@
-tests/errors/memfix_const_bad_use.lap:5:15: error: the value of a constant must be a constant integer expression
+tests/errors/memfix_const_bad_use.lap:5:15: error: the value of a constant uses 'PAGES', which is not declared; declare it with const PAGES = <integer>
       5 | const SLOTS = PAGES + 1;
         |               ^
 1 error, compilation failed

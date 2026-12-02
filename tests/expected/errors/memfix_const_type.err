@@ -1,0 +1,4 @@
+tests/errors/memfix_const_type.lap:4:15: error: the value of a constant uses 'P', which is a type, not a value; a constant's value can use only integer literals and other consts
+      4 | const SLOTS = P;
+        |               ^
+1 error, compilation failed

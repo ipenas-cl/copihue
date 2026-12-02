@@ -1,0 +1,6 @@
+// An array length that uses a variable (0.45.10): the same words as a constant's value.
+fn main() -> i32 {
+    let n: i64 = 3;
+    let a: [i64; n];
+    return 0;
+}

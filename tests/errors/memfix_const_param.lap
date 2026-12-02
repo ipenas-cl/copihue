@@ -1,0 +1,11 @@
+// A constant in a function whose value uses a parameter (0.45.10): a variable, not a const.
+fn grow(n: i64) -> i64 {
+    const MORE = n + 1;
+    return MORE;
+}
+
+fn main() -> i32 {
+    print_int(grow(2));
+    println("");
+    return 0;
+}

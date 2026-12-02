@@ -1,0 +1,12 @@
+// The value of a constant that calls a function (0.45.10): the message names the function.
+fn four() -> i64 {
+    return 4;
+}
+
+const SLOTS = four() + 1;
+
+fn main() -> i32 {
+    print_int(SLOTS);
+    println("");
+    return 0;
+}

@@ -1,0 +1,6 @@
+// The value of a constant with a cast (0.45.10): a constant's value takes no cast.
+const SMALL = 300 as u8;
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,10 @@
+// The value of a constant that uses a name nobody declared (0.45.10): the message names it, at
+// its column, and says how to declare it. Before: "the value of a constant must be a constant
+// integer expression", at the start of the value.
+const SLOTS = 1 + PAGES;
+
+fn main() -> i32 {
+    print_int(SLOTS);
+    println("");
+    return 0;
+}

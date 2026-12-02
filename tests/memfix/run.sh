@@ -8,8 +8,8 @@
 # the bound of a global array; (0.45.7) the bound of a store into a local array; (0.45.8) a
 # constant index out of range of a local array that is read or whose address is taken; (0.45.9) a
 # constant used above its declaration, and constants that use each other; and (0.45.10) an array of
-# arrays, a pointer to or a cast to an array, and an array return type (each refused with how to
-# write it). Called by
+# arrays, a pointer to or a cast to an array, an array return type, and a constant whose value uses
+# something that is not a constant (each refused with what it is and how to write it). Called by
 # tests/run_tests.sh with the compiler path; also runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,

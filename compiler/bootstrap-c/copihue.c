@@ -2031,38 +2031,158 @@ static int const_unop(char o, long long a, long long* out) {
     return 0;
 }
 
-// 1 = constant (value in *out), 0 = not a constant expression, -1 = division by zero,
-// CONST_USES_BAD = it uses a constant whose own error is already reported.
+// 1 = constant (value in *out), 0 = not a constant expression (*stop, when given, is
+// the part that is not), -1 = division by zero, CONST_USES_BAD = it uses a constant
+// whose own error is already reported.
 #define CONST_USES_BAD (-2)
-static int const_eval(AstNode* n, long long* out) {
+static int const_eval(AstNode* n, long long* out, AstNode** stop) {
     long long a, b;
     int r;
     if (!n) return 0;
     if (n->flags & AF_BAD_CONST) return CONST_USES_BAD;
     if (n->type == AST_NUMBER && n->value) { *out = atoll(n->value); return 1; }
     if (n->type == AST_UNARY && n->op && n->child_count == 1) {
-        if ((r = const_eval(n->children[0], &a)) != 1) return r;
-        return const_unop(n->op[0], a, out);
+        if ((r = const_eval(n->children[0], &a, stop)) != 1) return r;
+        if (const_unop(n->op[0], a, out)) return 1;
+    } else if ((n->type == AST_BINOP || n->type == AST_COMPARE || n->type == AST_LOGICAL) &&
+               n->op && n->child_count == 2) {
+        if ((r = const_eval(n->children[0], &a, stop)) != 1) return r;
+        if ((r = const_eval(n->children[1], &b, stop)) != 1) return r;
+        if ((r = const_binop(n->op, a, b, out)) != 0) return r;
     }
-    if ((n->type == AST_BINOP || n->type == AST_COMPARE || n->type == AST_LOGICAL) &&
-        n->op && n->child_count == 2) {
-        if ((r = const_eval(n->children[0], &a)) != 1) return r;
-        if ((r = const_eval(n->children[1], &b)) != 1) return r;
-        return const_binop(n->op, a, b, out);
-    }
+    if (stop) *stop = n;
     return 0;
+}
+
+static int tok_word(Tok t, const char* s) {
+    int n = (int)strlen(s);
+    return t.t == T_IDENT && t.len == n && !memcmp(t.s, s, n);
+}
+
+// What a name is in the tokens of its file, for the message of a constant
+// expression that uses it. A parameter is a name followed by ':' directly in the
+// parentheses of a fn. *init is the integer of `let name = <integer>;` or
+// `let name: T = <integer>;`, when it is one.
+typedef enum { NAME_UNDECLARED, NAME_VARIABLE, NAME_FUNCTION, NAME_TYPE } NameKind;
+
+static NameKind name_kind_in(const Parser* p, const char* name, const Tok** init) {
+    const Tok* t = p->tokens;
+    int depth = 0, params = 0;
+    *init = NULL;
+    for (int i = 0; i < p->count; i++) {
+        if (!tok_word(t[i], name) || i == 0) {
+            if (t[i].t == T_FN) params = 1;
+            else if (t[i].t == T_LPAREN && params) depth++;
+            else if (t[i].t == T_RPAREN && params && --depth == 0) params = 0;
+            continue;
+        }
+        if (t[i - 1].t == T_LET || (tok_word(t[i - 1], "volatile") && i > 1 && t[i - 2].t == T_LET)) {
+            int j = i + 1;
+            if (j < p->count && t[j].t == T_COLON)
+                while (j < p->count && t[j].t != T_EQ && t[j].t != T_SEMI) j++;
+            if (j + 2 < p->count && t[j].t == T_EQ && t[j + 1].t == T_NUM && t[j + 2].t == T_SEMI)
+                *init = &t[j + 1];
+            return NAME_VARIABLE;
+        }
+        if (t[i - 1].t == T_FOR) return NAME_VARIABLE;
+        if (params && depth == 1 && i + 1 < p->count && t[i + 1].t == T_COLON &&
+            (t[i - 1].t == T_LPAREN || t[i - 1].t == T_COMMA))
+            return NAME_VARIABLE;
+        if (t[i - 1].t == T_FN) return NAME_FUNCTION;
+        if (t[i - 1].t == T_STRUCT || tok_word(t[i - 1], "enum")) return NAME_TYPE;
+    }
+    return NAME_UNDECLARED;
+}
+
+// The first token of an expression, for a message: an operator, a cast, an index
+// or a field sits on a token after its left operand.
+static AstNode* expr_start(AstNode* s) {
+    while ((s->type == AST_BINOP || s->type == AST_COMPARE || s->type == AST_LOGICAL ||
+            s->type == AST_CAST || s->type == AST_INDEX || s->type == AST_FIELD_ACCESS) &&
+           s->child_count > 0 && s->children[0] && s->children[0]->line)
+        s = s->children[0];
+    return s;
+}
+
+// The phrase for a part of an expression that is not a constant integer: the
+// same words in a constant, an array length and the initializer of a global.
+static const char* not_const_phrase(AstNode* n, char* buf, size_t len) {
+    switch (n->type) {
+    case AST_STRING:        return "a string literal";
+    case AST_ADDR_OF:       return "an address (&x)";
+    case AST_DEREF:         return "a pointer dereference";
+    case AST_INDEX:         return "an index expression";
+    case AST_FIELD_ACCESS:  return "a field access";
+    case AST_ARRAY_LITERAL: return "an array literal";
+    case AST_ASSIGN:        return "an assignment";
+    case AST_CALL:          return "a call";
+    case AST_CAST:
+        snprintf(buf, len, "a cast to '%s'", n->value ? n->value : "?");
+        return buf;
+    case AST_IDENT:
+        snprintf(buf, len, "the name '%s', which is not a const", n->name ? n->name : "?");
+        return buf;
+    default:                return "an expression that is not a constant";
+    }
+}
+
+// The error of a constant integer (what: "the value of a constant", "an array
+// length"; rule: the same as a subject) whose part `stop` is not one, at that part:
+// what the name is, or that it is a call, and how to write it.
+static void diag_not_const(const Parser* p, const char* what, const char* rule, AstNode* stop) {
+    char buf[200];
+    const char* nm = stop->name ? stop->name : "?";
+    const char* only = "can use only integer literals and other consts";
+    if (stop->type == AST_IDENT && stop->qual) {
+        diag_error(stop->line, stop->col, "%s uses '%s::%s', which is not a const of module '%s'; "
+                   "declare it there with pub const %s = <integer>", what, stop->qual,
+                   nm + strlen(stop->qual) + 2, stop->qual, nm + strlen(stop->qual) + 2);
+    } else if (stop->type == AST_IDENT) {
+        const Tok* init;
+        switch (name_kind_in(p, nm, &init)) {
+        case NAME_UNDECLARED:
+            diag_error(stop->line, stop->col, "%s uses '%s', which is not declared; "
+                       "declare it with const %s = <integer>", what, nm, nm);
+            break;
+        case NAME_VARIABLE:
+            diag_error(stop->line, stop->col, "%s uses '%s', which is a variable, not a const; "
+                       "%s %s: declare it as const %s = %.*s", what, nm, rule, only, nm,
+                       init ? init->len : 9, init ? init->s : "<integer>");
+            break;
+        case NAME_FUNCTION:
+            diag_error(stop->line, stop->col, "%s uses '%s', which is a function, not a const; %s %s",
+                       what, nm, rule, only);
+            break;
+        case NAME_TYPE:
+            diag_error(stop->line, stop->col, "%s uses '%s', which is a type, not a value; %s %s",
+                       what, nm, rule, only);
+            break;
+        }
+    } else if (stop->type == AST_CALL && (!strcmp(nm, "sizeof") || !strcmp(nm, "offsetof"))) {
+        diag_error(stop->line, stop->col, "%s uses %s, which is known only after the constants; "
+                   "%s %s: write the number, or compute it in the initializer of a global "
+                   "(let size: i64 = %s(...);)", what, nm, rule, only, nm);
+    } else if (stop->type == AST_CALL) {
+        diag_error(stop->line, stop->col, "%s calls '%s', which runs only when the program runs; "
+                   "%s %s: write the value as a number or as another const", what, nm, rule, only);
+    } else {
+        AstNode* s = expr_start(stop);
+        diag_error(s->line, s->col, "%s uses %s; %s %s", what,
+                   not_const_phrase(stop, buf, sizeof buf), rule, only);
+    }
 }
 
 // A constant integer in the source: array lengths and const initializers.
 // 1 with the value in *v; 0 after an error, reported here unless a constant it
 // uses already reported its own (*v is left alone).
-static int parse_const_int(Parser* p, const char* what, long long* v) {
+static int parse_const_int(Parser* p, const char* what, const char* rule, long long* v) {
     Tok at = peek_tok(p);
     AstNode* e = parse_expr(p);
-    int r = const_eval(e, v);
+    AstNode* stop = e;
+    int r = const_eval(e, v, &stop);
     if (r == 1) return 1;
     if (r == -1) diag_error(at.line, at.col, "%s divides by zero", what);
-    else if (r == 0) diag_error(at.line, at.col, "%s must be a constant integer expression", what);
+    else if (r == 0) diag_not_const(p, what, rule, stop);
     return 0;
 }
 
@@ -2115,7 +2235,7 @@ static void const_fold(ConstDef* cd) {
     was = src_focus(cd->file, cd->text, cd->mod);
     cd->state = CONST_FOLDING;
     g_fold_stack[g_nfold++] = cd;
-    ok = parse_const_int(&sub, "the value of a constant", &v);
+    ok = parse_const_int(&sub, "the value of a constant", "a constant's value", &v);
     g_nfold--;
     src_focus(was.file, was.text, was.mod);
     cd->src_end = sub.pos;
@@ -3864,16 +3984,12 @@ AstNode* parse_block(Parser* p) {
 }
 
 static int peek_word(Parser* p, const char* s) {
-    Tok t = peek_tok(p);
-    int n = (int)strlen(s);
-    return t.t == T_IDENT && t.len == n && !memcmp(t.s, s, n);
+    return tok_word(peek_tok(p), s);
 }
 
 static int peek_word_at(Parser* p, int ahead, const char* s) {
     if (p->pos + ahead >= p->count) return 0;
-    Tok t = p->tokens[p->pos + ahead];
-    int n = (int)strlen(s);
-    return t.t == T_IDENT && t.len == n && !memcmp(t.s, s, n);
+    return tok_word(p->tokens[p->pos + ahead], s);
 }
 
 static int peek_tok_at(Parser* p, int ahead, TokType t) {
@@ -4248,7 +4364,7 @@ TypeSpec parse_type(Parser* p) {
             // a length already refused here becomes 1 so it is not refused twice.
             Tok at = peek_tok(p);
             long long n = 1;
-            if (parse_const_int(p, "an array length", &n) && (n < 0 || n > INT_MAX)) {
+            if (parse_const_int(p, "an array length", "an array length", &n) && (n < 0 || n > INT_MAX)) {
                 diag_error(at.line, at.col, "an array length must be from 1 to %d", INT_MAX);
                 n = 1;
             }
@@ -5551,7 +5667,7 @@ static AstNode* parse_const_decl(Parser* p, int local) {
         free(raw);
         return NULL;
     }
-    ok = parse_const_int(p, "the value of a constant", &v);
+    ok = parse_const_int(p, "the value of a constant", "a constant's value", &v);
     expect(p, T_SEMI);
     // A module-level one that is not the registered one is a second
     // declaration; a local may hide one declared further down.
@@ -10662,7 +10778,7 @@ static void place_text(AstNode* n, char* buf, int len);
 static int const_index_ok(AstNode* arr, const char* elem, int n, AstNode* index, int* is_const) {
     long long k = 0;
     char what[128];
-    *is_const = index && const_eval(index, &k) == 1;
+    *is_const = index && const_eval(index, &k, NULL) == 1;
     if (!*is_const || (k >= 0 && k < n)) return 1;
     if (n <= 0) return 0;  // its declaration was refused (diag_zero_length)
     place_text(arr, what, sizeof what);
@@ -23530,8 +23646,7 @@ static int gconst_eval(Codegen* cg, AstNode* n, long long* out, const char** why
         if ((r = gconst_eval(cg, n->children[0], &a, why)) != 1) return r;
         if (n->is_pointer & 1) { *out = a; return 1; }
         if (n->value && int_name(n->value, &bits, &sg)) { *out = wrap_to_int(bits, sg, a); return 1; }
-        snprintf(buf, sizeof buf, "a cast to '%s'", n->value ? n->value : "?");
-        *why = buf;
+        *why = not_const_phrase(n, buf, sizeof buf);
         return 0;
     }
     case AST_CALL:
@@ -23553,25 +23668,15 @@ static int gconst_eval(Codegen* cg, AstNode* n, long long* out, const char** why
             *why = "an offsetof with no such struct or field";
             return 0;
         }
-        *why = "a call";
+        *why = not_const_phrase(n, buf, sizeof buf);
         return 0;
-    case AST_IDENT:
-        snprintf(buf, sizeof buf, "the name '%s', which is not a const",
-                 n->name ? n->name : "?");
-        *why = buf;
-        return 0;
-    case AST_STRING:        *why = "a string literal"; return 0;
-    case AST_ADDR_OF:       *why = "an address (&x)"; return 0;
-    case AST_DEREF:         *why = "a pointer dereference"; return 0;
-    case AST_INDEX:         *why = "an index expression"; return 0;
-    case AST_FIELD_ACCESS:  *why = "a field access"; return 0;
     case AST_STRUCT_LITERAL:
         *why = "a struct literal; declare the global without an initializer (every field starts at 0) "
                "and set its fields at run time, e.g. at the start of main";
         return 0;
-    case AST_ARRAY_LITERAL: *why = "an array literal"; return 0;
-    case AST_ASSIGN:        *why = "an assignment"; return 0;
-    default:                *why = "an expression that is not a constant"; return 0;
+    default:
+        *why = not_const_phrase(n, buf, sizeof buf);
+        return 0;
     }
 }
 
@@ -23589,11 +23694,7 @@ static int fold_init_value(Codegen* cg, AstNode** slot, const char* what, const 
     char nb[32];
     if (!e) return 0;
     {
-        // Point at the start of the expression: a binary node sits on its right operand.
-        AstNode* s = e;
-        while ((s->type == AST_BINOP || s->type == AST_COMPARE || s->type == AST_LOGICAL ||
-                s->type == AST_CAST) && s->child_count > 0 && s->children[0] && s->children[0]->line)
-            s = s->children[0];
+        AstNode* s = expr_start(e);
         line = s->line ? s->line : gvar->line;
         col = s->line ? s->col : gvar->col;
     }
