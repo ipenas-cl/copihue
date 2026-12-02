@@ -1,0 +1,38 @@
+// A struct local from *pp, a name, an element or a field is declared with its
+// type (0.45.5): `let u: P = *pp` copies, so a later store through pp does not
+// reach u. A call that returns P and a literal still give an untyped `let` its
+// struct, and an untyped `let` of a local array still takes its address.
+struct P { x: i64, y: i64 }
+struct H { k: i64, p: P }
+
+fn mk(a: i64) -> P { return P { x: a, y: a + 1 }; }
+
+fn main() -> i32 {
+    let s: P = P { x: 7, y: 8 };
+    let pp: *P = &s;
+    let a: [P; 2];
+    a[1] = P { x: 30, y: 31 };
+    let h: H = H { k: 1, p: P { x: 40, y: 41 } };
+    let i: i64 = 1;
+    let u1: P = *pp;
+    let u2: P = s;
+    let u3: P = a[i];
+    let u4: P = h.p;
+    pp.y = 99;
+    a[i].y = 99;
+    h.p.y = 99;
+    print_int(u1.y);
+    print_int(u2.y);
+    print_int(u3.y);
+    print_int(u4.y);
+    print_int(s.y + a[1].y + h.p.y);
+    let u5 = mk(5);
+    print_int(u5.y);
+    let u6 = P { x: 1, y: 2 };
+    print_int(u6.x + u6.y);
+    let arr: [i64; 3];
+    arr[2] = 12;
+    let q = arr;
+    print_int(q[2]);
+    return 0;
+}

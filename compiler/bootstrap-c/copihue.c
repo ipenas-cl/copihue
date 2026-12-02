@@ -12941,6 +12941,30 @@ static void diag_struct_source(Codegen* cg, AstNode* dst, const char* dt, AstNod
         diag_error(dst->line, dst->col, "cannot assign %s to '%s' of type %s; %s", found, target, dt, hint);
 }
 
+// `let u = e` with no type, where e is a struct P (struct_value_type), is an
+// error (0.45.5). Before, `*pp` and `h.p` gave u their first 8 bytes and a
+// name or an element its address. Inferring P would change in silence what
+// those programs mean, so the type is asked for. A call that returns P and a
+// literal already make u a P and are built before this (gen_stmt). The
+// element `for x in s` reads (AF_NOCHECK) has its own error where it is read.
+// u is then declared a P so that its uses do not report again. 1 if refused.
+static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
+    char shown[64];
+    const char* t;
+    StructType* st;
+    if (n->value || n->is_pointer || n->struct_type || n->child_count < 1) return 0;
+    if (n->children[0]->flags & AF_NOCHECK) return 0;
+    t = struct_value_type(cg, n->children[0]);
+    st = t ? typetab_lookup(cg->types, (char*)t) : NULL;
+    if (!st) return 0;
+    place_text(n->children[0], shown, sizeof shown);
+    if (strstr(shown, "this expression") || strlen(shown) + 1 >= sizeof shown) snprintf(shown, sizeof shown, "...");
+    diag_error(n->line, n->col, "'%s' needs a type: the value is a struct %s; write 'let %s: %s = %s;'",
+               n->name, st->name, n->name, st->name, shown);
+    symtab_add_struct(cg->symtab, n->name, st->name, st->size);
+    return 1;
+}
+
 // `let dst: P = src` (init) or `dst = src`, where dst is a struct: a local, a
 // global, a field or an element (0.45.4). src is any P (struct_value_type: a
 // name, `*q`, a literal, a call, an element or a field) and its bytes are
@@ -19733,6 +19757,7 @@ void gen_stmt(Codegen* cg, AstNode* n) {
                 }
             }
         }
+        if (refuse_untyped_struct_let(cg, n)) return;
 
         // Check if pointer type
         if (n->is_pointer) {

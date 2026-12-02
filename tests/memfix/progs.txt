@@ -34,3 +34,5 @@ tests/lang/field_arr_oob_elem.lap
 tests/lang/field_arr_oob_loop.lap
 tests/lang/field_arr_oob_nested.lap
 tests/lang/field_arr_oob_addr.lap
+# 0.45.5: a struct local from *pp, a name, an element or a field declared with its type, and copied.
+tests/lang/struct_let_typed.lap

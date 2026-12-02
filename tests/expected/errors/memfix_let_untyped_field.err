@@ -1,0 +1,4 @@
+tests/errors/memfix_let_untyped_field.lap:8:9: error: 'u' needs a type: the value is a struct P; write 'let u: P = h.p;'
+      8 |     let u = h.p;
+        |         ^
+1 error, compilation failed

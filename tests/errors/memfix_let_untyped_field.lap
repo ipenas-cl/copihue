@@ -1,0 +1,11 @@
+// `let u = h.p` with no type, where p is a struct field (0.45.5). Before, u took
+// the first 8 bytes of h.p as an integer. The type is asked for.
+struct P { x: i64, y: i64 }
+struct H { k: i64, p: P }
+
+fn main() -> i32 {
+    let h: H = H { k: 1, p: P { x: 7, y: 9 } };
+    let u = h.p;
+    print_int(u);
+    return 0;
+}
