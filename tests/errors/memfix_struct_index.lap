@@ -1,0 +1,15 @@
+// A struct local is one value, not an array: indexing it is a compile error
+// that names a field and the array to declare (0.45.7). Before, s[i] = 5
+// compiled and wrote the frame at s + i * 8, past s for i >= 2, and s[i]
+// read there.
+struct P { x: i64, y: i64 }
+
+fn main() -> i64 {
+    let s: P;
+    let i: i64 = 1;
+    s[i] = 5;
+    let v: i64 = s[i];
+    s[3] = 1;
+    s.y = 2;
+    return v + s.y;
+}

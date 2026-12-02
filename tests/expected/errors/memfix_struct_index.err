@@ -1,0 +1,10 @@
+tests/errors/memfix_struct_index.lap:10:5: error: cannot index 's': it is a P, not an array or a pointer; use a field (s.x) or declare an array (let s: [P; N])
+     10 |     s[i] = 5;
+        |     ^
+tests/errors/memfix_struct_index.lap:11:18: error: cannot index 's': it is a P, not an array or a pointer; use a field (s.x) or declare an array (let s: [P; N])
+     11 |     let v: i64 = s[i];
+        |                  ^
+tests/errors/memfix_struct_index.lap:12:5: error: cannot index 's': it is a P, not an array or a pointer; use a field (s.x) or declare an array (let s: [P; N])
+     12 |     s[3] = 1;
+        |     ^
+3 errors, compilation failed

@@ -11793,12 +11793,22 @@ static void gen_field_store_expr(Codegen* cg, AstNode* n, AstNode* obj, const ch
 // Helper: Generate array indexing with bounds checking
 // Indexing x[i] requires x to be an array or a pointer. A plain scalar
 // (e.g. a parameter declared `buf: i32`) would otherwise index the stack slot.
+static const char* first_field_name(Codegen* cg, const char* st);
+
 static void check_indexable(Codegen* cg, AstNode* arr) {
     if (!arr || arr->type != AST_IDENT) return;
     Symbol* sym = symtab_lookup_symbol(cg->symtab, arr->name);
     if (!sym || sym->is_pointer || sym->is_array || sym->is_slice) return;
     if (sym->type_name && sym->type_name[0] == '*') return;
-    if (sym->type_name && typetab_lookup(cg->types, sym->type_name)) return;
+    // A struct local is one value: s[i] wrote the frame at s + i * 8 (before
+    // 0.45.7, unchecked).
+    if (sym->type_name && typetab_lookup(cg->types, sym->type_name)) {
+        diag_error(arr->line, arr->col,
+                   "cannot index '%s': it is a %s, not an array or a pointer; use a field (%s.%s) or declare an array (let %s: [%s; N])",
+                   arr->name, sym->type_name, arr->name, first_field_name(cg, sym->type_name),
+                   arr->name, sym->type_name);
+        return;
+    }
     diag_error(arr->line, arr->col,
                "cannot index '%s': it is not an array or a pointer (declare it as e.g. '%s: *i8')",
                arr->name, arr->name);
@@ -16151,7 +16161,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
         }
 
         // a[j+1] is [base+8+j*scale]. The value is computed first. Only where
-        // the index is not checked (unsafe, a proven for); a checked one, of
+        // the index is not checked (inside unsafe); a checked one, of
         // a global (0.45.6) or a local (0.45.7), takes the general path,
         // where the index is in rax.
         if (o2_hosted() && index_expr) {
