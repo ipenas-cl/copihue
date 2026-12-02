@@ -1070,7 +1070,8 @@ fi
 # assigns the slice (three jae .Lslice_trap_). for x in, for i in 0..s.len,
 # for i in 0..4 on an array of at least 4 elements, s.ptr[i], and unsafe
 # add none. One shorter array keeps the local-array trap (three mentions of
-# one .Lbounds_error_). unsafe { a[9] } adds none. --freestanding and --flat
+# one .Lbounds_error_). unsafe { a[i] } adds none (a constant out of range,
+# a[9], is a compile error since 0.45.8, unsafe or not). --freestanding and --flat
 # omit the slice trap and the local-array trap, and do not emit syscall,
 # unless --checked, which brings both back.
 slice_traps() { grep -c 'jae \.Lslice_trap_' "$1" || true; }
@@ -1103,6 +1104,30 @@ else
   else
     pass=$((pass+1))
   fi
+fi
+
+# One copy of the bounds trap text per program (0.45.8; before, every check
+# added its own): exactly one "Array bounds error\" in the data, and every
+# .Lbounds_error_ loads that label. Hosted -O0 and -O2, and kernels with
+# --flat --checked and --flat --pic --checked.
+one_trap_text() {
+  awk '/db 65, 114, 114, 97, 121, 32, 98, 111, 117, 110, 100, 115, 32, 101, 114, 114, 111, 114, 92, 0$/ { n++; lab = $1 }
+       /^\.Lbounds_error_[0-9]+:/ { t = 1; traps++; next }
+       t && /rsi/ { m = $0; sub(/.*[ []/, "", m); sub(/\]$/, "", m); used[m]++; t = 0 }
+       END { sub(/:$/, "", lab); k = 0; for (x in used) { k++; if (x != lab) bad = 1 }
+             exit !(n == 1 && traps > 1 && k == 1 && !bad) }' "$1"
+}
+if ! ( cd "$WORK" &&
+       "$CC" -O0 -S -o tt0.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>err.txt &&
+       "$CC" -O2 -S -o tt2.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>>err.txt &&
+       "$CC" --flat 0x8000 --checked -S -o ttf.asm "$ROOT/tests/memfix/kernel_local_bound.lap" >/dev/null 2>>err.txt &&
+       "$CC" -O2 --flat 0x10000 --pic --checked -S -o ttp.asm "$ROOT/tests/flat/min_kernel.lap" >/dev/null 2>>err.txt ); then
+  fail=$((fail+1)); failed+=("bounds trap text"); echo "FAIL bounds trap text:"; cat "$WORK/err.txt"
+elif ! one_trap_text "$WORK/tt0.asm" || ! one_trap_text "$WORK/tt2.asm" || \
+     ! one_trap_text "$WORK/ttf.asm" || ! one_trap_text "$WORK/ttp.asm"; then
+  fail=$((fail+1)); failed+=("bounds trap text"); echo "FAIL bounds trap text: not one copy shared by every trap"
+else
+  pass=$((pass+1))
 fi
 
 # --flat --elf joins several files and one module into an ELF64 executable.

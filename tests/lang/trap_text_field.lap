@@ -1,0 +1,21 @@
+// tests/lang/trap_text_local.lap with the trap on the array field: the same
+// shared text (0.45.8) from another check.
+struct Box { n: i64, cells: [i64; 4] }
+
+let g: [i64; 4];
+
+fn main() -> i32 {
+    let a: [i64; 4];
+    let b: Box;
+    let i: i64 = 3;
+    g[i] = 1;
+    b.cells[i] = 2;
+    a[i] = 3;
+    print_int(g[i] + b.cells[i] + a[i]);
+    println("");
+    i = 4;
+    b.cells[i] = 5;
+    print_int(b.cells[0]);
+    println("");
+    return 0;
+}

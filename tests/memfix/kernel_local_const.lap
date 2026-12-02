@@ -1,0 +1,135 @@
+// Flat kernel at 0x8000 for QEMU, like tests/memfix/kernel_local_bound.lap, for a constant index in
+// range of a local array (0.45.8: no check at run time). tests/memfix/run.sh builds it with and
+// without --checked. Reads and addresses at constant indices of local arrays of i64, u8, i32,
+// structs and pointers (in an expression, an argument, a condition, 1 + 1, &a[k] written through,
+// &s[k].x passed to a function) must give the values that tests/lang/local_arr_const_ok.lap prints
+// and leave the locals around them, then COM1 says MEMOK.
+
+let bad: i64 = 0;
+
+struct P { x: i64, y: i64 }
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn same(v: i64) -> i64 { return v; }
+
+fn put(p: *i64, v: i64) -> i64 {
+    *p = v;
+    return 0;
+}
+
+fn kmain() -> i64 {
+    let before: i64 = 11;
+    let a: [i64; 3];
+    let b: [u8; 4];
+    let c: [i32; 2];
+    let s: [P; 2];
+    let x: i64 = 40;
+    let ps: [*i64; 2];
+    let after: i64 = 22;
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    b[0] = 4;
+    b[3] = 5;
+    c[0] = 6;
+    c[1] = 7;
+    s[0].x = 8;
+    s[1].y = 9;
+    ps[1] = &x;
+    check(1, same(a[0] + a[2]) == 4);
+    if (a[2] == 3) { check(2, a[1] == 2); } else { check(2, 0); }
+    check(3, a[1 + 1] == 3);
+    check(4, b[0] + b[3] == 9);
+    check(5, c[1] == 7);
+    check(6, s[1].y == 9);
+    check(7, *ps[1] == 40);
+    let p: *i64 = &a[2];
+    *p = 30;
+    check(8, a[2] == 30);
+    put(&s[0].x, 80);
+    check(9, s[0].x == 80);
+    put(&a[0], 10);
+    check(10, a[0] == 10);
+    check(11, before * 100 + after == 1122);
+    check(12, x == 40);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

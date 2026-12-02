@@ -1,0 +1,24 @@
+// Every bounds check shares one copy of its text (0.45.8; before, each check
+// added its own "Array bounds error" to the data). This program has checks on
+// a global, an array field and a local array, passes all of them once, and then
+// traps on the local one; tests/lang/trap_text_field.lap traps on the field.
+// Both print the same text.
+struct Box { n: i64, cells: [i64; 4] }
+
+let g: [i64; 4];
+
+fn main() -> i32 {
+    let a: [i64; 4];
+    let b: Box;
+    let i: i64 = 3;
+    g[i] = 1;
+    b.cells[i] = 2;
+    a[i] = 3;
+    print_int(g[i] + b.cells[i] + a[i]);
+    println("");
+    i = 4;
+    a[i] = 5;
+    print_int(a[0]);
+    println("");
+    return 0;
+}

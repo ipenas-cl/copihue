@@ -166,6 +166,8 @@ Cuando S0 esté firmado, el siguiente ticket es **S1**: devolver `str`/`[]T` y `
 
 **0.45.7 (2026-12-02), rama `fix/local-array-writes`:** los hallazgos 34 (la escritura `a[i] = v` en un arreglo local de enteros o punteros se comprueba como la de un global, con la misma función; una constante fuera de rango es error, y a `-O2` ya no termina en `symbol 'rbp0' not defined`, punto 41), 30 (`&a[i]` de un local usa el chequeo de la lectura, con el trap fuera del camino caliente a `-O2`) y 38 (`tests/flat/min_kernel.lap` declara las 33 entradas de la IDT que instala) de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, y los vistos en la rama 42, 43, 45 y 48 (indexar un local struct es error). Abiertos, entre otros: el índice constante de una lectura de un local (44), el resto del 24 y SEC-1.
 
+**0.45.8 (2026-12-02), rama `fix/const-index-bench`:** los hallazgos 44 (la lectura y `&a[i]` de un local usan el chequeo de la escritura: una constante fuera de rango es error, también en `unsafe`, y una en rango no lleva chequeo), 43 (un arreglo de largo 0, local, global o campo, es error con lo que hay que escribir) y 27 (una sola copia del texto del trap por programa) de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, y el método y el script para medir el costo de los chequeos (40: [BENCH_BOUNDS.md](BENCH_BOUNDS.md); los primeros tiempos, medidos en Linux, son ruidosos). Vistos en la rama: 49 (un arreglo de arreglos se aplana) y 50 (los traps de los slices repiten su texto). Abiertos, entre otros: los tiempos del 40, el resto del 24 y SEC-1.
+
 ## 7. Referencias
 
 - [SELFHOST_S0.md](SELFHOST_S0.md) — fase S0: inventario de módulos, corpus de igualdad y huecos de S1.

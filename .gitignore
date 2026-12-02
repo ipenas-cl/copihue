@@ -61,6 +61,7 @@ a.out
 
 # Benchmark binaries and assembler leftovers
 bench/out/
+bench/bounds/out/
 bench/lowlat/out/
 bench/src/*.cmi
 bench/src/*.cmx

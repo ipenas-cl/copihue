@@ -1,20 +1,19 @@
 // A constant index out of range of a local array is a compile error with the
 // valid range when the element is stored (0.45.7), as for a global array
 // since 0.45.6. Before, a[3] = 1 of an [i64; 3] compiled: at -O0 it wrote past
-// a in the frame, and at -O2 the assembler failed on `rbp0`.
+// a in the frame, and at -O2 the assembler failed on `rbp0`. An array of
+// length 0 is refused where it is declared (0.45.8, memfix_zero_len.lap).
 fn main() -> i64 {
     let a: [i64; 3];
     let b: [u8; 4];
     let c: [i32; 2];
     let x: i64 = 1;
     let ps: [*i64; 2];
-    let z: [i64; 0];
     a[3] = 1;
     b[4] = 1;
     c[-1] = 1;
     a[1 + 2] = 1;
     ps[2] = &x;
-    z[0] = 1;
     a[2] = 1;
     b[3] = 1;
     return a[2] + b[3];

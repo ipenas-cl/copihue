@@ -1,0 +1,37 @@
+// BOUNDS: global_walk n=32768 rounds=6000
+// EXPECT: 100564992000 (the same algorithm in C prints it)
+// local_walk.lap with the array in a global: g[i] read and written with a
+// variable index (checked since 0.45.6).
+let g: [i64; 32768];
+
+fn walk(n: i64, rounds: i64) -> i64 {
+    let i: i64 = 0;
+    let r: i64 = 0;
+    let s: i64 = 0;
+    { // bounds
+        while (i < n) {
+            g[i] = (i * 7 + 3) & 1023;
+            i = i + 1;
+        }
+        while (r < rounds) {
+            i = 0;
+            while (i < n) {
+                g[i] = (g[i] * 3 + i + r) & 1023;
+                i = i + 1;
+            }
+            i = 0;
+            while (i < n) {
+                s = s + g[i];
+                i = i + 1;
+            }
+            r = r + 1;
+        }
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    print_int(walk(32768, 6000));
+    println("");
+    return 0;
+}

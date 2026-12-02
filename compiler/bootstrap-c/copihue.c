@@ -16,7 +16,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.7"
+#define LANG_VERSION  "0.45.8"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -465,6 +465,7 @@ typedef struct {
     int code_cap;
     AstNode* program;         // Whole program, so calls can resolve functions
     int need_syscall_data;    // Emit __syscall_rsp / __syscall_user_rsp
+    char* bounds_text;        // Label of the bounds trap text (bounds_trap_text), one per program
 } Codegen;
 
 static void emit_free_rax(Codegen* cg);
@@ -701,8 +702,21 @@ static int type_layout(TypeTable* tt, const char* name, int is_pointer, int* ali
     return -1;
 }
 
-// array_len > 0 is [T; N]. array_len < 0 is an array whose count is not a
-// positive integer. 0 is a scalar or a pointer field.
+// [elem; 0] has no element to read, write or point to: an error for a local or
+// global array (what = "array") and for a field (0.45.8; before, the array
+// compiled with no bytes, and the field said only "cannot lay out field").
+static void diag_zero_length(int line, int col, const char* what, const char* name, const char* elem) {
+    const char* e = elem ? elem : "i64";
+    diag_error(line, col,
+               "%s '%s' of type [%s; 0] has no elements: declare it with a length of at least 1, or, "
+               "for a buffer whose length is only known when the program runs, use a slice ([]%s) "
+               "or a pointer (*%s) and a length",
+               what, name ? name : "?", e, e, e);
+}
+
+// array_len > 0 is [T; N]. array_len < 0 is [T; 0] (parse_type turns any
+// other length that is not a positive integer into an error and 1). 0 is a
+// scalar or a pointer field.
 void typetab_add_field(TypeTable* tt, char* struct_name, char* field_name, char* field_type,
                        int is_pointer, int is_volatile, int array_len, int req_align,
                        int line, int col) {
@@ -727,8 +741,8 @@ void typetab_add_field(TypeTable* tt, char* struct_name, char* field_name, char*
         else fsize = elem * array_len;
         snprintf(shown, sizeof shown, "[%s; %d]", field_type ? field_type : "?", array_len);
     } else if (array_len < 0) {
-        snprintf(shown, sizeof shown, "[%s; %d]", field_type ? field_type : "?", 0);
-        fsize = -1;
+        diag_zero_length(line, col, "field", field_name, field_type);
+        fsize = 0;
     } else {
         fsize = type_layout(tt, field_type, is_pointer, &al, 0);
         if (is_pointer && field_type && field_type[0] != '*')
@@ -3344,6 +3358,8 @@ AstNode* parse_stmt(Parser* p) {
         if (match_tok(p, T_COLON)) {
             g_ms64_ok = 1;
             TypeSpec spec = parse_type(p);
+            if (spec.is_array && spec.array_count == 0)
+                diag_zero_length(name.line, name.col, "array", let->name, spec.base_type);
 
             // Store type info in AST node (similar to global vars)
             let->value = spec.base_type;          // Base type name
@@ -4017,11 +4033,13 @@ TypeSpec parse_type(Parser* p) {
         spec.base_type = pointee_name(inner);
         expect(p, T_SEMI);
         {
+            // 0 is the declaration's error, which names it (diag_zero_length);
+            // a length already refused here becomes 1 so it is not refused twice.
             Tok at = peek_tok(p);
-            long long n = parse_const_int(p, "an array length", 0);
+            long long n = parse_const_int(p, "an array length", 1);
             if (n < 0 || n > INT_MAX) {
-                diag_error(at.line, at.col, "an array length must be from 0 to %d", INT_MAX);
-                n = 0;
+                diag_error(at.line, at.col, "an array length must be from 1 to %d", INT_MAX);
+                n = 1;
             }
             spec.array_count = (int)n;
         }
@@ -4082,6 +4100,8 @@ AstNode* parse_global_var(Parser* p) {
     if (match_tok(p, T_COLON)) {
         g_ms64_ok = 1;
         TypeSpec spec = parse_type(p);
+        if (spec.is_array && spec.array_count == 0)
+            diag_zero_length(name.line, name.col, "array", global_var->name, spec.base_type);
 
         // Store type info in AST node (creative use of fields)
         if (spec.is_vec || spec.is_own) {
@@ -5522,11 +5542,12 @@ static void probe_frame(Codegen* cg, const char* fn, int frame) {
 }
 
 // The bounds trap at .Lbounds_error_<lab>: "Array bounds error" on stderr,
-// then exit(1). One text for every check; the caller places it.
+// then exit(1). One text for every check; the caller places it. The string
+// is in the data once per program or object (0.45.8; before, once per check).
 static void bounds_trap_text(Codegen* cg, int lab, char* buf, int len) {
-    char* err_msg = strtab_add(cg->strtab, "Array bounds error\\n", 19);
     char msg_addr[160];
-    snprintf(msg_addr, sizeof msg_addr, g_pic ? "lea rsi, [rel %s]" : "mov rsi, %s", err_msg);
+    if (!cg->bounds_text) cg->bounds_text = strtab_add(cg->strtab, "Array bounds error\\n", 19);
+    snprintf(msg_addr, sizeof msg_addr, g_pic ? "lea rsi, [rel %s]" : "mov rsi, %s", cg->bounds_text);
     snprintf(buf, len,
              ".Lbounds_error_%d:\n"
              "    %s\n"
@@ -10294,23 +10315,20 @@ static void emit_index_check(Codegen* cg, const char* reg, AstNode* ix, int coun
 static void place_text(AstNode* n, char* buf, int len);
 
 // A constant index of arr, a [elem; n] array field (0.45.4), global array
-// (0.45.6) or local array being stored into (0.45.7), is in [0, n); an error
-// that gives the valid range if not. *is_const tells the caller that the
-// run-time check is not needed. Any other index is checked at run time.
+// (0.45.6) or local array (a store, 0.45.7; a read and &a[k], 0.45.8), is in
+// [0, n); an error that gives the valid range if not, also in unsafe and
+// without --checked. *is_const tells the caller that the run-time check is
+// not needed. Any other index is checked at run time.
 static int const_index_ok(AstNode* arr, const char* elem, int n, AstNode* index, int* is_const) {
     long long k = 0;
     char what[128];
     *is_const = index && const_eval(index, &k) == 1;
     if (!*is_const || (k >= 0 && k < n)) return 1;
+    if (n <= 0) return 0;  // its declaration was refused (diag_zero_length)
     place_text(arr, what, sizeof what);
-    if (n <= 0)
-        diag_error(index->line, index->col,
-                   "index %lld is out of range for %s of type [%s; %d]; it has no elements: declare it with a length of at least %lld",
-                   k, what, elem ? elem : "?", n, k < 0 ? 1 : k + 1);
-    else
-        diag_error(index->line, index->col,
-                   "index %lld is out of range for %s of type [%s; %d]; the valid indices are 0 to %d",
-                   k, what, elem ? elem : "?", n, n - 1);
+    diag_error(index->line, index->col,
+               "index %lld is out of range for %s of type [%s; %d]; the valid indices are 0 to %d",
+               k, what, elem ? elem : "?", n, n - 1);
     return 0;
 }
 
@@ -10318,8 +10336,9 @@ static int const_index_ok(AstNode* arr, const char* elem, int n, AstNode* index,
 // out of [0, count) is an error, a constant in range needs nothing, any other
 // index is emit_index_check's unless the loop proves it. A global array
 // (0.45.6; before, a global was not checked at all and g[i] past the end read
-// or wrote the next global) and the store into a local array (0.45.7; before,
-// a[i] = v of integers or pointers wrote past the array in the frame).
+// or wrote the next global), the store into a local array (0.45.7; before,
+// a[i] = v of integers or pointers wrote past the array in the frame), and
+// its read and &a[i] (0.45.8; before, a constant was checked at run time).
 static void emit_array_index_check(Codegen* cg, AstNode* arr, const char* elem, int count,
                                    AstNode* ix, const char* reg, int skip_neg) {
     int is_const;
@@ -11633,10 +11652,9 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             // Bounds checking for address-of, against the declared length.
             // Before 0.45.1 an array of integers was checked against its slot
             // count / 8 (0 for fewer than 8 elements), so &a[1] always trapped.
-            // The check of a[i]: at hosted -O2 the trap is out of the hot
-            // path (0.45.7; before, in line), and an array of length 0 has
-            // no element to point to (before, it was not checked).
-            emit_index_check(cg, "rax", var->children[1], local_array_len(sym), 0);
+            // The check of a[i] = v (0.45.8; before, a constant out of range
+            // was checked when the program ran, not refused).
+            emit_local_index_check(cg, arr, sym, var->children[1], "rax", 0);
 
             // Address: rbp + offset + index * stride, the element size that
             // a[i] reads with. Before 0.45.1 an array of u8, i16 or i32 used 8.
@@ -12054,7 +12072,6 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         // It's a real array - do bounds checking
         // Determine element size from type_name
         int elem_size = 8;  // Default to 8 bytes (i64)
-        int array_count = local_array_len(sym);
         int is_struct = 0;
 
         if (sym->type_name) {
@@ -12076,13 +12093,13 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             }
         }
 
-        // Bounds checking. idxreg is non-NULL only at hosted -O2; the rax
-        // text is what -O0 and freestanding already emit. An array of length
-        // 0 has no element to read (before 0.45.7 it was not checked at all).
+        // Bounds checking, the check of a[i] = v (0.45.8; before, a constant
+        // out of range was checked when the program ran, not refused). idxreg
+        // is non-NULL only at hosted -O2; the rax text is what -O0 and
+        // freestanding already emit.
         const char* breg = idxreg ? idxreg : "rax";
-        if (!loop_proves_index(n->children[1], array_count))
-            emit_index_check(cg, breg, n->children[1], array_count,
-                             g_nonneg_reg && !strcmp(g_nonneg_reg, breg));
+        emit_local_index_check(cg, arr, sym, n->children[1], breg,
+                               g_nonneg_reg && !strcmp(g_nonneg_reg, breg));
 
         // base + index*scale in one instruction when the element size is a
         // legal SIB scale. Otherwise the historical imul/rbx sequence.
@@ -23338,6 +23355,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
     cg.code_cap = 0;
     cg.program = ast;
     cg.need_syscall_data = 0;
+    cg.bounds_text = NULL;
 
     // Initialize global symbol table
     GlobalSymbolTable global_symtab;
