@@ -13017,7 +13017,7 @@ static void struct_operator_text(Codegen* cg, const char* dt, AstNode* v, const 
 // first. Anything else takes one field of a local set first.
 static void nonstruct_target_hint(Codegen* cg, const char* dt, const char* target, AstNode* src,
                                   const char* st, int init, char* buf, int len) {
-    char from[64], set[192], other[96];
+    char from[64], set[320], other[96];
     const char* tmp = strcmp(target, "t") ? "t" : "u";
     StructType* d = dt[0] == '*' ? typetab_lookup(cg->types, (char*)after_star(dt)) : NULL;
     int same = d && !strcmp(d->name, st);
@@ -13044,7 +13044,7 @@ static void nonstruct_target_hint(Codegen* cg, const char* dt, const char* targe
 // `let dst: P = src` (init) or `dst = src` where src is not a P. dt may also
 // be a type that is not a struct, with src a struct (refuse_built_struct).
 static void diag_struct_source(Codegen* cg, AstNode* dst, const char* dt, AstNode* src, int init) {
-    char target[128], found[160], hint[320];
+    char target[128], found[160], hint[512];
     const char* op_st = struct_operand(cg, src);
     place_text(dst, target, sizeof target);
     if (op_st) {
