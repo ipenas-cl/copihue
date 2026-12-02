@@ -184,7 +184,7 @@ fn main() -> i32 {
 }
 ```
 
-This can break code that built before (see [CHANGELOG.md](CHANGELOG.md) 0.45.8): a read or `&` with a constant index past the end of a local array, and any `[T; 0]`, no longer compile. What the checks cost in time and size is measured by `bench/bounds/run.sh`: [docs/BENCH_BOUNDS.md](docs/BENCH_BOUNDS.md) (the sizes are there; the times are taken on Linux).
+This can break code that built before (see [CHANGELOG.md](CHANGELOG.md) 0.45.8): a read or `&` with a constant index past the end of a local array, and any `[T; 0]`, no longer compile. What the checks cost in time and size is measured by `bench/bounds/run.sh`: [docs/BENCH_BOUNDS.md](docs/BENCH_BOUNDS.md) (sizes, and a first timing on Linux: on a shared 8-CPU VM the checks raised the median CPU time of the tight loops in `fields`, `local_walk` and `global_walk` by 22 % to 56 %, above the 7 % that the control with no checks varies by; `matmul`, about 11 %, is not conclusive).
 
 An array field `[T; N]` of a struct is checked the same way (0.45.4), with the same trap and in the same modes: `s.data[i]`, `p.data[i]` with `p: *S`, `ss[j].data[i]`, `h.s.data[i]` and `&s.data[i]`. This prints `104`, then stops with `Array bounds error\` and exit code 1:
 

@@ -104,23 +104,67 @@ En todo el corpus (`tests/` y `examples/`, los 306 programas que construyen un E
 
 ## Resultados en Linux
 
-pendiente: se completa con la salida de `bench/bounds/run.sh` en Linux.
+Primera corrida, el 2026-12-02 a las 12:08 (hora de Chile), con `CC=gcc-14 RUNS=21 PIN=5 bench/bounds/run.sh` y el compilador de esta rama construido con `gcc-14 -O2 -Wall -Werror`. La máquina es una VM compartida: la carga de un minuto estaba entre 4,5 y 4,8 en 8 CPUs, por trabajo ajeno a la medición, y el script lo advierte. La salida va tal cual:
 
 | Dato | Valor |
 |---|---|
-| Fecha | |
-| CPU | |
-| Kernel | |
-| Compilador | |
-| Commit | |
-| Corridas | |
-| CPU fija | |
-| Carga al empezar / al terminar | |
+| Fecha | 2026-12-02 15:08:53 UTC |
+| CPU | Intel(R) Xeon(R) Processor (8 CPUs) |
+| Kernel | 6.12.113+ |
+| Compilador | Copihue 0.45.8 |
+| Commit | 3f0983b |
+| Corridas | 21 por variante, alternadas, tras una de calentamiento cada una |
+| CPU fija | 5 |
+| Carga al empezar (/proc/loadavg) | 4.80 3.87 3.95 1/1700 1166833 |
+| Carga al terminar | 4.52 4.40 4.17 2/1694 1171797 |
+
+
+Tiempos en segundos. CPU = user + sys del programa (wait4). Real = reloj monotónico de fork al fin de wait4.
+IQR = rango intercuartil. Dispersión = (máx - mín) / mediana.
 
 | Programa | Nivel | Variante | Saltos al trap | Bytes | .text | CPU mediana | CPU mín–máx | CPU IQR | CPU dispersión | Real mediana | Real mín–máx | Real dispersión |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| | | | | | | | | | | | | |
+| `fields` | -O0 | checked | 26 | 6952 | 2092 | 0.4244 | 0.4101–0.4675 | 0.0305 | 13.5% | 0.4246 | 0.4103–0.4677 | 13.5% |
+| `fields` | -O0 | unsafe | 0 | 6208 | 1399 | 0.2765 | 0.2667–0.3444 | 0.0150 | 28.1% | 0.2767 | 0.2672–0.3447 | 28.0% |
+| `fields` | -O2 | checked | 26 | 6608 | 1752 | 0.2612 | 0.2491–0.3209 | 0.0229 | 27.5% | 0.2635 | 0.2497–0.3211 | 27.1% |
+| `fields` | -O2 | unsafe | 0 | 5792 | 981 | 0.2103 | 0.2015–0.2294 | 0.0071 | 13.3% | 0.2105 | 0.2017–0.2296 | 13.3% |
+| `for_control` | -O0 | checked | 0 | 5728 | 920 | 0.9604 | 0.8396–1.3395 | 0.2791 | 52.0% | 0.9607 | 0.8398–1.3399 | 52.0% |
+| `for_control` | -O0 | unsafe | 0 | 5728 | 920 | 0.8967 | 0.8337–1.3295 | 0.3239 | 55.3% | 0.8979 | 0.8339–1.3297 | 55.2% |
+| `for_control` | -O2 | checked | 0 | 5560 | 752 | 0.5819 | 0.5601–0.5962 | 0.0126 | 6.2% | 0.5841 | 0.5604–0.5963 | 6.2% |
+| `for_control` | -O2 | unsafe | 0 | 5560 | 752 | 0.5889 | 0.5707–0.6085 | 0.0145 | 6.4% | 0.5892 | 0.5710–0.6088 | 6.4% |
+| `global_walk` | -O0 | checked | 8 | 5960 | 1005 | 1.0976 | 0.9516–1.6332 | 0.3130 | 62.1% | 1.0977 | 0.9519–1.6334 | 62.1% |
+| `global_walk` | -O0 | unsafe | 0 | 5680 | 775 | 0.8582 | 0.7779–1.3983 | 0.2793 | 72.3% | 0.8587 | 0.7793–1.4015 | 72.5% |
+| `global_walk` | -O2 | checked | 8 | 5752 | 797 | 0.6529 | 0.5577–0.6883 | 0.0972 | 20.0% | 0.6530 | 0.5579–0.6884 | 20.0% |
+| `global_walk` | -O2 | unsafe | 0 | 5448 | 546 | 0.4193 | 0.3601–0.4386 | 0.0514 | 18.7% | 0.4195 | 0.3603–0.4387 | 18.7% |
+| `local_walk` | -O0 | checked | 8 | 5976 | 1116 | 1.0356 | 0.9629–1.1943 | 0.0914 | 22.3% | 1.0358 | 0.9631–1.1961 | 22.5% |
+| `local_walk` | -O0 | unsafe | 0 | 5696 | 886 | 0.8451 | 0.7674–1.0385 | 0.1155 | 32.1% | 0.8454 | 0.7676–1.0399 | 32.2% |
+| `local_walk` | -O2 | checked | 8 | 5728 | 871 | 0.4118 | 0.3716–0.5803 | 0.0406 | 50.7% | 0.4120 | 0.3720–0.5805 | 50.6% |
+| `local_walk` | -O2 | unsafe | 0 | 5424 | 620 | 0.2866 | 0.2615–0.4057 | 0.0340 | 50.3% | 0.2868 | 0.2617–0.4059 | 50.3% |
+| `matmul` | -O0 | checked | 14 | 6576 | 1719 | 1.2617 | 1.1467–1.4570 | 0.1631 | 24.6% | 1.2620 | 1.1472–1.4572 | 24.6% |
+| `matmul` | -O0 | unsafe | 0 | 6152 | 1334 | 1.1263 | 1.0204–1.3505 | 0.1422 | 29.3% | 1.1267 | 1.0207–1.3510 | 29.3% |
+| `matmul` | -O2 | checked | 14 | 6120 | 1261 | 0.5455 | 0.4839–0.7742 | 0.1353 | 53.2% | 0.5457 | 0.4840–0.7745 | 53.2% |
+| `matmul` | -O2 | unsafe | 0 | 5648 | 831 | 0.4912 | 0.4274–0.6196 | 0.0847 | 39.1% | 0.4914 | 0.4275–0.6198 | 39.1% |
+
+Diferencia de las medianas, checked contra unsafe: (checked - unsafe) / unsafe.
 
 | Programa | Nivel | CPU | Real | Bytes | .text |
 |---|---|---:|---:|---:|---:|
-| | | | | | |
+| `fields` | -O0 | +53.5% | +53.5% | +744 | +693 |
+| `fields` | -O2 | +24.2% | +25.2% | +816 | +771 |
+| `for_control` | -O0 | +7.1% | +7.0% | +0 | +0 |
+| `for_control` | -O2 | -1.2% | -0.9% | +0 | +0 |
+| `global_walk` | -O0 | +27.9% | +27.8% | +280 | +230 |
+| `global_walk` | -O2 | +55.7% | +55.7% | +304 | +251 |
+| `local_walk` | -O0 | +22.5% | +22.5% | +280 | +230 |
+| `local_walk` | -O2 | +43.7% | +43.7% | +304 | +251 |
+| `matmul` | -O0 | +12.0% | +12.0% | +424 | +385 |
+| `matmul` | -O2 | +11.1% | +11.1% | +472 | +430 |
+
+### Cómo leerlo
+
+- **El piso de ruido está en el control.** `for_control` tiene 0 chequeos en las dos variantes, y su ejecutable es el mismo byte a byte (los mismos 5728 y 5560 bytes). Aun así sus medianas difieren +7,1 % a `-O0` y −1,2 % a `-O2`. En esta máquina, una diferencia de ese tamaño no dice nada.
+- **Por encima del ruido:** `fields` (+53,5 % a `-O0`, +24,2 % a `-O2`), `local_walk` (+22,5 % y +43,7 %) y `global_walk` (+27,9 % y +55,7 %). Son lazos cortos en que el chequeo (una comparación y un salto por acceso) es una parte grande del trabajo. Una corrida previa de prueba, con 3 corridas por variante en la misma máquina, dio el mismo orden: `fields` +52,9 % y +24,6 %, `local_walk` +21,4 % y +40,5 %, `global_walk` +18,9 % y +47,5 %.
+- **`matmul` (+12,0 % a `-O0`, +11,1 % a `-O2`; en la corrida de prueba, +12,5 % y +13,5 %) queda cerca del piso de ruido.** Con esta dispersión (hasta 53 % entre mínimo y máximo a `-O2`), no es concluyente.
+- **La dispersión es alta**: (máx − mín) / mediana llega a 72 %, y en varias filas pasa del 20 %. Las cifras exactas no se pueden reproducir en otra máquina. Lo que se sostiene es el orden de magnitud y el signo de los programas de arriba. Para cifras más finas hace falta una máquina sin otra carga (y, si se puede, una frecuencia fija).
+- **Tamaño:** los chequeos agregan entre 280 y 816 bytes por programa (de 230 a 771 de `.text`). El texto del trap ya va una sola vez por programa (sección anterior).
+- Esto mide estos cinco lazos y nada más. No dice cuánto cuestan los chequeos en un programa real, donde el índice no siempre está en el lazo caliente.
