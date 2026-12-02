@@ -1,0 +1,126 @@
+bits 64
+org 0x10000
+section .data
+section .bss
+__bss_start:
+table: resq 4
+section .bss
+__bss_end:
+section .text
+_start:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame__start
+    mov rax, 4
+    push rax
+    pop rdi
+    call store_local
+    mov rax, 4
+    push rax
+    pop rdi
+    call store_global
+    mov rax, 4
+    push rax
+    pop rdi
+    call read_slice
+.L0:
+    mov rax, 1
+    test rax, rax
+    jz .L1
+    hlt
+.L2:
+    jmp .L0
+.L1:
+    xor rax, rax
+    leave
+    ret
+__frame__start equ 64
+store_local:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_store_local
+    mov [rbp-8], rdi
+    mov rax, 5
+    push rax
+    mov rax, [rbp-8]
+    test rax, rax
+    js .Lbounds_error_3
+    cmp rax, 4
+    jge .Lbounds_error_3
+    jmp .Lbounds_ok_3
+.Lbounds_error_3:
+    ud2
+.Lbounds_ok_3:
+    imul rax, 8
+    mov rbx, rax
+    pop rax
+    mov qword [rbp-40+rbx], rax
+    mov rax, 0
+    imul rax, 8
+    mov rbx, rax
+    mov rax, [rbp-40+rbx]
+    leave
+    ret
+    xor rax, rax
+    leave
+    ret
+__frame_store_local equ 112
+store_global:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_store_global
+    mov [rbp-8], rdi
+    mov rax, 6
+    push rax
+    mov rax, [rbp-8]
+    test rax, rax
+    js .Lbounds_error_4
+    cmp rax, 4
+    jge .Lbounds_error_4
+    jmp .Lbounds_ok_4
+.Lbounds_error_4:
+    ud2
+.Lbounds_ok_4:
+    imul rax, 8
+    lea rbx, [table]
+    add rbx, rax
+    pop rax
+    mov qword [rbx], rax
+    mov rax, 0
+    imul rax, 8
+    lea rbx, [table]
+    add rbx, rax
+    mov rax, [rbx]
+    leave
+    ret
+    xor rax, rax
+    leave
+    ret
+__frame_store_global equ 80
+read_slice:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_read_slice
+    mov [rbp-8], rdi
+    lea rax, [rbp-40]
+    mov [rbp-56], rax
+    mov rax, 4
+    mov [rbp-48], rax
+    mov rax, [rbp-8]
+    push rax
+    mov rbx, [rbp-56]
+    mov rcx, [rbp-48]
+    pop rax
+    cmp rax, rcx
+    jae .Lslice_trap_5
+    imul rax, 8
+    add rbx, rax
+    mov rax, [rbx]
+    leave
+    ret
+    xor rax, rax
+    leave
+    ret
+.Lslice_trap_5:
+    ud2
+__frame_read_slice equ 128

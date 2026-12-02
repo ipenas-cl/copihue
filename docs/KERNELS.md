@@ -13,6 +13,7 @@ fn serial_putc(c: i64) -> i64 {
 ```
 
 `copihue --freestanding -o kernel.asm kernel.lap` produces NASM with no `_start`, no syscalls and no runtime.
+With `--checked` it also checks the index of arrays and slices; a check that fails executes `ud2`, so the CPU raises `#UD` (vector 6) with the saved RIP on that `ud2` (one per check). The kernel needs a handler for vector 6 to report it; without an IDT the `#UD` ends in a triple fault and the machine resets. Before 0.45.9 that trap was a Linux `write` and `exit` (`syscall`). Handler example and details: [REFERENCE.md](REFERENCE.md), Bounds traps in a kernel; `tests/memfix/kernel_ud.lap` runs one under QEMU.
 Your own entry code `%include`s it and calls your functions using the System V argument registers.
 Hosted built-ins such as `println` are a compile error in this mode.
 

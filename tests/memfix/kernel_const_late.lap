@@ -1,0 +1,147 @@
+// Flat kernel at 0x8000 for QEMU (0.45.9), with and without --checked: two files concatenated
+// into one, the way a kernel joins its sources before compiling them. The first part uses
+// constants that only the second part declares, as it may use its functions: in an expression,
+// a comparison, an array length (local, global and a struct field), the value of another
+// constant, the initializer of a global and a constant index. A parameter, a local and a loop
+// variable named like one of those constants hide it, as before. COM1 says MEMOK, or FAIL and
+// the number of the first check that failed. Before 0.45.9 it did not compile: "use of
+// undeclared variable 'MAP_OK'".
+
+// ---- first file ----
+
+struct Ring {
+    cells: [i64; RING_LEN],
+    head: i64,
+}
+
+let ring: Ring;
+let pages: [i64; PAGE_SLOTS];
+let start: i64 = MAP_BASE * 2 + 1;
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn map_code() -> i64 {
+    if (map_status() != MAP_OK) { return 1; }
+    return MAP_E_EXISTS;
+}
+
+fn local_len() -> i64 {
+    let a: [i64; LOCAL_LEN];
+    let i: i64 = 0;
+    while (i < LOCAL_LEN) {
+        a[i] = i + 1;
+        i = i + 1;
+    }
+    return a[0] + a[LOCAL_LEN - 1];
+}
+
+fn hidden(MAP_BASE: i64) -> i64 {
+    let RING_LEN = 100;
+    for PAGE_SLOTS in 0..3 { RING_LEN = RING_LEN + PAGE_SLOTS; }
+    return MAP_BASE + RING_LEN;
+}
+
+fn kmain() -> i64 {
+    check(1, map_code() == 11);
+    check(2, local_len() == LOCAL_LEN + 1);
+    ring.cells[RING_LEN - 1] = 7;
+    ring.head = RING_LEN;
+    check(3, ring.cells[2] + ring.head == 10);
+    pages[PAGE_SLOTS - 1] = 4;
+    check(4, pages[5] + PAGE_SLOTS == 10);
+    check(5, start == 9);
+    check(6, MAP_LIMIT == 17);
+    check(7, hidden(1000) == 1103);
+    check(8, sizeof(Ring) == (RING_LEN + 1) * 8);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+// ---- second file ----
+
+const MAP_OK = 0;
+const MAP_E_EXISTS = 11;
+const MAP_LIMIT = PAGE_SLOTS + RING_LEN + LOCAL_LEN + MAP_BASE;
+const PAGE_SLOTS = RING_LEN * 2;
+const RING_LEN = 3;
+const LOCAL_LEN = 4;
+const MAP_BASE = 4;
+
+fn map_status() -> i64 { return MAP_OK; }
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

@@ -1,0 +1,14 @@
+// Two constants that use each other (0.45.9): one error, on the first, that names the cycle.
+// Their uses (an array length, an index, another constant) add none. Before 0.45.9: "the value
+// of a constant must be a constant integer expression" on A, and the array of length 0 too.
+const A = B + 1;
+const B = A + 1;
+const C = A * 2;
+
+let g: [i64; A];
+
+fn main() -> i64 {
+    let a: [i64; B];
+    a[C] = 1;
+    return a[0] + g[0];
+}

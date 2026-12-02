@@ -1,7 +1,7 @@
 // Flat kernel at 0x8000 for QEMU, like tests/memfix/kernel_struct.lap, for a field store into an
 // element of a local array of structs (0.45.2). tests/memfix/run.sh builds it with --checked.
 // The stores at the last valid index (an i64, a u8, an i32 and a nested field) must leave their
-// neighbours, then COM1 says MEMOK. ps[2].y = 9 comes next: the check ends in `syscall`, which
+// neighbours, then COM1 says MEMOK. ps[2].y = 9 comes next: the check ends in `ud2` (a `syscall` before 0.45.9), which
 // faults here, so LEAK must never follow. Before 0.45.2 the store had no check and wrote past the
 // array, and COM1 said MEMOKLEAK.
 

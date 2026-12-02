@@ -1,0 +1,4 @@
+tests/errors/memfix_const_bad_use.lap:5:15: error: the value of a constant must be a constant integer expression
+      5 | const SLOTS = PAGES + 1;
+        |               ^
+1 error, compilation failed

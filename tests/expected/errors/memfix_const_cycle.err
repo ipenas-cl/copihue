@@ -1,0 +1,4 @@
+tests/errors/memfix_const_cycle.lap:4:7: error: constant 'A' depends on itself: A -> B -> A; give one of them a value that does not use the others
+      4 | const A = B + 1;
+        |       ^
+1 error, compilation failed

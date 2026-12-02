@@ -1,0 +1,4 @@
+tests/errors/memfix_const_cycle3.lap:8:7: error: constant 'HEAD' depends on itself: HEAD -> TAIL -> MID -> HEAD; give one of them a value that does not use the others
+      8 | const HEAD = TAIL - 1;
+        |       ^
+1 error, compilation failed

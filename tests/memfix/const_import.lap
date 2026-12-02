@@ -1,0 +1,8 @@
+// A module's pub constant used above the import that brings it in (0.45.9), as its functions can
+// be: tests/memfix/run.sh builds it and finds 7 in the assembly. Before 0.45.9: "module 'limits'
+// has no item 'PAGE'".
+fn main() -> i64 {
+    return limits::PAGE + limits::pages(2);
+}
+
+import "const_limits.lap";

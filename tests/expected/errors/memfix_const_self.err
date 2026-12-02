@@ -1,0 +1,4 @@
+tests/errors/memfix_const_self.lap:3:7: error: constant 'LIMIT' depends on itself: LIMIT -> LIMIT; give it a value that does not use 'LIMIT'
+      3 | const LIMIT = LIMIT + 1;
+        |       ^
+1 error, compilation failed

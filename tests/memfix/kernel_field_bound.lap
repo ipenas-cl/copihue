@@ -2,7 +2,7 @@
 // array field [T; N] (0.45.4). tests/memfix/run.sh builds it with --checked, where the bounds of a
 // local array are compiled in too. Reads and stores at every valid index of s.arr, p.arr (p: *S),
 // ss[j].arr, h.s.arr and &s.arr[i] must leave the fields around them, then COM1 says MEMOK. p.arr[i]
-// with i = 3 comes next: the check ends in `syscall`, which faults here, so LEAK must never follow.
+// with i = 3 comes next: the check ends in `ud2` (a `syscall` before 0.45.9), which faults here, so LEAK must never follow.
 // Before 0.45.4 the index was not checked, the store wrote s.tail, and COM1 said MEMOKLEAK.
 
 struct S { n: i64, arr: [i64; 3], tail: i64 }

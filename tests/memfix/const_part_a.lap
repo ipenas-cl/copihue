@@ -1,0 +1,11 @@
+// The first of two files on one command (0.45.9): tests/memfix/run.sh builds
+// `const_part_a.lap const_part_b.lap`. code() uses constants that only the second file declares;
+// main returns 11. Before 0.45.9: "use of undeclared variable 'MAP_OK'".
+fn code() -> i64 {
+    if (status() != MAP_OK) { return 1; }
+    return MAP_E_EXISTS;
+}
+
+fn main() -> i64 {
+    return code();
+}

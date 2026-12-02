@@ -65,7 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
-- Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time ([REFERENCE](docs/REFERENCE.md), Constants).
+- Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle ([REFERENCE](docs/REFERENCE.md), Constants, and below).
 - Global initializers: a constant integer expression (`let p: i64 = 0 - 1;`, `let m: u32 = 1 << 31;`, `let k: i64 = N * 4 + 2;`) is folded into `.data`; anything else is an error on the `let` ([REFERENCE](docs/REFERENCE.md), Initializers of globals).
 - Slices `[]T` with bounds-checked indexing in hosted code, `for x in s`, `unsafe { }`, and `str` as a `[]u8` ([DESIGN_SLICES](docs/DESIGN_SLICES.md), [DESIGN_STRINGS](docs/DESIGN_STRINGS.md)).
 - Structs and slices as values (0.45.0): `fn f() -> Point`, `-> str` and `-> []T` return the value through a destination the caller passes in `rdi` (the enum convention), and `str` / `[]T` can be struct fields (`struct Tok { kind: i64, text: str, line: i32 }`) with `.len`, checked `[i]`, `==`, assignment and whole-struct copies. Returning a view of the callee's own frame (a local array, a local `vec`, `&local`) is a compile error where the compiler can see it. Before 0.45.0 a returned struct was the address of the callee's dead frame. Details: [docs/DESIGN_SELFHOST_S1.md](docs/DESIGN_SELFHOST_S1.md).
@@ -584,9 +584,58 @@ fn bump(n: i64) -> Result<i64, i64> {
 
 The full reference is [docs/REFERENCE.md](docs/REFERENCE.md). Detailed limits of each feature, and the test inventory, are in [docs/STATUS.md](docs/STATUS.md).
 
+### Constants used above their declaration (0.45.9)
+
+A module-level `const` can be used above its line, as a function can: in a function, in an array length (local, global, struct field), in the initializer of a global, in a constant index, and in the value of another constant. It also works when the constant is in a later file of the same command (`copihue a.lap b.lap`), in a second file concatenated after the first, or in a module whose `import` comes below the use. This prints `11`; before 0.45.9 it was `use of undeclared variable 'MAP_OK'`:
+
+```
+fn code() -> i64 {
+    if (status() != MAP_OK) { return 1; }
+    return MAP_E_EXISTS;
+}
+fn status() -> i64 { return 0; }
+const MAP_OK = 0;
+const MAP_E_EXISTS = 11;
+fn main() -> i64 { print_int(code()); println(""); return 0; }
+```
+
+Constants that use each other have no value. That is one error, on the first of them, with the cycle (`cycle.lap`):
+
+```
+const A = B + 1;
+const B = A + 1;
+fn main() -> i64 { print_int(A); println(""); return 0; }
+```
+
+```
+cycle.lap:1:7: error: constant 'A' depends on itself: A -> B -> A; give one of them a value that does not use the others
+      1 | const A = B + 1;
+        |       ^
+1 error, compilation failed
+```
+
+Fix: give one of them a value that does not use the other (`const B = 4;`: the program prints `5`). `const N = N * 2;` is `constant 'N' depends on itself: N -> N; give it a value that does not use 'N'`. Where a constant with an error is used (an array of that length, another constant, an index) nothing more is reported; before 0.45.9 it counted as 0 and an array of that length was a second error. A parameter, `let`, loop variable or `match` binding may take the name of a constant declared further down, and inside its block it is the local, as before. A function or a global with the name of a constant is an error in either order (`'status' is a constant; a function cannot reuse its name`); before 0.45.9 a function with that name compiled and `status` silently meant the constant. Details: [REFERENCE](docs/REFERENCE.md), Constants.
+
 ## Kernels
 
 `--flat ADDR` emits a raw image, `--flat ADDR --elf` emits it as an ELF64 executable with named sections, `--boot` emits a 512-byte boot sector, and `bits 16` / `bits 32` functions allow the real-mode and protected-mode stages. [AtomicOS](https://github.com/ipenas-cl/AtomicOS) is built this way. Some of this runs under QEMU in `make test` (`tests/boot`, `tests/usermode`, `tests/link`) and some is only assembled; [docs/KERNELS.md](docs/KERNELS.md) and [docs/STATUS.md](docs/STATUS.md) say which.
+
+**A bounds check that fails in a kernel is `ud2` (0.45.9).** With `--checked`, `--freestanding`, `--flat` and `--boot` check the index of local, global and field arrays and of slices. A check that fails executes `ud2` (`0F 0B`): the CPU raises `#UD`, vector 6, with the saved RIP on the `ud2` of that check (each check has its own), and no trap text is put in the image. The kernel reports it from a handler for vector 6; `#UD` pushes no error code:
+
+```
+struct InterruptFrame { rip: i64, cs: i64, rflags: i64, rsp: i64, ss: i64 }
+
+interrupt fn ud(frame: *InterruptFrame) {
+    let at: *u8 = frame.rip as *u8;
+    if (at[0] == 0x0F && at[1] == 0x0B) {
+        // a bounds check failed at frame.rip
+    }
+    frame.rip = &resume;      // returning to the ud2 would raise #UD again
+}
+// in kmain, after filling the IDT: set_gate(6, &ud); lidt(&idtr);
+```
+
+`tests/memfix/kernel_ud.lap` is that kernel in full; under QEMU it makes three checks fail (a local array, a global array, a slice), finds `0F 0B` at each saved RIP, inside the function that failed, and prints `UD6OK`. Without a handler for vector 6 the `#UD` becomes a triple fault and the machine resets (under QEMU the kernel starts again). Before 0.45.9 the trap was the Linux one, a `write` of `Array bounds error` and an `exit` through `syscall`: in a kernel that `syscall` raised `#UD` on itself, or, with `EFER.SCE` on, jumped to the kernel's own `IA32_LSTAR` handler as a system call nobody made. Hosted programs keep the text and exit code 1. Details: [REFERENCE](docs/REFERENCE.md), Bounds traps in a kernel.
 
 ## Performance, measured
 

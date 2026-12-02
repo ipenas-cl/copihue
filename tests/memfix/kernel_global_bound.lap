@@ -3,7 +3,7 @@
 // array and of an array field are compiled in too. Reads and stores at every valid index of global
 // arrays of i64, u8, i32 and structs (g[i], ps[i].x, ps[i] = q, &g[i], &ps[i], gh[i].arr[k]) must
 // leave the globals around them, then COM1 says MEMOK. g[i] = 5 with i = 3 comes next: the check
-// ends in `syscall`, which faults here, so LEAK must never follow. Before 0.45.6 the index of a
+// ends in `ud2` (a `syscall` before 0.45.9), which faults here, so LEAK must never follow. Before 0.45.6 the index of a
 // global was not checked, the store wrote ps[0].x, and COM1 said MEMOKLEAK.
 
 struct P { x: i64, y: i64 }

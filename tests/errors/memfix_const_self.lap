@@ -1,0 +1,7 @@
+// A constant whose value uses itself (0.45.9): one error that names it. Before 0.45.9: "the value
+// of a constant must be a constant integer expression".
+const LIMIT = LIMIT + 1;
+
+fn main() -> i64 {
+    return LIMIT;
+}

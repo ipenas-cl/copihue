@@ -62,6 +62,7 @@ tests/lang/bitwise_literals.lap
 tests/lang/block_scope.lap
 tests/lang/bump_alloc.lap
 tests/lang/call_args.lap
+tests/lang/const_later.lap
 tests/lang/const_mod.lap
 tests/lang/const.lap
 tests/lang/context.lap
