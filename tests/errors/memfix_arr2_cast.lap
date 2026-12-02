@@ -1,0 +1,6 @@
+// A cast to an array of arrays (0.45.10): the array of arrays is the one error.
+fn main() -> i32 {
+    let x: i64 = 5;
+    let p = &x as [[i64; 3]; 2];
+    return 0;
+}

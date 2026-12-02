@@ -1,0 +1,18 @@
+// The inner index of the array-of-structs rewrite of [[i64; 3]; 2] (0.45.10): n[0].c[3] of a local
+// [Row; 2] traps before it writes. Without that check it would write n[1].c[0], which follows
+// n[0].c[2] in memory, and the program would print 9 and end normally.
+struct Row { c: [i64; 3], }
+
+fn main() -> i32 {
+    let n: [Row; 2];
+    let j: i64 = 2;
+    n[1].c[0] = 7;
+    n[0].c[j] = 5;
+    print_int(n[0].c[j] + n[1].c[0]);
+    println("");
+    j = 3;
+    n[0].c[j] = 9;
+    print_int(n[1].c[0]);
+    println("");
+    return 0;
+}

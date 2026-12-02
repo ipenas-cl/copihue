@@ -1,0 +1,4 @@
+tests/errors/memfix_arr2_global.lap:3:9: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      3 | let g: [[i64; 3]; 2];
+        |         ^
+1 error, compilation failed

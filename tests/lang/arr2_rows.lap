@@ -1,0 +1,35 @@
+// An array of arrays ([[i64; 3]; 2]) is an error since 0.45.10 (before, it compiled as [i64; 2]
+// and the inner length was lost). The second rewrite the message gives: an array of structs with
+// an array field, indexed as n[i].c[j], local and global. Both indexes are checked: i against 2
+// and j against 3.
+struct Row { c: [i64; 3], }
+
+let gr: [Row; 2];
+
+fn main() -> i32 {
+    let n: [Row; 2];
+    let i: i64 = 0;
+    let j: i64 = 0;
+    while (i < 2) {
+        j = 0;
+        while (j < 3) {
+            n[i].c[j] = i * 10 + j;
+            gr[i].c[j] = 100 + i * 10 + j;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    print_int(n[0].c[2]);
+    println("");
+    print_int(n[1].c[0]);
+    println("");
+    print_int(gr[1].c[2]);
+    println("");
+    i = 1;
+    j = 1;
+    print_int(n[i].c[j] + gr[i].c[j]);
+    println("");
+    print_int(sizeof(Row));
+    println("");
+    return 0;
+}

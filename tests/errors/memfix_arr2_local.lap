@@ -1,0 +1,9 @@
+// A local array of arrays (0.45.10) is an error at its inner type, with the two rewrites. Before,
+// [[i64; 3]; 2] compiled as [i64; 2]: n[1] = 5 printed 5, and the inner length was lost.
+fn main() -> i32 {
+    let n: [[i64; 3]; 2];
+    n[1] = 5;
+    print_int(n[1]);
+    println("");
+    return 0;
+}

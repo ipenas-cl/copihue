@@ -450,6 +450,7 @@ typedef struct {
     int is_vec;         // vec T. base_type is the element
     int is_own;         // own *T. The pointer is freed when its block ends
     int is_ms64;        // `ms64 fn`: an i64 function address called with the Microsoft x64 convention
+    int bad;            // parse_type already reported this type; the caller reports nothing more
 } TypeSpec;
 
 typedef struct { Tok* tokens; int pos, count; int split_shr; } Parser;
@@ -1783,6 +1784,9 @@ TypeSpec parse_type(Parser* p);
 // Set by a `let`, a global, or a parameter just before parse_type: they are the only
 // places that keep `ms64 fn`. Anywhere else it is an error, not a silent i64.
 static int g_ms64_ok;
+// Set by a parameter just before parse_type: it refuses any array with its own message,
+// so an array of arrays there is not named a second time.
+static int g_array_refused;
 static int peek_word(Parser* p, const char* s);
 static int at_type_start(Parser* p);
 static char* type_spec_name(TypeSpec s);
@@ -2513,8 +2517,9 @@ static int parse_mangled_args(Parser* p, char** out, int* nout) {
         got = peek_tok(p);
         spec = parse_type(p);
         if (spec.is_slice || spec.is_array || spec.is_vec || spec.is_own) {
-            diag_error(got.line, got.col,
-                       "a type argument cannot be a slice, an array, a vec, or an owning pointer");
+            if (!spec.bad)
+                diag_error(got.line, got.col,
+                           "a type argument cannot be a slice, an array, a vec, or an owning pointer");
             free(spec.base_type);
             out[*nout] = strdup("i64");
         } else {
@@ -3121,12 +3126,18 @@ AstNode* parse_cast(Parser* p) {
     while (peek_word(p, "as")) {
         advance_tok(p);
         if (!at_type_start(p)) error_expected_type(p);
+        Tok at = peek_tok(p);
         TypeSpec spec = parse_type(p);
+        // Before 0.45.10 `x as [u8; 4]` compiled as `x as u8`.
+        if (spec.is_array && !spec.bad)
+            diag_error(at.line, at.col,
+                       "a cast to an array ([%s; %d]) is not supported; cast to a pointer to its "
+                       "element (as *%s) and index it",
+                       spec.base_type ? spec.base_type : "i64", spec.array_count,
+                       spec.base_type ? spec.base_type : "i64");
         AstNode* cast = ast_new(AST_CAST);
         cast->value = spec.base_type;
         cast->is_pointer = spec.is_pointer | (spec.is_mutable << 1) | (spec.is_volatile << 2);
-        cast->array_size = spec.array_count;
-        if (spec.is_array) cast->struct_type = strdup("__array__");
         ast_add(cast, left);
         left = cast;
     }
@@ -3951,7 +3962,8 @@ AstNode* parse_enum_def(Parser* p) {
                     field->col = ft.col;
                     field->is_pointer = spec.is_pointer;
                     if (!enum_field_primitive(spec)) {
-                        diag_error(ft.line, ft.col, "an enum field must be an integer or a pointer");
+                        if (!spec.bad)
+                            diag_error(ft.line, ft.col, "an enum field must be an integer or a pointer");
                         field->value = strdup("i64");
                     } else if (spec.is_pointer) {
                         field->value = type_spec_name(spec);
@@ -4076,13 +4088,54 @@ static char* pointee_name(TypeSpec inner) {
     return inner.base_type;
 }
 
+// [[T; M]; N] has no layout of its own: the outer index would step over one T, not
+// over M of them. It is refused at the inner type (`at`), with the two spellings that
+// work; the caller keeps [T; N * M] (or [T; 1]) so the declaration says nothing more.
+// A deeper level ([[[T; L]; M]; N]) was named by the inner one and only flattens.
+static TypeSpec refuse_array_of_arrays(Tok at, TypeSpec inner, int n) {
+    TypeSpec flat = {0};
+    const char* e = inner.base_type ? inner.base_type : "i64";
+    long long total = (long long)inner.array_count * n;
+    if (!inner.bad && total == 0)
+        diag_error(at.line, at.col,
+                   "an array of arrays ([[%s; %d]; %d]) is not supported, and this one has no "
+                   "elements; declare one array with a length of at least 1 ([%s; N])",
+                   e, inner.array_count, n, e);
+    else if (!inner.bad)
+        diag_error(at.line, at.col,
+                   "an array of arrays ([[%s; %d]; %d]) is not supported; use one array of %lld "
+                   "elements ([%s; %lld]) and index it as a[i * %d + j], or an array of structs "
+                   "(struct Row { c: [%s; %d] } and [Row; %d], then a[i].c[j])",
+                   e, inner.array_count, n, total, e, total, inner.array_count, e,
+                   inner.array_count, n);
+    flat.base_type = inner.base_type;
+    flat.is_array = 1;
+    flat.array_count = total > 0 && total <= INT_MAX ? (int)total : 1;
+    flat.bad = 1;
+    return flat;
+}
+
+// An array is not a value that comes back from a call: before 0.45.10 `-> [T; N]`
+// compiled and the function returned one integer in rax.
+static void refuse_array_return(Tok at, TypeSpec spec) {
+    const char* e = spec.base_type ? spec.base_type : "i64";
+    if (spec.bad) return;
+    diag_error(at.line, at.col,
+               "a function cannot return an array ([%s; %d]); return a struct with an [%s; %d] "
+               "field (struct R { a: [%s; %d] } and fn g() -> R), or take a pointer from the "
+               "caller (fn g(out: *%s)) and fill it",
+               e, spec.array_count, e, spec.array_count, e, spec.array_count, e);
+}
+
 // Parse type specification: i32, [i32; 10], *i32, *mut i32, **u8, Point (struct),
 // `vec T`, `own *T`. `vec` and `own` are contextual: a following type keeps
 // them as types, and any other token leaves the word as a name.
 TypeSpec parse_type(Parser* p) {
     TypeSpec spec = {0};
     int ms64_ok = g_ms64_ok;
+    int array_refused = g_array_refused;
     g_ms64_ok = 0;
+    g_array_refused = 0;
 
     // `ms64 fn`: the address of a function that uses the Microsoft x64 convention.
     // It is an i64; a call through the variable follows that convention.
@@ -4110,8 +4163,9 @@ TypeSpec parse_type(Parser* p) {
         Tok kw = advance_tok(p);
         TypeSpec inner = parse_type(p);
         if (inner.is_slice || inner.is_array || inner.is_vec || inner.is_own) {
-            diag_error(kw.line, kw.col,
-                       "a vec element cannot be a slice, an array, a vec, or an owning pointer");
+            if (!inner.bad)
+                diag_error(kw.line, kw.col,
+                           "a vec element cannot be a slice, an array, a vec, or an owning pointer");
             spec.base_type = strdup("i64");
         } else if (inner.is_pointer) {
             spec.base_type = type_spec_name(inner);
@@ -4142,7 +4196,25 @@ TypeSpec parse_type(Parser* p) {
         }
 
         if (!at_type_start(p)) error_expected_type(p);
-        spec.base_type = pointee_name(parse_type(p));
+        Tok at = peek_tok(p);
+        TypeSpec inner = parse_type(p);
+        if (inner.is_array) {
+            // p[i] steps over one element, not over the array: *[T; N] would be *T
+            // with N dropped.
+            if (!inner.bad)
+                diag_error(at.line, at.col,
+                           "a pointer to an array (*[%s; %d]) is not supported; use *%s, which "
+                           "points to the first element and indexes the others (p[i]), or a "
+                           "slice ([]%s) to keep the length",
+                           inner.base_type ? inner.base_type : "i64", inner.array_count,
+                           inner.base_type ? inner.base_type : "i64",
+                           inner.base_type ? inner.base_type : "i64");
+            spec.base_type = inner.base_type;
+            spec.bad = 1;
+            return spec;
+        }
+        spec.base_type = pointee_name(inner);
+        spec.bad = inner.bad;
         return spec;
     }
 
@@ -4153,14 +4225,16 @@ TypeSpec parse_type(Parser* p) {
             Tok rb = advance_tok(p);
             if (!at_type_start(p)) error_expected_type(p);
             TypeSpec inner = parse_type(p);
-            if (inner.is_slice || inner.is_array)
+            if ((inner.is_slice || inner.is_array) && !inner.bad)
                 diag_error(rb.line, rb.col,
                            "a slice element must be an integer, a pointer, or a struct");
             spec.is_slice = 1;
             spec.base_type = pointee_name(inner);
+            spec.bad = inner.bad;
             return spec;
         }
         if (!at_type_start(p)) error_expected_type(p);
+        Tok inner_at = peek_tok(p);
         TypeSpec inner = parse_type(p);
         spec.is_array = 1;
         if (inner.is_slice) {
@@ -4181,6 +4255,10 @@ TypeSpec parse_type(Parser* p) {
             spec.array_count = (int)n;
         }
         expect(p, T_RBRACKET);
+        if (inner.is_array && !array_refused)
+            spec = refuse_array_of_arrays(inner_at, inner, spec.array_count);
+        else
+            spec.bad = inner.bad;
         return spec;
     }
 
@@ -4294,13 +4372,15 @@ AstNode* parse_func(Parser* p) {
         if (match_tok(p, T_COLON)) {
             // *T, *mut T, *volatile T, []T, or a name (including Mod::Item).
             if (check_tok(p, T_LBRACKET)) {
+                g_array_refused = 1;
                 TypeSpec spec = parse_type(p);
                 if (spec.is_slice) {
                     par->struct_type = strdup("__slice__");
                     par->value = spec.base_type;
                 } else {
-                    diag_error(param.line, param.col,
-                               "an array parameter is a pointer or a slice; use *T or []T");
+                    if (!spec.bad)
+                        diag_error(param.line, param.col,
+                                   "an array parameter is a pointer or a slice; use *T or []T");
                     par->value = spec.base_type;
                 }
             } else if (check_tok(p, T_STAR)) {
@@ -4372,10 +4452,13 @@ AstNode* parse_func(Parser* p) {
     // rejected `u8`. An integer or pointer return is checked against `return`.
     // The value still comes back in rax.
     if (match_tok(p, T_ARROW)) {
+        Tok at = peek_tok(p);
         TypeSpec spec = parse_type(p);
         if (spec.is_vec)
             diag_error(name.line, name.col, "a vec cannot be returned");
-        if (spec.is_slice) {
+        if (spec.is_array) {
+            refuse_array_return(at, spec);   // the value stays i64 (below): `return` adds nothing
+        } else if (spec.is_slice) {
             // 0.45.0: `-> str` and `-> []T` come back through the hidden
             // pointer of an enum. value is the element, as on a parameter.
             func->struct_type = strdup("__slice__");
@@ -4386,10 +4469,8 @@ AstNode* parse_func(Parser* p) {
             func->value = type_spec_name(spec);
         } else if (!spec.is_vec) {
             func->is_pointer = spec.is_pointer | (spec.is_mutable << 1) | (spec.is_volatile << 2);
-            func->array_size = spec.array_count;
-            if (spec.is_pointer || spec.is_array) func->value = type_spec_name(spec);
+            if (spec.is_pointer) func->value = type_spec_name(spec);
             else func->value = spec.base_type;
-            if (spec.is_array) func->struct_type = strdup("__array__");
         }
     }
     // A missing `->` is i64, the same default as an untyped integer `let`.
@@ -5214,8 +5295,10 @@ static void parse_trait_method(Parser* p, TraitDef* tr) {
     }
     expect(p, T_RPAREN);
     if (match_tok(p, T_ARROW)) {
+        Tok at = peek_tok(p);
         TypeSpec spec = parse_type(p);
-        m->retm = mangle_spec(spec);
+        if (spec.is_array) refuse_array_return(at, spec);
+        m->retm = spec.is_array ? strdup("i64") : mangle_spec(spec);
         free(spec.base_type);
     } else {
         m->retm = strdup("i64");
@@ -5337,8 +5420,9 @@ static void parse_impl(Parser* p, AstNode* prog) {
     (void)forg;
     spec = parse_type(p);
     if (spec.is_slice || spec.is_array || spec.is_vec || spec.is_own) {
-        diag_error(tname.line, tname.col,
-                   "an impl type cannot be a slice, an array, a vec, or an owning pointer");
+        if (!spec.bad)
+            diag_error(tname.line, tname.col,
+                       "an impl type cannot be a slice, an array, a vec, or an owning pointer");
         bad_ty = 1;
         keep = 0;
     }
@@ -6510,10 +6594,7 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
     if (n->line) { g_use_line = n->line; g_use_col = n->col; }
     if (n->type == AST_NUMBER) return ty_lit(n->value ? atoll(n->value) : 0);
     if (n->type == AST_STRING) return ty_from_spelled(NULL, "*u8");
-    if (n->type == AST_CAST) {
-        if (n->struct_type && !strcmp(n->struct_type, "__array__")) return ty_unk();
-        return ty_decl(cg, 0, n->is_pointer, n->value);
-    }
+    if (n->type == AST_CAST) return ty_decl(cg, 0, n->is_pointer, n->value);
     if (n->type == AST_IDENT && n->name) {
         if (!n->qual) {
             for (int bi = g_nbindty - 1; bi >= 0; bi--) {
@@ -19890,7 +19971,7 @@ static void emit_acc_add_rax(Codegen* cg) {
 static void emit_tail_step(Codegen* cg, AstNode* n, int do_jmp) {
     AstNode* expr = tail_acc_expr(n);
     AstNode* call = tail_acc_call(n);
-    if (g_cur_fn && !(g_cur_fn->struct_type && !strcmp(g_cur_fn->struct_type, "__array__"))) {
+    if (g_cur_fn) {
         VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
         check_types(n->children[0], "return value", dst_ty, expr_ty(cg, n->children[0]));
     }
@@ -20078,7 +20159,7 @@ void gen_stmt(Codegen* cg, AstNode* n) {
                 emit_hosted_epilogue(cg);
                 return;
             }
-            if (g_cur_fn && !(g_cur_fn->struct_type && !strcmp(g_cur_fn->struct_type, "__array__"))) {
+            if (g_cur_fn) {
                 VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
                 check_types(n->children[0], "return value", dst_ty, src_ty);
                 // check_types named it; the call's temporary is not a value.
@@ -21487,7 +21568,6 @@ static int tail_param_ok(Codegen* cg, AstNode* p) {
 static int tail_fn_int(AstNode* fn, int* bits, int* sg) {
     if (!fn || (fn->is_pointer & 1)) return 0;
     if (fn_sret(fn)) return 0;
-    if (fn->struct_type && !strcmp(fn->struct_type, "__array__")) return 0;
     if (!fn->value) { *bits = 64; *sg = 1; return 1; }
     return int_name(fn->value, bits, sg);
 }
@@ -22666,8 +22746,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     // Keep the base if in the body. The entry jl returns the raw parameter;
     // a jump back with a nonzero acc must return acc + that parameter.
     if (g_tail_acc) body_from = 0;
-    if (early_body.ok && g_cur_fn &&
-        !(g_cur_fn->struct_type && !strcmp(g_cur_fn->struct_type, "__array__"))) {
+    if (early_body.ok && g_cur_fn) {
         AstNode* ret = body->children[0]->children[1]->children[0];
         VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
         check_types(ret->children[0], "return value", dst_ty, expr_ty(cg, ret->children[0]));
@@ -23448,10 +23527,6 @@ static int gconst_eval(Codegen* cg, AstNode* n, long long* out, const char** why
         return 0;
     case AST_CAST: {
         int bits = 64, sg = 1;
-        if (n->child_count != 1 || (n->struct_type && !strcmp(n->struct_type, "__array__"))) {
-            *why = "a cast to an array";
-            return 0;
-        }
         if ((r = gconst_eval(cg, n->children[0], &a, why)) != 1) return r;
         if (n->is_pointer & 1) { *out = a; return 1; }
         if (n->value && int_name(n->value, &bits, &sg)) { *out = wrap_to_int(bits, sg, a); return 1; }

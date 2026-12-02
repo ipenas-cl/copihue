@@ -1,0 +1,4 @@
+tests/errors/memfix_arr_cast.lap:4:18: error: a cast to an array ([u8; 4]) is not supported; cast to a pointer to its element (as *u8) and index it
+      4 |     let y = x as [u8; 4];
+        |                  ^
+1 error, compilation failed

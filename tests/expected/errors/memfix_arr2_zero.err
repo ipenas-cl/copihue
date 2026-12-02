@@ -1,0 +1,4 @@
+tests/errors/memfix_arr2_zero.lap:4:13: error: an array of arrays ([[i64; 0]; 2]) is not supported, and this one has no elements; declare one array with a length of at least 1 ([i64; N])
+      4 |     let z: [[i64; 0]; 2];
+        |             ^
+1 error, compilation failed

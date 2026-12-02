@@ -1,0 +1,10 @@
+// -> [u8; 4] (0.45.10) is an error; tests/lang/ptr_return.lap had it until then, returning 4.
+fn bytes() -> [u8; 4] {
+    return 4;
+}
+
+fn main() -> i32 {
+    print_int(bytes());
+    println("");
+    return 0;
+}

@@ -1,0 +1,9 @@
+// An array-of-arrays field (0.45.10) is an error at its inner type. Before, m: [[i64; 2]; 3]
+// compiled as a field of 3 elements, not 6.
+struct S { m: [[i64; 2]; 3], k: i64, }
+
+fn main() -> i32 {
+    let s: S;
+    s.k = 1;
+    return 0;
+}

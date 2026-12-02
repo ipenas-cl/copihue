@@ -1,0 +1,34 @@
+// `fn g() -> [i64; 3]` is an error since 0.45.10 (before, it compiled and returned one integer).
+// The two rewrites its message gives: a struct with an [i64; 3] field, returned by value through
+// the hidden pointer, and a pointer from the caller that the function fills.
+struct R { a: [i64; 3], }
+
+fn three() -> R {
+    let r: R;
+    r.a[0] = 1;
+    r.a[1] = 2;
+    r.a[2] = 3;
+    return r;
+}
+
+fn fill(out: *i64) -> i64 {
+    out[0] = 4;
+    out[1] = 5;
+    out[2] = 6;
+    return 0;
+}
+
+fn main() -> i32 {
+    let r: R = three();
+    print_int(r.a[0]);
+    println("");
+    print_int(r.a[2]);
+    println("");
+    let o: [i64; 3];
+    fill(&o[0]);
+    print_int(o[0]);
+    println("");
+    print_int(o[2]);
+    println("");
+    return 0;
+}

@@ -1,0 +1,15 @@
+// An array of arrays in the other places a type is written (0.45.10): one error each, at the inner
+// type, never a second one from the place (a slice, a vec, a type argument, an enum field, a
+// pointer, an array of pointers to arrays, three levels).
+struct Box<T> { v: T, }
+enum E { A([[i64; 2]; 2]), B, }
+
+fn main() -> i64 {
+    let s: [][[i64; 2]; 2];
+    let v: vec [[i64; 2]; 2];
+    let b: Box<[[i64; 2]; 2]>;
+    let p: *[[i64; 3]; 2];
+    let q: [*[i64; 3]; 2];
+    let t: [[[i64; 2]; 3]; 4];
+    return 0;
+}

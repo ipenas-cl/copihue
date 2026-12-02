@@ -1,0 +1,4 @@
+tests/errors/array_ret_extern.lap:4:21: error: a function cannot return an array ([i64; 3]); return a struct with an [i64; 3] field (struct R { a: [i64; 3] } and fn g() -> R), or take a pointer from the caller (fn g(out: *i64)) and fill it
+      4 | extern fn fill() -> [i64; 3];
+        |                     ^
+1 error, compilation failed

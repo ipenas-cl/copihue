@@ -1,0 +1,4 @@
+tests/errors/memfix_ret_arr_u8.lap:2:15: error: a function cannot return an array ([u8; 4]); return a struct with an [u8; 4] field (struct R { a: [u8; 4] } and fn g() -> R), or take a pointer from the caller (fn g(out: *u8)) and fill it
+      2 | fn bytes() -> [u8; 4] {
+        |               ^
+1 error, compilation failed

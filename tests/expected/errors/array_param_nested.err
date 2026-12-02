@@ -1,0 +1,4 @@
+tests/errors/array_param_nested.lap:3:6: error: an array parameter is a pointer or a slice; use *T or []T
+      3 | fn f(x: [[i64; 2]; 2]) -> i64 {
+        |      ^
+1 error, compilation failed

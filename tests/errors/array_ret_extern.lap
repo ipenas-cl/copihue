@@ -1,0 +1,8 @@
+// flags: -c
+// An extern fn cannot return an array either (0.45.10). Before, -> [i64; 3] compiled and a call
+// read one integer from rax.
+extern fn fill() -> [i64; 3];
+
+fn main() -> i64 {
+    return 0;
+}
