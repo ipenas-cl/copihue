@@ -1,0 +1,56 @@
+// BOUNDS: fields count=256 width=64 rounds=4000
+// EXPECT: 33531222016 (the same algorithm in C prints it)
+// Structs with an array field: a local [Row; 256], each Row { tag, cells: [i64; 64] },
+// walked as rows[i].cells[j] (two checks: the element and the field), and one
+// Row on its own walked as acc.cells[j] (the field).
+struct Row { tag: i64, cells: [i64; 64] }
+
+fn work(count: i64, width: i64, rounds: i64) -> i64 {
+    let rows: [Row; 256];
+    let acc: Row;
+    let i: i64 = 0;
+    let j: i64 = 0;
+    let r: i64 = 0;
+    let s: i64 = 0;
+    { // bounds
+        while (i < count) {
+            rows[i].tag = i;
+            j = 0;
+            while (j < width) {
+                rows[i].cells[j] = (i + j * 3) & 255;
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        j = 0;
+        while (j < width) {
+            acc.cells[j] = j;
+            j = j + 1;
+        }
+        while (r < rounds) {
+            i = 0;
+            while (i < count) {
+                j = 0;
+                while (j < width) {
+                    rows[i].cells[j] = (rows[i].cells[j] + acc.cells[j] + r) & 1023;
+                    s = s + rows[i].cells[j];
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            j = 0;
+            while (j < width) {
+                acc.cells[j] = (acc.cells[j] + s) & 255;
+                j = j + 1;
+            }
+            r = r + 1;
+        }
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    print_int(work(256, 64, 4000));
+    println("");
+    return 0;
+}
