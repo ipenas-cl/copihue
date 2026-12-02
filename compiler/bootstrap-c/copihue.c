@@ -12929,12 +12929,60 @@ static void value_spelling(Codegen* cg, AstNode* v, char* buf, int len) {
     else found_spelling(cg, v, buf, len);
 }
 
+// place_text, or "..." when the text is not known or does not fit.
+static void short_place_text(AstNode* n, char* buf, int len) {
+    place_text(n, buf, len);
+    if (strstr(buf, "this expression") || (int)strlen(buf) + 1 >= len) snprintf(buf, len, "...");
+}
+
+// The struct an operand of `a + b` (any operator) is; NULL if neither is one.
+// A struct has no arithmetic, and expr_ty calls such a result i64.
+static const char* struct_operand(Codegen* cg, AstNode* v) {
+    const char* t;
+    if (!v || v->type != AST_BINOP || v->child_count != 2 || !v->op) return NULL;
+    t = struct_value_type(cg, v->children[0]);
+    return t ? t : struct_value_type(cg, v->children[1]);
+}
+
+// One operand of `a + b` in the field-by-field hint: `a.x` for a struct, `1` else.
+static void operand_field_text(Codegen* cg, AstNode* v, const char* field, char* buf, int len) {
+    char t[64];
+    short_place_text(v, t, sizeof t);
+    if (struct_value_type(cg, v)) snprintf(buf, len, "%s.%s", t, field);
+    else snprintf(buf, len, "%s", t);
+}
+
+// `a + b` on struct st where a dt is wanted (0.45.5; before, "with i64"):
+// what the value is, and the field-by-field P { ... } to write instead.
+static void struct_operator_text(Codegen* cg, const char* dt, AstNode* v, const char* st,
+                                 char* found, int flen, char* hint, int hlen) {
+    char l[64], r[64], lf[96], rf[96];
+    StructType* d = typetab_lookup(cg->types, (char*)dt);
+    const char* f = (d && d->field_count > 0 && d->fields[0].name) ? d->fields[0].name : "x";
+    short_place_text(v->children[0], l, sizeof l);
+    short_place_text(v->children[1], r, sizeof r);
+    snprintf(found, flen, "%s %s %s on struct %s", l, v->op, r, st);
+    if (strcmp(st, dt)) {
+        snprintf(hint, hlen, "a struct has no '%s'; build one: %s { ... }", v->op, dt);
+        return;
+    }
+    operand_field_text(cg, v->children[0], f, lf, sizeof lf);
+    operand_field_text(cg, v->children[1], f, rf, sizeof rf);
+    snprintf(hint, hlen, "a struct has no '%s'; build the result field by field: %s { %s: %s %s %s, ... }",
+             v->op, dt, f, lf, v->op, rf);
+}
+
 // `let dst: P = src` (init) or `dst = src` where src is not a P.
 static void diag_struct_source(Codegen* cg, AstNode* dst, const char* dt, AstNode* src, int init) {
     char target[128], found[160], hint[320];
+    const char* op_st = struct_operand(cg, src);
     place_text(dst, target, sizeof target);
-    value_spelling(cg, src, found, sizeof found);
-    struct_source_hint(cg, dt, src, struct_value_type(cg, src), hint, sizeof hint);
+    if (op_st) {
+        struct_operator_text(cg, dt, src, op_st, found, sizeof found, hint, sizeof hint);
+    } else {
+        value_spelling(cg, src, found, sizeof found);
+        struct_source_hint(cg, dt, src, struct_value_type(cg, src), hint, sizeof hint);
+    }
     if (init)
         diag_error(dst->line, dst->col, "cannot initialize '%s' of type %s with %s; %s", target, dt, found, hint);
     else
@@ -12957,8 +13005,7 @@ static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     t = struct_value_type(cg, n->children[0]);
     st = t ? typetab_lookup(cg->types, (char*)t) : NULL;
     if (!st) return 0;
-    place_text(n->children[0], shown, sizeof shown);
-    if (strstr(shown, "this expression") || strlen(shown) + 1 >= sizeof shown) snprintf(shown, sizeof shown, "...");
+    short_place_text(n->children[0], shown, sizeof shown);
     diag_error(n->line, n->col, "'%s' needs a type: the value is a struct %s; write 'let %s: %s = %s;'",
                n->name, st->name, n->name, st->name, shown);
     symtab_add_struct(cg->symtab, n->name, st->name, st->size);

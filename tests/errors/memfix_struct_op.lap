@@ -1,0 +1,12 @@
+// `a + b` of two structs as the value of a struct (0.45.5). 0.45.4 refused it
+// with "with i64", a type the program does not write (the sum of the two
+// addresses). The message names the operator and the field-by-field literal.
+struct P { x: i64, y: i64 }
+
+fn main() -> i64 {
+    let a: P = P { x: 1, y: 2 };
+    let b: P = P { x: 3, y: 4 };
+    let t: P = a + b;
+    t = a - b;
+    return t.x;
+}
