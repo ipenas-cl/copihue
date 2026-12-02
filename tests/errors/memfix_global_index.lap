@@ -1,0 +1,23 @@
+// A constant index out of range of a global array is a compile error with the
+// valid range (0.45.6), as for an array field since 0.45.4. Before, the index
+// of a global was not checked: g[3] = 1 wrote ps[0].x and g[5] read past it.
+struct P { x: i64, y: i64 }
+struct H { k: i64, arr: [i64; 3] }
+
+let g: [i64; 3];
+let ps: [P; 2];
+let gh: [H; 2];
+
+fn main() -> i64 {
+    g[3] = 1;
+    let a: i64 = g[5];
+    ps[2].x = 1;
+    let p: *i64 = &g[-1];
+    let q: *P = &ps[1 + 1];
+    let t: P = P { x: 1, y: 2 };
+    ps[2] = t;
+    gh[2].arr[0] = 4;
+    gh[1].arr[3] = 4;
+    let ok: i64 = g[2] + ps[1].y + gh[1].arr[2];
+    return a + p[0] + q.x + ok;
+}

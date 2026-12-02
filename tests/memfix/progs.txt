@@ -38,3 +38,14 @@ tests/lang/field_arr_oob_addr.lap
 tests/lang/struct_let_typed.lap
 # 0.45.5: pointers that are not into the frame (by value, out: *P, &global, a parameter, &p.f) still returned.
 tests/lang/frame_ok.lap
+# 0.45.6: the bound of a global array (in range, and past it: store, read, &g[i], a field, a whole element, -1, loop).
+tests/lang/global_arr_bound_ok.lap
+tests/lang/global_arr_oob_store.lap
+tests/lang/global_arr_oob_load.lap
+tests/lang/global_arr_oob_addr.lap
+tests/lang/global_arr_oob_field.lap
+tests/lang/global_arr_oob_elem.lap
+tests/lang/global_arr_oob_neg.lap
+tests/lang/global_arr_oob_loop.lap
+# 0.45.6: a local with the name of a global array hides it in a store at -O2 (it stored into the global).
+tests/lang/global_shadow_store.lap

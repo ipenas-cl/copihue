@@ -1,0 +1,25 @@
+tests/errors/memfix_global_index.lap:12:7: error: index 3 is out of range for g of type [i64; 3]; the valid indices are 0 to 2
+     12 |     g[3] = 1;
+        |       ^
+tests/errors/memfix_global_index.lap:13:20: error: index 5 is out of range for g of type [i64; 3]; the valid indices are 0 to 2
+     13 |     let a: i64 = g[5];
+        |                    ^
+tests/errors/memfix_global_index.lap:14:8: error: index 2 is out of range for ps of type [P; 2]; the valid indices are 0 to 1
+     14 |     ps[2].x = 1;
+        |        ^
+tests/errors/memfix_global_index.lap:15:22: error: index -1 is out of range for g of type [i64; 3]; the valid indices are 0 to 2
+     15 |     let p: *i64 = &g[-1];
+        |                      ^
+tests/errors/memfix_global_index.lap:16:25: error: index 2 is out of range for ps of type [P; 2]; the valid indices are 0 to 1
+     16 |     let q: *P = &ps[1 + 1];
+        |                         ^
+tests/errors/memfix_global_index.lap:18:8: error: index 2 is out of range for ps of type [P; 2]; the valid indices are 0 to 1
+     18 |     ps[2] = t;
+        |        ^
+tests/errors/memfix_global_index.lap:19:8: error: index 2 is out of range for gh of type [H; 2]; the valid indices are 0 to 1
+     19 |     gh[2].arr[0] = 4;
+        |        ^
+tests/errors/memfix_global_index.lap:20:15: error: index 3 is out of range for gh[1].arr of type [i64; 3]; the valid indices are 0 to 2
+     20 |     gh[1].arr[3] = 4;
+        |               ^
+8 errors, compilation failed

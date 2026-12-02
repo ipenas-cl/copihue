@@ -1,0 +1,19 @@
+// g[i] past the end of a global array traps before it reads (0.45.6).
+// Before, the index was not checked: g[3] of an [i64; 3] read ps[0].x, the
+// global after it, and the program printed 7 and ended normally.
+struct P { x: i64, y: i64 }
+
+let g: [i64; 3];
+let ps: [P; 2];
+
+fn main() -> i32 {
+    ps[0].x = 7;
+    let i: i64 = 2;
+    g[i] = 4;
+    print_int(g[i]);
+    println("");
+    i = 3;
+    print_int(g[i]);
+    println("");
+    return 0;
+}

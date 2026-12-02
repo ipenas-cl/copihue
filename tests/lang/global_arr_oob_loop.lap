@@ -1,0 +1,26 @@
+// A loop that reads one element past a global array traps at that element,
+// at -O0 and at -O2 (0.45.6). Before, the loop read ps[0].x as g[3] and
+// printed 6 + 99 = 105.
+struct P { x: i64, y: i64 }
+
+let g: [i64; 3];
+let ps: [P; 2];
+
+fn main() -> i32 {
+    g[0] = 1;
+    g[1] = 2;
+    g[2] = 3;
+    ps[0].x = 99;
+    print_int(g[0] + g[2]);
+    println("");
+    let i: i64 = 0;
+    let n: i64 = 4;
+    let sum: i64 = 0;
+    while (i < n) {
+        sum = sum + g[i];
+        i = i + 1;
+    }
+    print_int(sum);
+    println("");
+    return 0;
+}

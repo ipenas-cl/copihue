@@ -1,0 +1,121 @@
+// The bound of a global array [T; N] (0.45.6) lets every index in [0, N)
+// through: reads and stores with a variable index of i64, u8, i32 and struct
+// elements, ps[i].x, ps[i] = q, &g[i], &ps[i], ps[i].arr[k], and the forms
+// -O2 builds apart (a loop up to the last index, g[j + 1] = v, a value that
+// calls, a byte from another global, a compare, an equal arm, a list walk, a
+// struct array walked by a pointer). The globals around the arrays keep
+// their values.
+struct P { x: i64, y: i64 }
+struct H { k: i64, arr: [i64; 3] }
+struct N { v: i64, nx: i64 }
+struct T { a: i64, b: i64, c: i64 }
+
+let before: i64;
+let g: [i64; 3];
+let gb: [u8; 4];
+let gc: [u8; 4];
+let gw: [i32; 3];
+let ps: [P; 2];
+let gh: [H; 2];
+let ns: [N; 4];
+let ts: [T; 3];
+let after: i64;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn twice(v: i64) -> i64 { return v * 2; }
+
+fn walk(i: i64) -> i64 {
+    let s: i64 = 0;
+    while (i >= 0) {
+        s = s + ns[i].v;
+        i = ns[i].nx;
+    }
+    return s;
+}
+
+fn count7(n: i64) -> i64 {
+    let i: i64 = 0;
+    let c: i64 = 0;
+    while (i < n) {
+        if (gb[i] == 7) { c = c + 10; } else { c = c + 1; }
+        i = i + 1;
+    }
+    return c;
+}
+
+fn stride_sum() -> i64 {
+    let s: i64 = 0;
+    let i: i64 = 0;
+    while (i < 3) {
+        ts[i].b = i + 1;
+        s = s + ts[i].b + twice(0);
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    before = 11;
+    after = 22;
+    let i: i64 = 0;
+    while (i < 3) {
+        g[i] = (i + 1) * 10;
+        gw[i] = (i + 5) as i32;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 4) {
+        gb[i] = (i * 2 + 1) as u8;
+        i = i + 1;
+    }
+    let s: i64 = 0;
+    i = 0;
+    while (i < 3) {
+        s = s + g[i];
+        i = i + 1;
+    }
+    show(s);
+    let m: i64 = 2;
+    show(g[m] + gw[m] + gb[m + 1]);
+    let j: i64 = 1;
+    let k: i64 = 0;
+    ps[k].x = 1;
+    ps[k].y = 2;
+    ps[j].x = 3;
+    ps[j].y = 4;
+    let q: P = ps[j];
+    ps[k] = q;
+    ps[j].x = 5;
+    show(ps[k].x * 1000 + ps[k].y * 100 + ps[j].x * 10 + ps[j].y);
+    let p: *i64 = &g[j];
+    let pp: *P = &ps[j];
+    *p = *p + 1;
+    pp.y = 9;
+    show(g[j] + ps[j].y);
+    gh[j].arr[2] = 8;
+    gh[j].k = 9;
+    gh[k].arr[j] = 1;
+    show(gh[j].arr[2] * 10 + gh[j].k + gh[k].arr[1] * 100);
+    g[j + 1] = 40;
+    g[k] = twice(g[j]);
+    gc[j] = (gb[j] + 4) & 255;
+    show(g[0] + g[2] + gc[1]);
+    let big: i64 = 0;
+    if (g[j] > 20) { big = 1; }
+    show(count7(4) + big);
+    ns[0].v = 1;
+    ns[0].nx = 2;
+    ns[2].v = 5;
+    ns[2].nx = 3;
+    ns[3].v = 7;
+    ns[3].nx = -1;
+    show(walk(0));
+    show(stride_sum());
+    show(before + after);
+    return 0;
+}

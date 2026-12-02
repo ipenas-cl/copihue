@@ -1,0 +1,22 @@
+// ps[i] = q (a whole struct) past the end of a global array of structs traps
+// before it copies (0.45.6). Before, ps[2] = q of a [P; 2] wrote q over
+// `after` and the 8 bytes past the end of .bss: the program printed 3 and
+// ended normally.
+struct P { x: i64, y: i64 }
+
+let ps: [P; 2];
+let after: i64;
+
+fn main() -> i32 {
+    after = 1;
+    let q: P = P { x: 3, y: 4 };
+    let i: i64 = 1;
+    ps[i] = q;
+    print_int(ps[i].x + ps[i].y + after);
+    println("");
+    i = 2;
+    ps[i] = q;
+    print_int(after);
+    println("");
+    return 0;
+}
