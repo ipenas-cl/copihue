@@ -1106,13 +1106,17 @@ else
   fi
 fi
 
-# One copy of the bounds trap text per program (0.45.8; before, every check
-# added its own): exactly one "Array bounds error\" in the data, and every
-# .Lbounds_error_ loads that label. Hosted -O0 and -O2, and kernels with
-# --flat --checked and --flat --pic --checked.
+# One copy of each trap text per program or object (the bounds text since 0.45.8, the slice text
+# since 0.45.9; before, every check added its own): exactly one copy of the text (its db bytes, $2) in
+# the data, and every trap label .L<$3>N loads that label. The bounds text in hosted -O0 and -O2 and
+# in kernels with --flat --checked and --flat --pic --checked; "index out of range" of the slices
+# (tests/lang/slice.lap, four traps) in hosted -O0, -O2 and a -c object.
+BOUNDS_TEXT="65, 114, 114, 97, 121, 32, 98, 111, 117, 110, 100, 115, 32, 101, 114, 114, 111, 114, 92"
+SLICE_TEXT="105, 110, 100, 101, 120, 32, 111, 117, 116, 32, 111, 102, 32, 114, 97, 110, 103, 101, 10"
 one_trap_text() {
-  awk '/db 65, 114, 114, 97, 121, 32, 98, 111, 117, 110, 100, 115, 32, 101, 114, 114, 111, 114, 92, 0$/ { n++; lab = $1 }
-       /^\.Lbounds_error_[0-9]+:/ { t = 1; traps++; next }
+  awk -v text="db $2, 0" -v trap="^.$3[0-9]+:$" '
+       index($0, text) && substr($0, index($0, text)) == text { n++; lab = $1 }
+       $1 ~ trap { t = 1; traps++; next }
        t && /rsi/ { m = $0; sub(/.*[ []/, "", m); sub(/\]$/, "", m); used[m]++; t = 0 }
        END { sub(/:$/, "", lab); k = 0; for (x in used) { k++; if (x != lab) bad = 1 }
              exit !(n == 1 && traps > 1 && k == 1 && !bad) }' "$1"
@@ -1121,11 +1125,17 @@ if ! ( cd "$WORK" &&
        "$CC" -O0 -S -o tt0.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>err.txt &&
        "$CC" -O2 -S -o tt2.asm "$ROOT/tests/lang/trap_text_local.lap" >/dev/null 2>>err.txt &&
        "$CC" --flat 0x8000 --checked -S -o ttf.asm "$ROOT/tests/memfix/kernel_local_bound.lap" >/dev/null 2>>err.txt &&
-       "$CC" -O2 --flat 0x10000 --pic --checked -S -o ttp.asm "$ROOT/tests/flat/min_kernel.lap" >/dev/null 2>>err.txt ); then
-  fail=$((fail+1)); failed+=("bounds trap text"); echo "FAIL bounds trap text:"; cat "$WORK/err.txt"
-elif ! one_trap_text "$WORK/tt0.asm" || ! one_trap_text "$WORK/tt2.asm" || \
-     ! one_trap_text "$WORK/ttf.asm" || ! one_trap_text "$WORK/ttp.asm"; then
+       "$CC" -O2 --flat 0x10000 --pic --checked -S -o ttp.asm "$ROOT/tests/flat/min_kernel.lap" >/dev/null 2>>err.txt &&
+       "$CC" -O0 -S -o ts0.asm "$ROOT/tests/lang/slice.lap" >/dev/null 2>>err.txt &&
+       "$CC" -O2 -S -o ts2.asm "$ROOT/tests/lang/slice.lap" >/dev/null 2>>err.txt &&
+       "$CC" -O2 -c -S -o tsc.asm "$ROOT/tests/lang/slice.lap" >/dev/null 2>>err.txt ); then
+  fail=$((fail+1)); failed+=("trap text"); echo "FAIL trap text:"; cat "$WORK/err.txt"
+elif ! one_trap_text "$WORK/tt0.asm" "$BOUNDS_TEXT" Lbounds_error_ || ! one_trap_text "$WORK/tt2.asm" "$BOUNDS_TEXT" Lbounds_error_ || \
+     ! one_trap_text "$WORK/ttf.asm" "$BOUNDS_TEXT" Lbounds_error_ || ! one_trap_text "$WORK/ttp.asm" "$BOUNDS_TEXT" Lbounds_error_; then
   fail=$((fail+1)); failed+=("bounds trap text"); echo "FAIL bounds trap text: not one copy shared by every trap"
+elif ! one_trap_text "$WORK/ts0.asm" "$SLICE_TEXT" Lslice_trap_ || ! one_trap_text "$WORK/ts2.asm" "$SLICE_TEXT" Lslice_trap_ || \
+     ! one_trap_text "$WORK/tsc.asm" "$SLICE_TEXT" Lslice_trap_; then
+  fail=$((fail+1)); failed+=("slice trap text"); echo "FAIL slice trap text: not one copy shared by every trap"
 else
   pass=$((pass+1))
 fi

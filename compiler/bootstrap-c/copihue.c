@@ -453,6 +453,7 @@ typedef struct {
 } TypeSpec;
 
 typedef struct { Tok* tokens; int pos, count; int split_shr; } Parser;
+#define MAX_TRAP_TEXTS 8
 typedef struct {
     FILE* out;
     int label_count;
@@ -466,7 +467,10 @@ typedef struct {
     int code_cap;
     AstNode* program;         // Whole program, so calls can resolve functions
     int need_syscall_data;    // Emit __syscall_rsp / __syscall_user_rsp
-    char* bounds_text;        // Label of the bounds trap text (bounds_trap_text), one per program
+    // The texts of the hosted traps (trap_text), each in the data once per program or object.
+    const char* trap_msg[MAX_TRAP_TEXTS];
+    char* trap_label[MAX_TRAP_TEXTS];
+    int ntrap_texts;
 } Codegen;
 
 static void emit_free_rax(Codegen* cg);
@@ -5768,24 +5772,44 @@ static void probe_frame(Codegen* cg, const char* fn, int frame) {
     cg->code_len += sl - ll;
 }
 
-// The bounds trap at .Lbounds_error_<lab>: "Array bounds error" on stderr,
-// then exit(1). One text for every check; the caller places it. The string
-// is in the data once per program or object (0.45.8; before, once per check).
-static void bounds_trap_text(Codegen* cg, int lab, char* buf, int len) {
+// The label of a trap's text: in the data once per program or object, whatever
+// the number of traps that print it (the bounds text since 0.45.8, the others
+// since 0.45.9; before, one copy per trap).
+static char* trap_text(Codegen* cg, const char* msg, int len) {
+    int i;
+    for (i = 0; i < cg->ntrap_texts; i++)
+        if (!strcmp(cg->trap_msg[i], msg)) return cg->trap_label[i];
+    if (cg->ntrap_texts == MAX_TRAP_TEXTS) return strtab_add(cg->strtab, (char*)msg, len);
+    cg->trap_msg[i] = msg;
+    cg->trap_label[i] = strtab_add(cg->strtab, (char*)msg, len);
+    cg->ntrap_texts++;
+    return cg->trap_label[i];
+}
+
+// The code of a trap at label (the caller places it): msg (len bytes) on
+// stderr, then exit(1).
+static void trap_code(Codegen* cg, const char* label, const char* msg, int len, char* buf, int buflen) {
     char msg_addr[160];
-    if (!cg->bounds_text) cg->bounds_text = strtab_add(cg->strtab, "Array bounds error\\n", 19);
-    snprintf(msg_addr, sizeof msg_addr, g_pic ? "lea rsi, [rel %s]" : "mov rsi, %s", cg->bounds_text);
-    snprintf(buf, len,
-             ".Lbounds_error_%d:\n"
+    snprintf(msg_addr, sizeof msg_addr, g_pic ? "lea rsi, [rel %s]" : "mov rsi, %s",
+             trap_text(cg, msg, len));
+    snprintf(buf, buflen,
+             "%s:\n"
              "    %s\n"
-             "    mov rdx, 19\n"
+             "    mov rdx, %d\n"
              "    mov rdi, 2\n"
              "    mov rax, 1\n"
              "    syscall\n"
              "    mov rdi, 1\n"
              "    mov rax, 60\n"
              "    syscall\n",
-             lab, msg_addr);
+             label, msg_addr, len);
+}
+
+// The bounds trap at .Lbounds_error_<lab>: "Array bounds error" (trap_code).
+static void bounds_trap_text(Codegen* cg, int lab, char* buf, int len) {
+    char label[48];
+    snprintf(label, sizeof label, ".Lbounds_error_%d", lab);
+    trap_code(cg, label, "Array bounds error\\n", 19, buf, len);
 }
 
 // reg checked against [0, count), the trap in line: the in-range path jumps
@@ -10583,17 +10607,12 @@ static void emit_local_index_check(Codegen* cg, AstNode* arr, Symbol* sym, AstNo
     emit_array_index_check(cg, arr, sym->type_name, local_array_len(sym), ix, reg, skip_neg);
 }
 
+// A slice or allocation trap at .Lslice_<tag>_<lab>, after the function (trap_code).
 static void emit_trap_cold(Codegen* cg, int lab, const char* tag, const char* msg, int len) {
-    char* lit = strtab_add(cg->strtab, (char*)msg, len);
-    cold_emit(".Lslice_%s_%d:\n", tag, lab);
-    cold_emit(g_pic ? "    lea rsi, [rel %s]\n" : "    mov rsi, %s\n", lit);
-    cold_emit("    mov rdx, %d\n", len);
-    cold_emit("    mov rdi, 2\n");
-    cold_emit("    mov rax, 1\n");
-    cold_emit("    syscall\n");
-    cold_emit("    mov rdi, 1\n");
-    cold_emit("    mov rax, 60\n");
-    cold_emit("    syscall\n");
+    char label[64], trap[512];
+    snprintf(label, sizeof label, ".Lslice_%s_%d", tag, lab);
+    trap_code(cg, label, msg, len, trap, (int)sizeof trap);
+    cold_emit("%s", trap);
 }
 
 // munmap of a malloc pointer in rax. NULL is a no-op. r11 is saved: a drop is
@@ -23585,7 +23604,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
     cg.code_cap = 0;
     cg.program = ast;
     cg.need_syscall_data = 0;
-    cg.bounds_text = NULL;
+    cg.ntrap_texts = 0;
 
     // Initialize global symbol table
     GlobalSymbolTable global_symtab;
