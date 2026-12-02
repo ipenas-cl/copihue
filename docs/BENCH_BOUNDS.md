@@ -1,6 +1,6 @@
 # Costo de los chequeos de límites
 
-Hallazgo 40 de `docs/DESIGN_SELFHOST_S1.md` §7: desde 0.45.4 se comprueban los campos `[T; N]`, desde 0.45.6 los arreglos globales y desde 0.45.7 la escritura en arreglos locales, pero el costo en tiempo de esos chequeos no se había medido. Este documento deja el método, los programas y el script; los primeros tiempos se toman en Linux (la máquina donde se preparó no ejecuta ELF de Linux) y van en la sección [Resultados en Linux](#resultados-en-linux). Aquí no se afirma que nada sea más rápido o más lento.
+Hallazgo 40 de `docs/DESIGN_SELFHOST_S1.md` §7: desde 0.45.4 se comprueban los campos `[T; N]`, desde 0.45.6 los arreglos globales y desde 0.45.7 la escritura en arreglos locales, pero el costo en tiempo de esos chequeos no se había medido. Este documento deja el método, los programas y el script; los primeros tiempos, tomados en Linux, están en la sección [Resultados en Linux](#resultados-en-linux). Aquí no se afirma que nada sea más rápido o más lento.
 
 ## Qué se mide
 

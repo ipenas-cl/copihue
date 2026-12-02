@@ -600,7 +600,7 @@ These numbers are from the `CHANGELOG.md` entry of each version, on one machine,
 | Growing `vec` (`vec_push`) | 4.50 ms | g++ 6.89 ms, rustc 3.99 ms | 0.42.3 |
 | Matching engine (`examples/lowlat/match`) | about 1.4× gcc | gcc | see CHANGELOG |
 
-Copihue is slower on recursive code (`fib`), on the matching engine, and on a growing `vec` compared with Rust. Methods, ranges and more cases: [bench/RESULTS.md](bench/RESULTS.md) (measured with an older version, 0.31.1, and not refreshed), [examples/lowlat/RESULTS.md](examples/lowlat/RESULTS.md) and [bench/lowlat/RESULTS.md](bench/lowlat/RESULTS.md). The `examples/lowlat/` programs (pool, order book, matching engine, SPSC ring, false sharing, CPU affinity, watchdog, `vec`) are the demonstration cases. The cost of the bounds checks (the same programs with and without them): method, script and sizes in [docs/BENCH_BOUNDS.md](docs/BENCH_BOUNDS.md); its times are not taken yet.
+Copihue is slower on recursive code (`fib`), on the matching engine, and on a growing `vec` compared with Rust. Methods, ranges and more cases: [bench/RESULTS.md](bench/RESULTS.md) (measured with an older version, 0.31.1, and not refreshed), [examples/lowlat/RESULTS.md](examples/lowlat/RESULTS.md) and [bench/lowlat/RESULTS.md](bench/lowlat/RESULTS.md). The `examples/lowlat/` programs (pool, order book, matching engine, SPSC ring, false sharing, CPU affinity, watchdog, `vec`) are the demonstration cases. The cost of the bounds checks (the same programs with and without them): method, script, sizes and a first, noisy timing on Linux in [docs/BENCH_BOUNDS.md](docs/BENCH_BOUNDS.md).
 
 ## Repository layout
 
