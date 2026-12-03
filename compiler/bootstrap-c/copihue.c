@@ -18,7 +18,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.16"
+#define LANG_VERSION  "0.45.17"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -7589,7 +7589,7 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
 }
 
 // The built-in functions: a call by one of these names is the builtin's,
-// never a function of the program (declare_builtin_names refuses one), and
+// never a function of the program (refuse_builtin_names refuses one), and
 // the type of its result. BR_NONE has no type the checker uses.
 typedef enum { BR_NONE, BR_I64, BR_U64, BR_ADDR, BR_PTR_U8 } BuiltinRet;
 
@@ -14844,13 +14844,14 @@ static int refuse_built_struct_let(Codegen* cg, AstNode* n) {
 }
 
 // How a struct value is spelled to read its field f: `p.f`, and `q.f` for `*q`
-// (a field reads through the pointer). *addr is how its address is spelled.
+// (a field reads through the pointer). addr, if not NULL, gets how its
+// address is spelled: `&p`, and `q` for `*q`.
 static void struct_field_text(AstNode* e, const char* f, char* field, int flen, char* addr, int alen) {
     char base[96];
     int deref = e->type == AST_DEREF && e->child_count == 1;
     short_place_text(deref ? e->children[0] : e, base, sizeof base);
     snprintf(field, flen, "%s.%s", base, f);
-    snprintf(addr, alen, "%s%s", deref ? "" : "&", base);
+    if (addr) snprintf(addr, alen, "%s%s", deref ? "" : "&", base);
 }
 
 // The first field of the struct st, for an example; "f" if it has none.
@@ -14871,11 +14872,11 @@ static void diag_struct_scalar(Codegen* cg, AstNode* e, const char* st) {
 
 // `a == b` of two structs compared their addresses before 0.45.17.
 static void diag_struct_compare(Codegen* cg, AstNode* n, const char* st) {
-    char a[160], b[160], addr[128], how[400];
+    char a[160], b[160], how[400];
     const char* f = first_field(cg, st);
     int eq = !strcmp(n->op, "=="), ne = !strcmp(n->op, "!=");
-    struct_field_text(n->children[0], f, a, sizeof a, addr, sizeof addr);
-    struct_field_text(n->children[1], f, b, sizeof b, addr, sizeof addr);
+    struct_field_text(n->children[0], f, a, sizeof a, NULL, 0);
+    struct_field_text(n->children[1], f, b, sizeof b, NULL, 0);
     if (eq || ne)
         snprintf(how, sizeof how, " (%s %s %s %s ...)", a, n->op, b, eq ? "&&" : "||");
     else
@@ -23809,17 +23810,20 @@ static int breaks_loop(AstNode* n) {
 }
 
 // The frame of fn lives until the program ends: fn is main (the program exits
-// when it returns), or it never returns: a statement of its body is
+// when it returns) or _start (the entry of --freestanding and --flat; nothing
+// called it), or it never returns: a statement of its body is
 // `while (N)`, N a nonzero literal, with no break, and no `return` comes
 // before it (a kernel's kmain ends in `while (1) { hlt(); }`). Its locals may
 // be stored in a global or through a pointer.
 static int frame_lasts_program(AstNode* fn) {
     AstNode* body = fn->children[fn->child_count - 1];
-    if (!fn->mod && !strcmp(fn->name, "main")) return 1;
+    if (!fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"))) return 1;
     for (int i = 0; body && body->type == AST_BLOCK && i < body->child_count; i++) {
         AstNode* s = body->children[i];
         AstNode* c = (s && s->type == AST_WHILE && s->child_count == 2) ? s->children[0] : NULL;
-        if (c && c->type == AST_NUMBER && c->value && strcmp(c->value, "0") && !breaks_loop(s->children[1]))
+        long long cv;
+        if (c && c->type == AST_NUMBER && c->value && parse_i64(c->value, &cv) && cv != 0 &&
+            !breaks_loop(s->children[1]))
             return 1;
         if (node_has_return(s)) return 0;
     }
