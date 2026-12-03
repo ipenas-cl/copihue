@@ -1,0 +1,49 @@
+tests/errors/memfix_struct_scalar.lap:14:18: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     14 |     let x: i64 = p;
+        |                  ^
+tests/errors/memfix_struct_scalar.lap:19:17: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     19 |     let q: *P = p;
+        |                 ^
+tests/errors/memfix_struct_scalar.lap:25:9: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     25 |     x = p;
+        |         ^
+tests/errors/memfix_struct_scalar.lap:30:12: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     30 |     return p + 1;
+        |            ^
+tests/errors/memfix_struct_scalar.lap:34:9: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     34 |     if (p) { return 1; }
+        |         ^
+tests/errors/memfix_struct_scalar.lap:35:13: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     35 |     while (!p) { return 2; }
+        |             ^
+tests/errors/memfix_struct_scalar.lap:40:12: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     40 |     return p as i64;
+        |            ^
+tests/errors/memfix_struct_scalar.lap:44:15: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     44 |     print_int(p);
+        |               ^
+tests/errors/memfix_struct_scalar.lap:45:17: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     45 |     return take(p);
+        |                 ^
+tests/errors/memfix_struct_scalar.lap:50:20: error: 'h.p' is a struct P, not a number; write a field (h.p.x), &h.p for its address, or compare field by field
+     50 |     let x: i64 = h.p + a[0] + *q + gp;
+        |                    ^
+tests/errors/memfix_struct_scalar.lap:50:25: error: 'a[0]' is a struct P, not a number; write a field (a[0].x), &a[0] for its address, or compare field by field
+     50 |     let x: i64 = h.p + a[0] + *q + gp;
+        |                         ^
+tests/errors/memfix_struct_scalar.lap:50:31: error: '*q' is a struct P, not a number; write a field (q.x), q for its address, or compare field by field
+     50 |     let x: i64 = h.p + a[0] + *q + gp;
+        |                               ^
+tests/errors/memfix_struct_scalar.lap:50:36: error: 'gp' is a struct P, not a number; write a field (gp.x), &gp for its address, or compare field by field
+     50 |     let x: i64 = h.p + a[0] + *q + gp;
+        |                                    ^
+tests/errors/memfix_struct_scalar.lap:55:24: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     55 |     let n: [i64; 2] = [p, 1];
+        |                        ^
+tests/errors/memfix_struct_scalar.lap:56:23: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     56 |     let r: P = P { x: p, y: 2 };
+        |                       ^
+tests/errors/memfix_struct_scalar.lap:57:11: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     57 |     h.k = p;
+        |           ^
+16 errors, compilation failed

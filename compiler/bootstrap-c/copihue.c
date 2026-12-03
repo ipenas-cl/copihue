@@ -518,6 +518,7 @@ typedef struct AstNode {
                            // a use of a constant whose value is an error, or a declaration
                            // (let, global, field, parameter, function, cast) whose type was refused
 #define AF_WIDTH   4194304 // a comparison whose arithmetic width is decided (widen_compare)
+#define AF_SCALARS 8388608 // a statement refuse_struct_scalars has checked (lower_stmt)
 
 // Symbol table
 typedef struct {
@@ -11531,10 +11532,17 @@ static void lower_slice_eq(Codegen* cg, AstNode* n) {
     for (i = 0; i < n->child_count; i++) lower_slice_eq(cg, n->children[i]);
 }
 
+static void refuse_struct_scalars(Codegen* cg, AstNode* s);
+
 // What statement n's expressions need before any of its code is generated.
+// It may run more than once on a statement; its checks report once.
 static void lower_stmt(Codegen* cg, AstNode* n) {
     lower_slice_eq(cg, n);
     widen_compares(cg, n);
+    if (n && !(n->flags & AF_SCALARS)) {
+        n->flags |= AF_SCALARS;
+        refuse_struct_scalars(cg, n);
+    }
 }
 
 static void gen_slice_eq_call(Codegen* cg, AstNode* n) {
@@ -14755,7 +14763,8 @@ static void diag_struct_source(Codegen* cg, AstNode* dst, const char* dt, AstNod
 // those programs mean, so the type is asked for. A call that returns P and a
 // literal already make u a P and are built before this (gen_stmt). The
 // element `for x in s` reads (AF_NOCHECK) has its own error where it is read.
-// u is then declared a P so that its uses do not report again. 1 if refused.
+// u is then declared a P, and bad (AF_BAD), so that its uses do not report
+// again. 1 if refused.
 static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     char shown[64];
     const char* t;
@@ -14769,6 +14778,7 @@ static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     diag_error(n->line, n->col, "'%s' needs a type: the value is a struct %s; write 'let %s: %s = %s;'",
                n->name, st->name, n->name, st->name, shown);
     symtab_add_struct(cg->symtab, n->name, st->name, st->size);
+    n->flags |= AF_BAD;
     return 1;
 }
 
@@ -14816,6 +14826,210 @@ static int refuse_built_struct_let(Codegen* cg, AstNode* n) {
     bare.child_count = 0;
     gen_stmt(cg, &bare);
     return 1;
+}
+
+// How a struct value is spelled to read its field f: `p.f`, and `q.f` for `*q`
+// (a field reads through the pointer). *addr is how its address is spelled.
+static void struct_field_text(AstNode* e, const char* f, char* field, int flen, char* addr, int alen) {
+    char base[96];
+    int deref = e->type == AST_DEREF && e->child_count == 1;
+    short_place_text(deref ? e->children[0] : e, base, sizeof base);
+    snprintf(field, flen, "%s.%s", base, f);
+    snprintf(addr, alen, "%s%s", deref ? "" : "&", base);
+}
+
+// The first field of the struct st, for an example; "f" if it has none.
+static const char* first_field(Codegen* cg, const char* st) {
+    StructType* t = typetab_lookup(cg->types, (char*)st);
+    return (t && t->field_count > 0 && t->fields[0].name) ? t->fields[0].name : "f";
+}
+
+// A struct read where a number goes (0.45.17; before, its address, or for a
+// global its first 8 bytes, with no message).
+static void diag_struct_scalar(Codegen* cg, AstNode* e, const char* st) {
+    char what[96], field[160], addr[128];
+    short_place_text(e, what, sizeof what);
+    struct_field_text(e, first_field(cg, st), field, sizeof field, addr, sizeof addr);
+    diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), %s for its address, "
+               "or compare field by field", what, st, field, addr);
+}
+
+// `a == b` of two structs compared their addresses before 0.45.17.
+static void diag_struct_compare(Codegen* cg, AstNode* n, const char* st) {
+    char a[160], b[160], addr[128], how[400];
+    const char* f = first_field(cg, st);
+    int eq = !strcmp(n->op, "=="), ne = !strcmp(n->op, "!=");
+    struct_field_text(n->children[0], f, a, sizeof a, addr, sizeof addr);
+    struct_field_text(n->children[1], f, b, sizeof b, addr, sizeof addr);
+    if (eq || ne)
+        snprintf(how, sizeof how, " (%s %s %s %s ...)", a, n->op, b, eq ? "&&" : "||");
+    else
+        how[0] = 0;
+    diag_error(n->line, n->col, "cannot compare structs with '%s'; compare the fields%s, or use a comparison function",
+               n->op, how);
+}
+
+// Where a part of a statement is (refuse_struct_scalar): where a number goes,
+// where a struct is a value (its own check tells a wrong one), or where a
+// struct destination takes the whole value, an operator on structs included
+// (diag_struct_source and diag_struct_return name the operator).
+typedef enum { SV_SCALAR, SV_VALUE, SV_WHOLE } StructPlace;
+
+// Where argument i of the call c is: a parameter of a struct takes it whole
+// (check_struct_arg); one of a pointer (it asks for '&'), of a type parameter
+// or of a callee not known here, and the struct of sizeof and of vec_push,
+// take a struct value. Another builtin and a parameter of an integer type
+// take a number.
+static StructPlace struct_arg_place(Codegen* cg, AstNode* c, int i) {
+    AstNode* fn;
+    AstNode* par;
+    if (!c->name) return SV_VALUE;
+    if (builtin_index(c->name) >= 0)
+        return (!strcmp(c->name, "sizeof") || !strcmp(c->name, "vec_push")) ? SV_VALUE : SV_SCALAR;
+    fn = find_func(cg, c->name);
+    if (!fn || i >= fn->child_count - 1 || !(par = fn->children[i])) return SV_VALUE;
+    if (par->is_pointer & 1) return SV_VALUE;
+    if (par->value && is_record(cg, par->value)) return SV_WHOLE;
+    return (!par->struct_type && prim_width(par->value)) ? SV_SCALAR : SV_VALUE;
+}
+
+// The one test of "a struct is used as a number" (0.45.17): e, a part of a
+// statement at place, is a struct (struct_value_type) where a number goes.
+// Before, it was its address (a global: its first 8 bytes), with no message.
+// A struct is a value in an argument (struct_arg_place), a struct
+// destination, a `return` (gen_struct_return checks it), `&p`, `p.f`, the
+// base of `a[i]` and a struct field of a literal; anywhere else (an operand, a
+// condition, a cast, an integer destination or parameter) it is refused, and
+// `a == b` of two structs has its own message. A use of a declaration already
+// refused (rests_on_bad) is not reported again.
+static void refuse_struct_scalar(Codegen* cg, AstNode* e, StructPlace place) {
+    const char* st;
+    int i;
+    if (!e) return;
+    if (place == SV_WHOLE) {
+        if (e->type == AST_BINOP || e->type == AST_UNARY) return;
+        place = SV_VALUE;
+    }
+    if (place == SV_SCALAR && (st = struct_value_type(cg, e)) != NULL) {
+        if (!rests_on_bad(cg, e)) diag_struct_scalar(cg, e, st);
+        return;
+    }
+    switch (e->type) {
+    case AST_ADDR_OF:
+    case AST_FIELD_ACCESS:
+        for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], SV_VALUE);
+        return;
+    case AST_STRUCT_LITERAL:
+        // Each child is `name: value`; a struct field takes a struct (store_literal_fields).
+        for (i = 0; i < e->child_count; i++) {
+            AstNode* fv = e->children[i];
+            char* ft = (fv && fv->name) ? typetab_field_type(cg->types, e->struct_type, fv->name) : NULL;
+            if (fv && fv->child_count > 0)
+                refuse_struct_scalar(cg, fv->children[0],
+                                     (ft && ft[0] != '*' && is_record(cg, ft)) ? SV_VALUE : SV_SCALAR);
+        }
+        return;
+    case AST_INDEX:
+        for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], i == 0 ? SV_VALUE : SV_SCALAR);
+        return;
+    case AST_CALL:
+        for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], struct_arg_place(cg, e, i));
+        return;
+    case AST_MATCH:
+        if (e->child_count > 0) refuse_struct_scalar(cg, e->children[0], SV_VALUE);
+        return;
+    case AST_COMPARE:
+        if (e->child_count == 2 && e->op && (st = struct_value_type(cg, e->children[0])) &&
+            struct_value_type(cg, e->children[1])) {
+            if (!rests_on_bad(cg, e->children[0]) && !rests_on_bad(cg, e->children[1]))
+                diag_struct_compare(cg, e, st);
+            return;
+        }
+        break;
+    default:
+        break;
+    }
+    for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], SV_SCALAR);
+}
+
+// Where the value of `dst = v` (or `let dst: T = v`) goes: a struct
+// destination takes it whole (struct) and an array field is
+// whole_array_field's (array); a literal or a call of a struct given to
+// another type is refuse_built_struct's. Else a number.
+static StructPlace store_struct_place(Codegen* cg, AstNode* v, int to_struct, int to_array) {
+    if (to_struct) return SV_WHOLE;
+    if (to_array || v->type == AST_STRUCT_LITERAL || call_return_struct(cg, v)) return SV_VALUE;
+    return SV_SCALAR;
+}
+
+// refuse_struct_scalar over the expressions of the statement s, not the
+// statements inside it (each block's are checked as it is generated).
+static void refuse_struct_scalars(Codegen* cg, AstNode* s) {
+    AstNode dst;
+    AstNode* kids[2];
+    AstNode* v;
+    int i;
+    if (!s) return;
+    switch (s->type) {
+    case AST_LET:
+        if (s->child_count < 1) return;
+        v = s->children[0];
+        if (s->struct_type && !strcmp(s->struct_type, "__array__") && v->type == AST_ARRAY_LITERAL) {
+            StructPlace ep = (s->value && is_record(cg, s->value)) ? SV_WHOLE : SV_SCALAR;
+            for (i = 0; i < v->child_count; i++) refuse_struct_scalar(cg, v->children[i], ep);
+            return;
+        }
+        if (!s->value && !s->is_pointer && !s->struct_type) {
+            refuse_struct_scalar(cg, v, SV_VALUE);   // untyped: refuse_untyped_struct_let
+            return;
+        }
+        refuse_struct_scalar(cg, v, store_struct_place(cg, v, s->struct_type && is_record(cg, s->struct_type), 0));
+        return;
+    case AST_ASSIGN:
+        if (s->child_count < 1) return;
+        dst = assigned_name(s);
+        refuse_struct_scalar(cg, s->children[0], store_struct_place(cg, s->children[0], struct_value_type(cg, &dst) != NULL, 0));
+        return;
+    case AST_FIELD_ASSIGN:
+    case AST_ARRAY_ASSIGN:
+        if (s->child_count < 2) return;
+        // The place as the source spells it: obj.f, or base[index].
+        memset(&dst, 0, sizeof dst);
+        dst.type = s->type == AST_FIELD_ASSIGN ? AST_FIELD_ACCESS : AST_INDEX;
+        dst.name = s->type == AST_FIELD_ASSIGN ? s->name : NULL;
+        dst.child_count = s->child_count - 1;
+        for (i = 0; i < dst.child_count; i++) kids[i] = s->children[i];
+        dst.children = kids;
+        refuse_struct_scalar(cg, &dst, SV_VALUE);
+        v = s->children[s->child_count - 1];
+        refuse_struct_scalar(cg, v, store_struct_place(cg, v, struct_value_type(cg, &dst) != NULL,
+                                                         array_field(cg, &dst) != NULL));
+        return;
+    case AST_MEM_STORE:
+        if (s->child_count < 2) return;
+        refuse_struct_scalar(cg, s->children[0]->children[0], SV_SCALAR);
+        refuse_struct_scalar(cg, s->children[1], store_struct_place(cg, s->children[1], struct_value_type(cg, s->children[0]) != NULL, 0));
+        return;
+    case AST_RETURN:
+        if (s->child_count > 0)
+            refuse_struct_scalar(cg, s->children[0], (g_cur_fn && fn_ret_struct(g_cur_fn)) ? SV_WHOLE : SV_VALUE);
+        return;
+    case AST_IF:
+    case AST_WHILE:
+        // The condition; `if carry { }` has none. An `else if` is a block of its own.
+        if (s->child_count > 0 && !(s->flags & AF_CARRY)) refuse_struct_scalar(cg, s->children[0], SV_SCALAR);
+        return;
+    case AST_BLOCK:
+    case AST_LABEL:
+    case AST_BREAK:
+    case AST_CONTINUE:
+    case AST_JMP:
+    case AST_DATA:
+        return;
+    default:
+        refuse_struct_scalar(cg, s, SV_VALUE);   // a statement of its own, such as a call
+        return;
+    }
 }
 
 // `let dst: P = src` (init) or `dst = src`, where dst is a struct: a local, a
