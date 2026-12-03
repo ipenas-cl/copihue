@@ -1,0 +1,4 @@
+tests/errors/memfix_width_cmp_u8.lap:8:13: error: 'x + one' is computed as u8 in this comparison and can wrap around; write '((x + one) as u8)' to compare the wrapped value, or 'x as i64 + one' for the exact value
+      8 |     if (x + one == 0) { return 1; }
+        |             ^
+1 error, compilation failed

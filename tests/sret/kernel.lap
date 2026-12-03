@@ -147,7 +147,7 @@ fn kmain() -> i64 {
     check(1, p1.x == 10 && p1.y == 20);
     check(2, p2.x == 99 && p2.y == 88);
     check(3, clobber(1000) == 1063);
-    check(4, p1.x + p2.x == 109);
+    check(4, p1.x as i64 + p2.x == 109);
     check(5, sum(p1) + sum(p1) == 60);
     let a: P = lit(3, 4);
     check(6, a.x == 3 && a.y == 4);
@@ -165,7 +165,7 @@ fn kmain() -> i64 {
     check(10, f.x == 7 && f.y == 8 && b.n == 9);
     g = mk(11, 12);
     let h = from_global();
-    check(11, h.x + h.y == 23);
+    check(11, h.x as i64 + h.y == 23);
     let t: [P; 3];
     t[0] = mk(1, 2);
     t[1] = mk(3, 4);

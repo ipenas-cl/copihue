@@ -1,0 +1,10 @@
+// 4000000000 fits in u32 (its largest value is 4294967295), so `a + b > 4000000000` with u32
+// operands compares at 32 bits, where the sum wraps, or at 64 bits, where it does not (0.45.13):
+// an error with both ways to write it. A literal that does not fit (5000000000) compares at 64
+// bits. With 0.45.12 it compiled and compared the wrapped sum (3705032704), so it was false.
+fn main() -> i64 {
+    let a: u32 = 4000000000;
+    let b: u32 = 4000000000;
+    if (a + b > 4000000000) { return 1; }
+    return 0;
+}

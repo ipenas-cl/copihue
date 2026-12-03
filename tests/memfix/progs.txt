@@ -88,3 +88,5 @@ tests/lang/sizeof_ptr.lap
 tests/lang/signed_elem.lap
 # 0.45.13: the size of a generic with a trait bound in a length, a const and a global, in any order.
 tests/lang/size_bound.lap
+# 0.45.13: the width of the arithmetic in an argument, a return value and a comparison.
+tests/lang/width_call.lap

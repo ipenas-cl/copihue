@@ -360,6 +360,7 @@ typedef struct AstNode {
 #define AF_BAD     2097152 // its error is already reported; what uses it reports nothing more:
                            // a use of a constant whose value is an error, or a declaration
                            // (let, global, field, parameter, function, cast) whose type was refused
+#define AF_WIDTH   4194304 // a comparison whose arithmetic width is decided (widen_compare)
 
 // Symbol table
 typedef struct {
@@ -7803,11 +7804,21 @@ static int cmp_legacy_unsigned(Codegen* cg, AstNode* n) {
     return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
 }
 
+static void widen_to_ty(Codegen* cg, AstNode* e, VTy dst);
+
 static void check_arg(Codegen* cg, AstNode* arg, int idx, const char* fname, VTy dst) {
     char ctx[128];
     if (!arg) return;
     snprintf(ctx, sizeof ctx, "argument %d of '%s'", idx + 1, fname ? fname : "(call)");
     check_types(arg, ctx, dst, expr_ty(cg, arg));
+    widen_to_ty(cg, arg, dst);
+}
+
+// The value of `return e` (src is its type) meets the function's return type.
+static void check_return(Codegen* cg, AstNode* e, VTy src) {
+    VTy dst = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
+    check_types(e, "return value", dst, src);
+    widen_to_ty(cg, e, dst);
 }
 
 static Symbol* local_slice(Codegen* cg, AstNode* id);
@@ -8169,11 +8180,141 @@ static void widen_arith(Codegen* cg, AstNode* e, int dbits, int dsg) {
     }
 }
 
+// Mark e, the value given to a destination of bits/sg, when that is wider.
+static void widen_to_width(Codegen* cg, AstNode* e, int bits, int sg) {
+    if (!e || legacy_bits() || bits < 16) return;
+    widen_arith(cg, e, bits, sg);
+}
+
 // Mark the right-hand side of `let x: T = e` / `x = e` when T is a wider integer.
 static void widen_to_dest(Codegen* cg, AstNode* rhs, const char* type_name) {
     int bits = 0, sg = 0;
-    if (!rhs || !type_name || legacy_bits() || !int_name(type_name, &bits, &sg) || bits < 16) return;
-    widen_arith(cg, rhs, bits, sg);
+    if (type_name && int_name(type_name, &bits, &sg)) widen_to_width(cg, rhs, bits, sg);
+}
+
+// 0.45.13: a call argument (dst is the parameter's type) and a return value (the
+// function's return type) take the arithmetic at that width, as a store does.
+// A raw register of a builtin (syscall, VK_MEM) is 64 bits.
+static void widen_to_ty(Codegen* cg, AstNode* e, VTy dst) {
+    if (dst.kind == VK_MEM && expr_ty(cg, e).kind == VK_INT) dst = ty_i64();
+    if (dst.kind == VK_INT && !dst.lit) widen_to_width(cg, e, dst.bits, dst.sg);
+}
+
+// A +, -, * or << (or unary -) in the arithmetic e computed narrower than 64
+// bits: its exact result may not fit its type, and then it wraps around.
+static int arith_can_wrap(Codegen* cg, AstNode* e) {
+    if (!is_arith_node(e)) return 0;
+    VTy t = expr_ty(cg, e);
+    int shift = e->type == AST_BINOP && (!strcmp(e->op, "<<") || !strcmp(e->op, ">>"));
+    if (t.kind == VK_INT && !t.lit && t.bits < 64 &&
+        (!strcmp(e->op, "+") || !strcmp(e->op, "-") || !strcmp(e->op, "*") || !strcmp(e->op, "<<")))
+        return 1;
+    for (int i = 0; i < e->child_count && !(shift && i > 0); i++)
+        if (arith_can_wrap(cg, e->children[i])) return 1;
+    return 0;
+}
+
+static void append_place(AstNode* n, char* buf, int len);
+
+// The source text of an arithmetic expression, for a message: `(a + b) / 2`. A
+// nested operator is in parentheses unless it is the left operand of one of the
+// same kind. With to_i64, the first operand that is not a number gets ` as i64`.
+static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n, int* cap);
+
+static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
+    if (is_arith_node(e)) {
+        AstNode* l = e->children[0];
+        if (e->type == AST_UNARY) {
+            buf_add(s, n, cap, e->op);
+            append_operand(l, l && l->type == AST_BINOP, to_i64, s, n, cap);
+            return;
+        }
+        append_operand(l, l && l->type == AST_BINOP && l->op && strcmp(l->op, e->op), to_i64, s, n, cap);
+        buf_add(s, n, cap, " ");
+        buf_add(s, n, cap, e->op);
+        buf_add(s, n, cap, " ");
+        append_operand(e->children[1], e->children[1] && e->children[1]->type == AST_BINOP,
+                       to_i64, s, n, cap);
+        return;
+    }
+    if (e && e->type == AST_CAST && e->child_count == 1 && e->value) {
+        int keep = 0;
+        AstNode* c = e->children[0];
+        append_operand(c, c && c->type == AST_BINOP, &keep, s, n, cap);
+        buf_add(s, n, cap, " as ");
+        buf_add(s, n, cap, e->value);
+    } else {
+        char leaf[160];
+        leaf[0] = '\0';
+        append_place(e, leaf, (int)sizeof leaf);
+        buf_add(s, n, cap, leaf);
+    }
+    if (*to_i64 && e && e->type != AST_NUMBER) {
+        buf_add(s, n, cap, " as i64");
+        *to_i64 = 0;
+    }
+}
+
+static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n, int* cap) {
+    if (paren) buf_add(s, n, cap, "(");
+    append_expr(e, to_i64, s, n, cap);
+    if (paren) buf_add(s, n, cap, ")");
+}
+
+static char* expr_text(AstNode* e, int to_i64) {
+    char* s = NULL;
+    int n = 0, cap = 0;
+    buf_add(&s, &n, &cap, "");
+    append_expr(e, &to_i64, &s, &n, &cap);
+    return s;
+}
+
+// e, arithmetic of type t that can wrap, compared with a side as narrow as it.
+static void diag_narrow_compare(AstNode* e, VTy t) {
+    char* text = expr_text(e, 0);
+    char* exact = expr_text(e, 1);
+    diag_error(e->line, e->col, "'%s' is computed as %s in this comparison and can wrap around; write "
+               "'((%s) as %s)' to compare the wrapped value, or '%s' for the exact value",
+               text, t.disp, text, t.disp, exact);
+    free(text);
+    free(exact);
+}
+
+// 0.45.13. A comparison has no destination. A side that is arithmetic narrower
+// than 64 bits is computed at 64 bits (i64) when the other side is wider, or is a
+// literal that does not fit its type: `buf[0] + buf[15] == 510` with u8 elements
+// compares 510, not 254. When the other side is as narrow, or a literal that
+// fits, and the arithmetic can wrap, either width could be meant: an error asks
+// for `as T` (the wrapped value) or `as i64` on an operand (the exact one).
+// Not in bits 16/32 (there are no 64-bit registers); AF_WIDTH: decided once.
+static void widen_compare(Codegen* cg, AstNode* n) {
+    VTy t[2];
+    int wide[2] = {0, 0};
+    if (n->child_count != 2 || legacy_bits() || (n->flags & AF_WIDTH)) return;
+    t[0] = expr_ty(cg, n->children[0]);
+    t[1] = expr_ty(cg, n->children[1]);
+    if (t[0].kind != VK_INT || t[1].kind != VK_INT) return;
+    n->flags |= AF_WIDTH;
+    for (int i = 0; i < 2; i++) {
+        VTy o = t[1 - i];
+        if (!is_arith_node(n->children[i]) || t[i].lit || t[i].bits >= 64) continue;
+        if (o.lit ? !lit_fits(t[i].bits, t[i].sg, o.litv) : o.bits > t[i].bits) {
+            wide[i] = 1;
+        } else if (arith_can_wrap(cg, n->children[i])) {
+            diag_narrow_compare(n->children[i], t[i]);
+            return;
+        }
+    }
+    for (int i = 0; i < 2; i++)
+        if (wide[i]) widen_arith(cg, n->children[i], 64, 1);
+}
+
+// Every comparison in the expressions of statement n (not in its blocks), before
+// any of its code: the -O2 branches read a comparison without gen_expr.
+static void widen_compares(Codegen* cg, AstNode* n) {
+    if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
+    if (n->type == AST_COMPARE) widen_compare(cg, n);
+    for (int i = 0; i < n->child_count; i++) widen_compares(cg, n->children[i]);
 }
 
 // `x = e` for a scalar integer local or global. The statement form at -O2
@@ -11074,6 +11215,12 @@ static void lower_slice_eq(Codegen* cg, AstNode* n) {
         }
     }
     for (i = 0; i < n->child_count; i++) lower_slice_eq(cg, n->children[i]);
+}
+
+// What statement n's expressions need before any of its code is generated.
+static void lower_stmt(Codegen* cg, AstNode* n) {
+    lower_slice_eq(cg, n);
+    widen_compares(cg, n);
 }
 
 static void gen_slice_eq_call(Codegen* cg, AstNode* n) {
@@ -16319,7 +16466,7 @@ static void gen_arm_body(Codegen* cg, AstNode* body) {
             gen_stmt(cg, body->children[i]);
         body = v;
     }
-    lower_slice_eq(cg, body);
+    lower_stmt(cg, body);
     bt = expr_ty(cg, body);
     if (bt.kind == VK_ENUM || bt.kind == VK_STRUCT || bt.kind == VK_SLICE)
         emit(cg, "    xor rax, rax\n");
@@ -20856,8 +21003,8 @@ static void emit_tail_step(Codegen* cg, AstNode* n, int do_jmp) {
     AstNode* expr = tail_acc_expr(n);
     AstNode* call = tail_acc_call(n);
     if (g_cur_fn) {
-        VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
-        check_types(n->children[0], "return value", dst_ty, expr_ty(cg, n->children[0]));
+        check_return(cg, n->children[0], expr_ty(cg, n->children[0]));
+        if (call) check_user_args(cg, call, g_cur_fn);
     }
     if (expr) gen_expr(cg, expr);
     else emit(cg, "    xor rax, rax\n");
@@ -20915,7 +21062,7 @@ static void emit_acc_plus_rax(Codegen* cg) {
 
 static void gen_stmt_node(Codegen* cg, AstNode* n) {
     if (!n) return;  // Null safety
-    lower_slice_eq(cg, n);
+    lower_stmt(cg, n);
     int keep = g_fwd_hold;
     g_fwd_hold = 0;
     if (!keep) g_fwd_ok = 0;
@@ -20943,7 +21090,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
             g_prev2_stmt = i > 1 ? n->children[i - 2] : NULL;
             g_prev_stmt = i > 0 ? n->children[i - 1] : NULL;
             if (keep && i == 0) g_fwd_hold = 1;
-            lower_slice_eq(cg, n->children[i]);
+            lower_stmt(cg, n->children[i]);
             sunk = try_sink_masks(cg, n, i);
             if (sunk >= 2) {
                 i += sunk - 1;
@@ -21044,8 +21191,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 return;
             }
             if (g_cur_fn) {
-                VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
-                check_types(n->children[0], "return value", dst_ty, src_ty);
+                check_return(cg, n->children[0], src_ty);
                 // check_types named it; the call's temporary is not a value.
                 if (src_ty.kind == VK_SLICE && n->children[0]->type == AST_CALL) return;
             }
@@ -23642,6 +23788,8 @@ void gen_func(Codegen* cg, AstNode* n) {
     }
 
     AstNode* body = n->children[param_count];
+    // The early return and the rotated tail loop below emit the first `if` here.
+    if (body && body->child_count > 0) lower_stmt(cg, body->children[0]);
     EarlyRet early_body = match_early_ret(cg, n);
     int body_from = early_body.ok ? 1 : 0;
     // Keep the base if in the body. The entry jl returns the raw parameter;
@@ -23649,8 +23797,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     if (g_tail_acc) body_from = 0;
     if (early_body.ok && g_cur_fn) {
         AstNode* ret = body->children[0]->children[1]->children[0];
-        VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
-        check_types(ret->children[0], "return value", dst_ty, expr_ty(cg, ret->children[0]));
+        check_return(cg, ret->children[0], expr_ty(cg, ret->children[0]));
     }
     if (g_tail_acc && tail_rotate_body(n)) {
         // Bottom test. The hot edge is one taken branch back to the step.
@@ -23662,6 +23809,7 @@ void gen_func(Codegen* cg, AstNode* n) {
         int exit_lab = new_label(cg);
         int loop_lab = new_label(cg);
         tail_spun = 1;
+        lower_stmt(cg, retn);
         if (!early_body.ok) {
             g_fwd_ok = 0;
             g_nonneg_reg = NULL;
@@ -23688,7 +23836,7 @@ void gen_func(Codegen* cg, AstNode* n) {
             int sunk;
             g_prev2_stmt = i > 1 ? body->children[i - 2] : NULL;
             g_prev_stmt = i > 0 ? body->children[i - 1] : NULL;
-            lower_slice_eq(cg, body->children[i]);
+            lower_stmt(cg, body->children[i]);
             sunk = try_sink_masks(cg, body, i);
             if (sunk >= 2) {
                 i += sunk - 1;

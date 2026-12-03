@@ -71,7 +71,7 @@ fn kmain() -> i64 {
     hs[2] = 300;
     let r2: *i16 = &hs[2];
     r2[0] = 99;
-    check(4, hs[0] + hs[1] + hs[2] == 399);
+    check(4, hs[0] as i64 + hs[1] + hs[2] == 399);
     let ws: [u32; 2];
     ws[0] = 5;
     ws[1] = 6;
