@@ -16,7 +16,9 @@
 # a comparison (one that can wrap is refused), and the names of a module in a message; and (0.45.14)
 # `*p` read at the width and sign of its pointee, a comparison right after a cast, and one error for
 # a size cycle through a generic instance; and (0.45.15) a global array of pointers or bools at 8
-# bytes per element, `&p` of a pointer as its address, and names nasm reads as its words. Called by tests/run_tests.sh with the compiler path; also
+# bytes per element, `&p` of a pointer as its address, and names nasm reads as its words; and
+# (0.45.16) an element of a [*T; N] field as a *T, and a [T; N] field used as a whole refused. Called
+# by tests/run_tests.sh with the compiler path; also
 # runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -74,7 +76,9 @@
 #    `&p` of a pointer local, parameter and global (**pp, *pp = q), and uses functions, globals, a
 #    data block and a label named like nasm words. tests/memfix/kernel_ptr_array_bound.lap (0.45.15,
 #    --checked) fills a global array of pointers at every index and then stores past it: MEMOK and
-#    never LEAK.
+#    never LEAK. tests/memfix/kernel_field_ptr_array.lap (0.45.16, with and without --checked) uses an
+#    element of a [*T; N] field of a local and a global struct as the *T it is: read, passed, returned,
+#    dereferenced, written through, and &s.ps[i] as a **T.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -121,12 +125,14 @@ for src in tests/errors/memfix_*.lap; do
     ( cd "$WORK" && "$CC" $mode >/dev/null 2>err.txt ) && { bad "$name [$mode] compiled but should have failed"; continue; }
     got=$(grep -m1 'error:' "$WORK/err.txt" | sed 's/^[^ ]*: error: //')
     [ "$got" = "$want" ] || bad "$name [$mode]: message '$got', expected '$want'"
-    wl=$(grep -m1 'error:' "tests/expected/errors/$name.err" | sed -E 's/^[^:]*:([0-9]+):.*/\1/')
-    gl=$(grep -m1 'error:' "$WORK/err.txt" | sed -E 's/^[^:]*:([0-9]+):.*/\1/')
+    # file:line:col: error: ..., or module:file:line:col: error: ... for a file that declares a module
+    wl=$(grep -m1 'error:' "tests/expected/errors/$name.err" | sed -E 's/^[^ ]*:([0-9]+):[0-9]+: error: .*/\1/')
+    gl=$(grep -m1 'error:' "$WORK/err.txt" | sed -E 's/^[^ ]*:([0-9]+):[0-9]+: error: .*/\1/')
     [ "$wl" = "$gl" ] || bad "$name [$mode]: line $gl, expected $wl"
     for f in prog.out prog.o prog.asm prog.bin output.asm output.o; do
       [ -e "$WORK/$f" ] && bad "$name [$mode]: left $f behind"
     done
+    ls -d "$WORK"/.copihue-* >/dev/null 2>&1 && bad "$name [$mode]: left a work directory behind"
     ok
   done
 done
@@ -167,7 +173,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_const_late.lap tests/memfix/kernel_ud.lap tests/memfix/trap_ud2.lap \
          tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap tests/memfix/kernel_size_order.lap \
          tests/memfix/kernel_signed_load.lap tests/memfix/kernel_width.lap tests/memfix/kernel_deref_width.lap \
-         tests/memfix/kernel_ptr_array.lap tests/memfix/kernel_ptr_array_bound.lap; do
+         tests/memfix/kernel_ptr_array.lap tests/memfix/kernel_ptr_array_bound.lap \
+         tests/memfix/kernel_field_ptr_array.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -238,7 +245,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_deref_width.lap -O0 --checked" "kernel_deref_width.lap -O2 --checked" \
               "kernel_ptr_array.lap -O0" "kernel_ptr_array.lap -O2" \
               "kernel_ptr_array.lap -O0 --checked" "kernel_ptr_array.lap -O2 --checked" \
-              "kernel_ptr_array_bound.lap -O0 --checked" "kernel_ptr_array_bound.lap -O2 --checked"; do
+              "kernel_ptr_array_bound.lap -O0 --checked" "kernel_ptr_array_bound.lap -O2 --checked" \
+              "kernel_field_ptr_array.lap -O0" "kernel_field_ptr_array.lap -O2" \
+              "kernel_field_ptr_array.lap -O0 --checked" "kernel_field_ptr_array.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

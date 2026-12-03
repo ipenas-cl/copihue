@@ -76,7 +76,7 @@ static char* trim(char* s) {
     return s;
 }
 
-static char* dup(const char* s) {
+static char* asm_strdup(const char* s) {
     size_t n = strlen(s) + 1;
     char* p = malloc(n);
     if (p) memcpy(p, s, n);
@@ -104,7 +104,7 @@ static void ext_add(Ctx* c, const char* name) {
         c->capext = c->capext ? c->capext * 2 : 8;
         c->ext = realloc(c->ext, (size_t)c->capext * sizeof *c->ext);
     }
-    c->ext[c->next++] = dup(name);
+    c->ext[c->next++] = asm_strdup(name);
 }
 
 static int equ_find(Ctx* c, const char* name, int64_t* v) {
@@ -213,7 +213,7 @@ static int define_label(Ctx* c, int line, const char* full, int sec) {
     int64_t v;
     if (equ_find(c, full, &v)) return fail(c, line, "'%s' is both a label and an equ", full);
     Sym* s = calloc(1, sizeof *s);
-    s->name = dup(full); s->sec = sec; s->item = c->nit; s->line = line;
+    s->name = asm_strdup(full); s->sec = sec; s->item = c->nit; s->line = line;
     s->off = sec == ASM_SEC_TEXT ? 0 : (long)c->dpos[sec];
     unsigned h = hash(full) % c->ntab;
     s->next = c->tab[h]; c->tab[h] = s;
@@ -233,13 +233,13 @@ static int is_data_dir(const char* d) {
 
 // Pass 1: classify lines, collect equs; 2: build items (called with the equ table full).
 static int collect_equs(Ctx* c, const char* src) {
-    char* copy = dup(src);
+    char* copy = asm_strdup(src);
     int line = 0;
     for (char* p = copy; p; ) {
         char* nl = strchr(p, '\n');
         if (nl) *nl = 0;
         line++;
-        char* raw = dup(p);
+        char* raw = asm_strdup(p);
         XLine x;
         x64_classify(raw, &x);
         if (x.kind == XL_EQU) {
@@ -253,7 +253,7 @@ static int collect_equs(Ctx* c, const char* src) {
             }
             if (equ_find(c, x.name, &old)) { free(raw); free(copy); return fail(c, line, "equ '%s' defined twice", x.name); }
             if (c->nequ == c->capequ) { c->capequ = c->capequ ? c->capequ * 2 : 64; c->equ = realloc(c->equ, (size_t)c->capequ * sizeof *c->equ); }
-            c->equ[c->nequ].name = dup(x.name); c->equ[c->nequ].v = v; c->equ[c->nequ].line = line; c->nequ++;
+            c->equ[c->nequ].name = asm_strdup(x.name); c->equ[c->nequ].v = v; c->equ[c->nequ].line = line; c->nequ++;
         }
         free(raw);
         p = nl ? nl + 1 : NULL;
@@ -419,12 +419,12 @@ static int data_directive(Ctx* c, int sec, int line, const char* dir, char* args
                 pool_put(c, it, buf, w);
                 if (d->has_sym) {
                     it->rel = (XReloc){0, type, "", d->v};
-                    it->rsym = dup(d->sym);
+                    it->rsym = asm_strdup(d->sym);
                 }
             } else {
                 if (d->has_sym) {
                     if (c->ndr == c->capdr) { c->capdr = c->capdr ? c->capdr * 2 : 64; c->dr = realloc(c->dr, c->capdr * sizeof *c->dr); }
-                    c->dr[c->ndr++] = (DReloc){sec, c->dpos[sec], type, dup(d->sym), d->v, line};
+                    c->dr[c->ndr++] = (DReloc){sec, c->dpos[sec], type, asm_strdup(d->sym), d->v, line};
                 }
                 dput(c, sec, buf, (size_t)w, 0);
             }
@@ -435,15 +435,15 @@ static int data_directive(Ctx* c, int sec, int line, const char* dir, char* args
 }
 
 static int read_lines(Ctx* c, const char* src) {
-    char* copy = dup(src);
+    char* copy = asm_strdup(src);
     char parent[128] = "";
     int sec = ASM_SEC_TEXT, line = 0, rc = 0;
     for (char* p = copy; p && rc == 0; ) {
         char* nl = strchr(p, '\n');
         if (nl) *nl = 0;
         line++;
-        char* raw = dup(p);
-        char* work = dup(p);
+        char* raw = asm_strdup(p);
+        char* work = asm_strdup(p);
         XLine x;
         x64_classify(work, &x);
         p = nl ? nl + 1 : NULL;
@@ -472,7 +472,7 @@ static int read_lines(Ctx* c, const char* src) {
             if (!strcmp(x.dir, "global")) {
                 if (!*args || strpbrk(args, " \t,")) { rc = fail(c, line, "global takes one name"); goto next; }
                 if (c->nglob == c->capglob) { c->capglob = c->capglob ? c->capglob * 2 : 8; c->glob = realloc(c->glob, (size_t)c->capglob * sizeof *c->glob); }
-                c->glob[c->nglob++] = dup(args);
+                c->glob[c->nglob++] = asm_strdup(args);
                 goto next;
             }
             if (!strcmp(x.dir, "extern")) {
@@ -506,7 +506,7 @@ static int read_lines(Ctx* c, const char* src) {
                 it->forcelong = o->neark;
                 it->islong = it->is_call || o->neark;
                 if (it->is_call && (o->shortk || o->neark)) { rc = fail(c, line, "call takes no short/near"); goto next; }
-                it->target = dup(full);
+                it->target = asm_strdup(full);
                 goto next;
             }
             XEnc e; const char* why = NULL;
@@ -528,7 +528,7 @@ static int read_lines(Ctx* c, const char* src) {
                 char full[256];
                 if (qualify(c, line, parent, e.rel.sym, full, sizeof full)) { rc = -1; goto next; }
                 it->rel = e.rel;
-                it->rsym = dup(full);
+                it->rsym = asm_strdup(full);
             }
         }
     next:
@@ -715,7 +715,7 @@ static int assemble(Ctx* c, AsmOut* out) {
     for (size_t h = 0; h < c->ntab; h++)
         for (Sym* s = c->tab[h]; s; s = s->next) {
             AsmSym* y = &out->sym[out->nsym++];
-            y->name = dup(s->name); y->sec = s->sec; y->global = s->global; y->line = s->line;
+            y->name = asm_strdup(s->name); y->sec = s->sec; y->global = s->global; y->line = s->line;
             y->off = s->sec == ASM_SEC_TEXT ? sym_addr(c, s) : s->off;
         }
     qsort(out->sym, out->nsym, sizeof *out->sym, sym_cmp);
@@ -727,7 +727,7 @@ static int assemble(Ctx* c, AsmOut* out) {
         for (int k = 0; k < ASM_NSEC && !used; k++)
             for (size_t r = 0; r < out->sec[k].nrel && !used; r++)
                 used = out->sec[k].rel[r].sec == ASM_SEC_UNDEF && !strcmp(out->sec[k].rel[r].sym, c->ext[i]);
-        if (used) out->ext[out->next++] = dup(c->ext[i]);
+        if (used) out->ext[out->next++] = asm_strdup(c->ext[i]);
     }
     return 0;
 }

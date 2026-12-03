@@ -1,0 +1,21 @@
+// A [T; N] field is not assigned as a whole (0.45.16): its elements are. Before, `h.ps = q` and
+// `h.arr = 7` wrote the first element, with no message.
+struct H { n: i64, arr: [i64; 3], ps: [*i64; 3] }
+
+let g: H;
+
+fn main() -> i32 {
+    let x: i64 = 42;
+    let q: *i64 = &x;
+    let h: H;
+    h.ps = q;
+    g.ps = q;
+    h.arr = 7;
+    h.ps[0] = q;
+    return 0;
+}
+
+fn reset(h: *H) -> i64 {
+    h.arr = 0;
+    return 0;
+}

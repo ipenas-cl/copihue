@@ -1,0 +1,35 @@
+// A [T; N] field used as a whole is not a value (0.45.16): in a let, as an argument, in a return, in
+// a comparison and as an operand. Before, it compiled with the type of an element and the value of
+// the address of the array: `let t: i64 = h.arr` gave t an address, `take_p(h.ps)` gave take_p the
+// address of the array as a *i64, and `h.ps == q` compared that address. &h.ps, sizeof(h.ps) and
+// h.ps[i] are still what they were (the last lines).
+struct H { n: i64, arr: [i64; 3], ps: [*i64; 3] }
+
+let g: H;
+
+fn take_p(p: *i64) -> i64 { return *p; }
+fn take_i(v: i64) -> i64 { return v; }
+
+fn main() -> i32 {
+    let x: i64 = 42;
+    let q: *i64 = &x;
+    let h: H;
+    let a: *i64 = h.ps;
+    let b: i64 = h.arr;
+    let c = g.ps;
+    take_p(h.ps);
+    take_i(g.arr);
+    if (h.arr == x) { return 1; }
+    if (g.ps != q) { return 2; }
+    let d: i64 = h.arr + 1;
+    let e: i64 = *h.ps;
+    let ok: **i64 = &h.ps;
+    let n: i64 = sizeof(h.ps) + sizeof(g.arr);
+    h.ps[1] = q;
+    take_i(*h.ps[1] + g.arr[0]);
+    return 0;
+}
+
+fn back(h: *H) -> *i64 {
+    return h.ps;
+}

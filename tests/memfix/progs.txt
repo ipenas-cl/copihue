@@ -98,3 +98,9 @@ tests/lang/global_ptr_array.lap
 tests/lang/addr_of_ptr.lap
 # 0.45.15: functions and globals named like nasm words (at, byte, rel, gs ...).
 tests/lang/nasm_names.lap
+# 0.45.16: an element of a [*T; N] field is a *T (local and global struct).
+tests/lang/field_ptr_array.lap
+# 0.45.16: a string or an array literal initializes a local and a global array the same way.
+tests/lang/arr_init_text.lap
+# 0.45.16: arithmetic of two literals is the literal of its value at -O0 as at -O2.
+tests/lang/lit_arith_narrow.lap

@@ -13,10 +13,12 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <dirent.h>
+#include <unistd.h>
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.15"
+#define LANG_VERSION  "0.45.16"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -7210,6 +7212,7 @@ static const char* target_nasm(Codegen* cg, AstNode* id);
 static char* array_elem_type_name(Codegen* cg, AstNode* arr);
 static char* obj_record_type(Codegen* cg, AstNode* obj);
 static StructField* access_field(Codegen* cg, AstNode* fa);
+static StructField* array_field(Codegen* cg, AstNode* n);
 static int sizeof_node(Codegen* cg, AstNode* n);
 static int gen_embedded_array(Codegen* cg, AstNode* field, AstNode* index, AstNode* value);
 static int gen_embedded_elem_addr(Codegen* cg, AstNode* field, StructField* f, AstNode* index);
@@ -7473,6 +7476,8 @@ static VTy ty_indexed(Codegen* cg, AstNode* base) {
         char* et = array_elem_type_name(cg, base);
         if (et) return ty_from_spelled(cg, et);
     }
+    StructField* af = array_field(cg, base);
+    if (af) return ty_from_spelled(cg, af->type_name);
     VTy b = expr_ty(cg, base);
     if (b.kind == VK_PTR && b.disp[0] == '*') return ty_from_spelled(cg, after_star(b.disp));
     if (b.kind == VK_SLICE && b.disp[0] == '[' && b.disp[1] == ']') return ty_from_spelled(cg, b.disp + 2);
@@ -7512,7 +7517,8 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
     }
     if (c->type == AST_FIELD_ACCESS) {
         StructField* f = access_field(cg, c);
-        VTy inner = ty_field(cg, c);
+        StructField* af = array_field(cg, c);
+        VTy inner = af ? ty_from_spelled(cg, af->type_name) : ty_field(cg, c);
         if (f && f->is_volatile && inner.disp[0] && inner.disp[0] != '*') {
             char raw[220];
             snprintf(raw, sizeof raw, "*volatile %s", inner.disp);
@@ -7556,6 +7562,7 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
             return ty_from_spelled(cg, raw);
         }
     }
+    if (array_field(cg, n)) return ty_unk();     // not a value: whole_array_field says so
     char* rec = obj_record_type(cg, n->children[0]);
     if (!rec) return ty_unk();
     char* ft = typetab_field_type(cg->types, rec, n->name);
@@ -7626,9 +7633,10 @@ static VTy ty_named_int(int bits, int sg) {
 }
 
 // Width is the wider typed operand. Signed only when both are signed.
-// A bare literal adopts the other side when it fits; if it does not, or both
-// sides are literals, the operation stays i64 (folding and literal errors).
-// A shift uses the left operand only. 64-bit results stay i64.
+// A bare literal adopts the other side when it fits; if it does not, the
+// operation stays i64. Two literals are one literal (ty_binop), except a
+// division by zero, which stays i64. A shift uses the left operand only.
+// 64-bit results stay i64.
 static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
     if (shift) {
@@ -7677,6 +7685,16 @@ static VTy ty_binop(Codegen* cg, AstNode* n) {
     int plus = n->op && n->op[0] == '+' && !n->op[1];
     int minus = n->op && n->op[0] == '-' && !n->op[1];
     int shift = n->op && (!strcmp(n->op, "<<") || !strcmp(n->op, ">>"));
+    // An array field as an operand is an error of its own (whole_array_field); the sum has no type.
+    if (n->child_count > 1 && (array_field(cg, n->children[0]) || array_field(cg, n->children[1])))
+        return ty_unk();
+    // Two integer literals make the literal of their value, computed as every constant is
+    // (const_binop, also the -O1 folder's). The type does not depend on the level: before 0.45.16
+    // `0 - 3` was an i64 at -O0 and the literal -3 once -O1 had folded it.
+    if (L.kind == VK_INT && L.lit && R.kind == VK_INT && R.lit && n->op) {
+        long long v;
+        if (const_binop(n->op, L.litv, R.litv, &v) == 1) return ty_lit(v);
+    }
     if ((plus || minus) && (L.kind == VK_PTR || L.kind == VK_ADDR) && R.kind == VK_INT) {
         if (L.kind == VK_ADDR) return ty_addr();
         L.addr_int = 1;
@@ -13884,6 +13902,47 @@ static void store_literal_fields(Codegen* cg, AstNode* n, int base) {
     }
 }
 
+// "abc" as the array literal [97, 98, 99, 0]: a string gives an array its bytes and a 0.
+static AstNode* text_as_array_literal(AstNode* s) {
+    AstNode* lit = ast_new(AST_ARRAY_LITERAL);
+    size_t len = strlen(s->value);
+    lit->line = s->line;
+    lit->col = s->col;
+    for (size_t i = 0; i <= len; i++) {
+        AstNode* num = ast_new(AST_NUMBER);
+        char nb[8];
+        snprintf(nb, sizeof nb, "%d", (unsigned char)s->value[i]);
+        num->value = strdup(nb);
+        num->line = s->line;
+        num->col = s->col;
+        ast_add(lit, num);
+    }
+    return lit;
+}
+
+// The initializer *slot of the array `name` of n elements, a local or a global let (0.45.16): an
+// array literal of at most n values, or a string, which becomes the literal of its bytes and a 0.
+// Fewer values than n are accepted: the rest of a global is 0, the rest of a local is what an
+// uninitialized local holds. Before, a global took more values than n (and reserved them), a local
+// evaluated anything else and dropped it, and a local dropped a string. 1 when it is refused.
+static int array_init_refused(AstNode** slot, const char* name, int n) {
+    AstNode* init = *slot;
+    int text = init->type == AST_STRING;
+    if (text) *slot = init = text_as_array_literal(init);
+    if (init->type != AST_ARRAY_LITERAL) {
+        const char* example = n == 1 ? "[1]" : n == 2 ? "[1, 2]" : n == 3 ? "[1, 2, 3]" : "[1, 2, ...]";
+        diag_error(init->line, init->col, "'%s' is an array of %d element%s; initialize it with a literal such as %s, or assign its elements",
+                   name, n, n == 1 ? "" : "s", example);
+        return 1;
+    }
+    if (n > 0 && init->child_count > n) {
+        diag_error(init->line, init->col, "%d values for an array of %d elements%s", init->child_count, n,
+                   text ? " (the bytes of the string and its final 0)" : "");
+        return 1;
+    }
+    return 0;
+}
+
 // `let a: [T; N] = [e0, e1, ...]` into the local array `sym` (0.45.1). Each
 // element is stored at the stride a[i] reads with and at its own width. Before,
 // every element was a qword at i*8: b[1] of a [u8; 3] read a byte of the first
@@ -13894,10 +13953,6 @@ static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
     int is_st = 0;
     int el = elem_layout(cg, et, &is_st);
     StructType* est = is_st ? typetab_lookup(cg->types, (char*)et) : NULL;
-    if (sym->array_len > 0 && lit->child_count > sym->array_len) {
-        diag_error(lit->line, lit->col, "%d values for an array of %d elements", lit->child_count, sym->array_len);
-        return;
-    }
     emit(cg, "    ; array literal\n");
     for (int i = 0; i < lit->child_count; i++) {
         AstNode* e = lit->children[i];
@@ -14031,10 +14086,11 @@ static char* index_elem_type(Codegen* cg, AstNode* base) {
     if (!et) et = ptr_field_elem(cg, base);
     if (!et) et = (char*)slice_operand_elem(cg, base);
     if (et) return et;
+    StructField* af = array_field(cg, base);
+    if (af) return af->type_name;
     if (base && base->type == AST_FIELD_ACCESS) {
         StructField* f = access_field(cg, base);
         if (!f || !f->type_name) return NULL;
-        if (f->array_len > 0) return f->type_name;
         return f->type_name[0] == '*' ? f->type_name + 1 : NULL;
     }
     return base ? expr_pointee_record(cg, base) : NULL;
@@ -14261,6 +14317,14 @@ static StructField* access_field(Codegen* cg, AstNode* fa) {
     rec = obj_record_type(cg, fa->children[0]);
     if (!rec) return NULL;
     return typetab_field(cg->types, rec, fa->name);
+}
+
+// The [T; N] field that n names (s.f or p.f), or NULL. Its element type is f->type_name: the type
+// of s.f[i] (ty_indexed, index_elem_type) and what &s.f points to (ty_addr_of). s.f alone is not
+// a value (whole_array_field).
+static StructField* array_field(Codegen* cg, AstNode* n) {
+    StructField* f = n && n->type == AST_FIELD_ACCESS ? access_field(cg, n) : NULL;
+    return f && f->array_len > 0 && f->type_name ? f : NULL;
 }
 
 // Appends to buf (len bytes, NUL-terminated); stops quietly when full.
@@ -14520,6 +14584,23 @@ static void value_spelling(Codegen* cg, AstNode* v, char* buf, int len) {
 static void short_place_text(AstNode* n, char* buf, int len) {
     place_text(n, buf, len);
     if (strstr(buf, "this expression") || (int)strlen(buf) + 1 >= len) snprintf(buf, len, "...");
+}
+
+// s.f of a [T; N] field used as a whole: read (a let, an argument, a return, a comparison, an
+// operand) or assigned. Before 0.45.16 a read gave the address of the array with the type of an
+// element, and an assignment wrote the first element. 1 when n is one (the error is reported).
+static int whole_array_field(Codegen* cg, AstNode* n, int store) {
+    StructField* f = array_field(cg, n);
+    char what[128];
+    if (!f) return 0;
+    short_place_text(n, what, sizeof what);
+    if (store)
+        diag_error(n->line, n->col, "'%s' is an array of %d elements; assign its elements, as in '%s[0] = ...'",
+                   what, f->array_len, what);
+    else
+        diag_error(n->line, n->col, "'%s' is an array of %d elements; write '%s[0]' for the first one or '&%s[0]' for its address",
+                   what, f->array_len, what, what);
+    return 1;
 }
 
 // The struct an operand of `a + b` (any operator) is; NULL if neither is one.
@@ -17439,15 +17520,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
         AstNode* obj = n->children[0];
         char* field_name = n->name;
 
-        // [T; N] decays to the address of its first element. Loading it as a
-        // scalar would read past the element and into the next field.
-        {
-            StructField* af = access_field(cg, n);
-            if (af && af->array_len > 0) {
-                if (!gen_field_addr(cg, obj, field_name))
-                    diag_error(n->line, n->col, "cannot take the address of field '%s'", field_name);
-                return;
-            }
+        if (whole_array_field(cg, n, 0)) {
+            emit(cg, "    xor rax, rax\n");
+            return;
         }
 
         if (try_ptr_field_load(cg, obj, field_name)) return;
@@ -17920,6 +17995,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             fk[0] = obj;
             fld.children = fk;
             fld.child_count = 1;
+            if (whole_array_field(cg, &fld, 1)) return;
             tf = access_field(cg, &fld);
             if (tf && tf->is_slice) {
                 Symbol* t = slice_into_temp(cg, value_expr, tf->type_name + 2);
@@ -21334,13 +21410,8 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
 
             emit(cg, "    ; Array local: %s: [%s; %d] (%d bytes total)\n", n->name, n->value ? n->value : "i64", n->array_size, total_size);
 
-            // If there's an initializer, generate it
-            if (n->child_count > 0) {
-                if (n->children[0]->type == AST_ARRAY_LITERAL)
-                    gen_array_literal_into(cg, n->children[0], &cg->symtab->symbols[cg->symtab->count - 1]);
-                else
-                    gen_expr(cg, n->children[0]);
-            }
+            if (n->child_count > 0 && !array_init_refused(&n->children[0], n->name, n->array_size))
+                gen_array_literal_into(cg, n->children[0], &cg->symtab->symbols[cg->symtab->count - 1]);
             return;
         }
 
@@ -24752,16 +24823,12 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
     const char* tn = gvar->value;
     int done = 0;
     if (!init || is_slice) return 0;
-    if (init->type == AST_STRING) return 0;   // a pointer to the bytes, placed by the caller
     if (!is_ptr && tn && enum_lookup(tn)) return 0;   // reported on its own
-    snprintf(what, sizeof what, "the initializer of global '%s'", gvar->name ? gvar->name : "?");
     if (is_array) {
-        if (init->type == AST_STRING) return 0;
-        if (init->type != AST_ARRAY_LITERAL) {
-            diag_error(init->line ? init->line : gvar->line, init->line ? init->col : gvar->col,
-                       "%s must be an array literal or a string", what);
-            return 1;
-        }
+        int text = init->type == AST_STRING;      // its bytes go in as they are, as before
+        if (array_init_refused(&gvar->children[0], gvar->name ? gvar->name : "?", gvar->array_size)) return 1;
+        if (text) return 0;
+        init = gvar->children[0];
         for (int j = 0; j < init->child_count; j++) {
             char ew[240];
             snprintf(ew, sizeof ew, "element %d of the initializer of global '%s'", j,
@@ -24770,6 +24837,8 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
         }
         return done;
     }
+    if (init->type == AST_STRING) return 0;   // a pointer to the bytes, placed by the caller
+    snprintf(what, sizeof what, "the initializer of global '%s'", gvar->name ? gvar->name : "?");
     return fold_init_value(&gvar->children[0], what, tn, gvar->is_pointer, gvar);
 }
 
@@ -24932,24 +25001,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
                     }
                 }
             }
-            // If string literal initialization for byte array
-            else if (is_initialized && gvar->children[0]->type == AST_STRING) {
-                AstNode* str_lit = gvar->children[0];
-                GlobalVar* gv = global_exact(&global_symtab, symn);
-                if (gv && is_array) {
-                    // Convert string to array of bytes
-                    char* str_val = str_lit->value;
-                    int str_len = strlen(str_val);
-                    gv->array_init_count = str_len + 1;  // Include null terminator
-                    gv->array_init_values = malloc(sizeof(char*) * (str_len + 1));
-                    for (int j = 0; j < str_len; j++) {
-                        char buf[8];
-                        sprintf(buf, "%d", (unsigned char)str_val[j]);
-                        gv->array_init_values[j] = strdup(buf);
-                    }
-                    gv->array_init_values[str_len] = strdup("0");  // Null terminator
-                }
-            }
+            // A string into an array became the literal of its bytes (array_init_refused).
             // Backstop: an initialized global with nothing to emit would be an undefined
             // symbol for the assembler. Say so on the let.
             if (is_initialized && !init_folded) {
@@ -25549,9 +25601,10 @@ static void usage(FILE* o) {
         "A hosted program (and a -c object) is assembled and written as ELF by the compiler\n"
         "itself, with no nasm and no ld. A program the built-in assembler does not take\n"
         "(asm(\"...\"), naked, interrupt and syscall functions, bits 16/32, --freestanding -c)\n"
-        "is built with nasm and ld instead, with a warning.\n"
+        "is built with nasm and ld instead, with a warning. Their files go to a directory of\n"
+        "the compilation beside the output (.copihue-XXXXXX), removed when it ends.\n"
         "  --nasm              always assemble with nasm and link with ld (the way before the\n"
-        "                      built-in back end); keeps output.asm and output.o\n"
+        "                      built-in back end); -S writes the assembly it reads\n"
         "  --native            the default, but strict: refuse what the built-in assembler does\n"
         "                      not take instead of falling back; cannot be used with -S,\n"
         "                      --freestanding, --flat, --boot or --elf\n"
@@ -25582,15 +25635,76 @@ static void usage(FILE* o) {
         "  -h, --help          show this help\n");
 }
 
+// The files the compiler writes on the way to its output (the assembly nasm reads, the object ld
+// links, a flat map) live in a directory of their own, made with mkdtemp beside the output when the
+// first one is needed: compilations running at once in one directory never share a file. Commands
+// run inside it with the old names (output.asm, output.o), so nasm's messages and the file symbol
+// of an object are what they were. The directory goes, with everything in it, when the compiler
+// exits, whether it failed or not.
+#define WORK_PATH_MAX 4096
+#define WORK_ASM "output.asm"                // the assembly nasm reads
+static const char* g_work_base = ".";    // the directory of the output
+static char g_work_dir[WORK_PATH_MAX];   // empty until the first file needs it
+
+static void work_dir_remove(void) {
+    DIR* d = opendir(g_work_dir);
+    if (d) {
+        char p[WORK_PATH_MAX + 256];
+        for (struct dirent* e; (e = readdir(d)) != NULL; ) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            snprintf(p, sizeof p, "%s/%s", g_work_dir, e->d_name);
+            remove(p);
+        }
+        closedir(d);
+    }
+    rmdir(g_work_dir);
+}
+
+// The directory of a path: "." for a bare name.
+static const char* dir_of(const char* path) {
+    const char* slash = strrchr(path, '/');
+    if (!slash) return ".";
+    if (slash == path) return "/";
+    return strndup(path, (size_t)(slash - path));
+}
+
+static const char* work_dir(void) {
+    if (g_work_dir[0]) return g_work_dir;
+    snprintf(g_work_dir, sizeof g_work_dir, "%s/.copihue-XXXXXX", g_work_base);
+    if (!mkdtemp(g_work_dir)) {
+        fprintf(stderr, COMPILER_BIN ": error: cannot make a work directory in '%s', the directory of the output: %s; "
+                        "-o must name a file in a directory that exists and can be written\n", g_work_base, strerror(errno));
+        exit(1);
+    }
+    atexit(work_dir_remove);
+    return g_work_dir;
+}
+
+// The path of a file of the work directory, as the compiler opens it.
+static void work_path(char* buf, size_t n, const char* name) {
+    snprintf(buf, n, "%s/%s", work_dir(), name);
+}
+
+// The file of the work directory becomes the output: rename, in one step, so nobody sees half a file.
+static int work_publish(const char* name, const char* dest) {
+    char p[WORK_PATH_MAX + 64];
+    work_path(p, sizeof p, name);
+    if (rename(p, dest) == 0) return 0;
+    fprintf(stderr, COMPILER_BIN ": error: cannot write '%s': %s\n", dest, strerror(errno));
+    return 1;
+}
+
+// A command run inside the work directory; a and b are names of files in it.
 static int run_cmd(const char* fmt, const char* a, const char* b) {
-    char cmd[4096];
+    char cmd[WORK_PATH_MAX + 512];
     char fmt2[256];
     // --pic: a literal address (an MMIO register) stays absolute on purpose; nasm need not warn.
     if (g_pic && !strncmp(fmt, "nasm -f bin", 11) && strlen(fmt) < 200) {
         snprintf(fmt2, sizeof fmt2, "nasm -w-ea-absolute%s", fmt + 4);
         fmt = fmt2;
     }
-    snprintf(cmd, sizeof(cmd), fmt, a, b);
+    int n = snprintf(cmd, sizeof cmd, "cd '%s' && ", work_dir());
+    snprintf(cmd + n, sizeof cmd - (size_t)n, fmt, a, b);
     return system(cmd);
 }
 
@@ -25749,18 +25863,36 @@ static int flat_parse_map(const char* path, unsigned long long* origin,
     return 1;
 }
 
-static int emit_flat_elf(const char* asm_path, const char* elf_path) {
-    const char* map_asm = "output.flatmap.asm";
-    const char* map_path = "output.flat.map";
-    const char* raw_path = "output.flat.bin";
+// nasm -f bin of the work directory's output.asm with a map of its sections and symbols. The [map]
+// line goes at the end, so nasm's line numbers are those of the assembly. The image and the map stay
+// in the work directory; their paths go to raw_path and map_path. 0 when nasm failed.
+static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
+    char asm_path[WORK_PATH_MAX + 64];
+    work_path(asm_path, sizeof asm_path, WORK_ASM);
+    FILE* f = fopen(asm_path, "a");
+    if (!f) {
+        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
+        return 0;
+    }
+    fprintf(f, "\n[map all output.map]\n");
+    fclose(f);
+    if (run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin") != 0) {
+        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
+        return 0;
+    }
+    work_path(map_path, n, "output.map");
+    work_path(raw_path, n, "output.bin");
+    return 1;
+}
+
+static int emit_flat_elf(const char* elf_path) {
+    char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
     FlatSec* secs = NULL;
     FlatSym* syms = NULL;
     unsigned char* raw = NULL;
     unsigned char* elf = NULL;
-    FILE* in;
     FILE* out;
     FILE* rf;
-    char buf[8192];
     unsigned long long origin = 0;
     unsigned long long entry = 0;
     int nsec = 0, nsym = 0, nph = 0, has_entry = 0;
@@ -25773,22 +25905,7 @@ static int emit_flat_elf(const char* asm_path, const char* elf_path) {
     unsigned char* sp;
     int rc = 1;
 
-    in = fopen(asm_path, "r");
-    out = fopen(map_asm, "w");
-    if (!in || !out) {
-        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
-        if (in) fclose(in);
-        if (out) fclose(out);
-        return 1;
-    }
-    while (fgets(buf, sizeof buf, in)) fputs(buf, out);
-    fprintf(out, "\n[map all %s]\n", map_path);
-    fclose(in);
-    fclose(out);
-    if (run_cmd("nasm -f bin '%s' -o '%s'", map_asm, raw_path) != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
-        goto done;
-    }
+    if (!flat_assemble_mapped(map_path, raw_path, sizeof map_path)) return 1;
     secs = calloc(FLAT_MAX_SEC, sizeof *secs);
     syms = calloc(FLAT_MAX_SYM, sizeof *syms);
     if (!secs || !syms || !flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym))
@@ -25976,9 +26093,6 @@ static int emit_flat_elf(const char* asm_path, const char* elf_path) {
     fclose(out);
     rc = 0;
 done:
-    remove(map_asm);
-    remove(map_path);
-    remove(raw_path);
     free(secs);
     free(syms);
     free(raw);
@@ -26113,11 +26227,9 @@ static void check_traits(AstNode* prog, TypeTable* tt) {
 #define AXE1_HEADER 16ULL
 #define AXE1_PAYLOAD_MAX (4096ULL - AXE1_HEADER)
 
-static int emit_flat_measured(const char* asm_path, const char* out_path, int axe, int sizes) {
+static int emit_flat_measured(const char* out_path, int axe, int sizes) {
     int axe1 = axe == 1, axe2 = axe == 2;
-    const char* map_asm = "output.axe2.asm";
-    const char* map_path = "output.axe2.map";
-    const char* raw_path = "output.axe2.bin";
+    char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
     FlatSec* secs = calloc(FLAT_MAX_SEC, sizeof *secs);
     FlatSym* syms = calloc(FLAT_MAX_SYM, sizeof *syms);
     unsigned char* raw = NULL;
@@ -26126,25 +26238,9 @@ static int emit_flat_measured(const char* asm_path, const char* out_path, int ax
     unsigned long long data_at = 0, bss_at = 0;
     int nsec = 0, nsym = 0, has_entry = 0, rc = 1;
     size_t raw_len = 0;
-    char buf[8192];
-    FILE* in = fopen(asm_path, "r");
-    FILE* out = fopen(map_asm, "w");
     FILE* rf;
 
-    if (!secs || !syms || !in || !out) {
-        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
-        if (in) fclose(in);
-        if (out) fclose(out);
-        goto done;
-    }
-    while (fgets(buf, sizeof buf, in)) fputs(buf, out);
-    fprintf(out, "\n[map all %s]\n", map_path);
-    fclose(in);
-    fclose(out);
-    if (run_cmd("nasm -f bin '%s' -o '%s'", map_asm, raw_path) != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
-        goto done;
-    }
+    if (!secs || !syms || !flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
     if (!flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym)) goto done;
     {
         int t = flat_sec_index(secs, nsec, ".text");
@@ -26262,9 +26358,6 @@ done:
     free(secs);
     free(syms);
     free(raw);
-    remove(map_asm);
-    remove(map_path);
-    remove(raw_path);
     return rc;
 }
 
@@ -26287,10 +26380,8 @@ typedef struct {
     unsigned flags;
 } PeSec;
 
-static int emit_pe_efi(const char* asm_path, const char* out_path) {
-    const char* map_asm = "output.pe.asm";
-    const char* map_path = "output.pe.map";
-    const char* raw_path = "output.pe.bin";
+static int emit_pe_efi(const char* out_path) {
+    char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
     FlatSec* secs = calloc(FLAT_MAX_SEC, sizeof *secs);
     FlatSym* syms = calloc(FLAT_MAX_SYM, sizeof *syms);
     unsigned char* raw = NULL;
@@ -26299,26 +26390,10 @@ static int emit_pe_efi(const char* asm_path, const char* out_path) {
     unsigned long long text_len = 0, data_len = 0, bss_len = 0, data_rva = 0, bss_rva = 0, data_off = 0;
     int nsec = 0, nsym = 0, has_entry = 0, rc = 1, npe = 0;
     size_t raw_len = 0, file_len = 0;
-    char buf[8192];
     PeSec pe[4];
-    FILE* in = fopen(asm_path, "r");
-    FILE* out = fopen(map_asm, "w");
     FILE* rf;
 
-    if (!secs || !syms || !in || !out) {
-        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the PE map assembly\n");
-        if (in) fclose(in);
-        if (out) fclose(out);
-        goto done;
-    }
-    while (fgets(buf, sizeof buf, in)) fputs(buf, out);
-    fprintf(out, "\n[map all %s]\n", map_path);
-    fclose(in);
-    fclose(out);
-    if (run_cmd("nasm -f bin '%s' -o '%s'", map_asm, raw_path) != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
-        goto done;
-    }
+    if (!secs || !syms || !flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
     if (!flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym)) goto done;
     {
         int t = flat_sec_index(secs, nsec, ".text");
@@ -26483,9 +26558,6 @@ done:
     free(syms);
     free(raw);
     free(file);
-    remove(map_asm);
-    remove(map_path);
-    remove(raw_path);
     return rc;
 }
 
@@ -26666,8 +26738,12 @@ int main(int argc, char** argv) {
             fprintf(stderr, "%s: warning: the '" OLDER_SRC_EXT "' extension is deprecated (the language was renamed from Chronos); use '" SRC_EXT "'\n", input);
     }
 
-    const char* asm_out = only_asm ? (out ? out : "output.asm") : "output.asm";
+    // -S writes the assembly where the user said; anything else writes it in the work directory,
+    // beside the output, only if nasm is to read it.
     const char* exe_out = out ? out : (g_reloc ? "output.o" : g_pe_efi ? "a.efi" : "a.out");
+    char work_asm[WORK_PATH_MAX + 64] = "";
+    const char* asm_out = only_asm ? (out ? out : "output.asm") : work_asm;
+    g_work_base = dir_of(exe_out);
 
     if (verbose) {
         fprintf(stderr, LANG_NAME " " LANG_VERSION ": compiling %s (-O%d%s)\n",
@@ -26734,6 +26810,7 @@ int main(int argc, char** argv) {
     // A hosted program or a -c object goes to the built-in assembler straight
     // from memory; -S, --flat, --boot and --nasm go through the file.
     int via_mem = !only_asm && !g_flat_org && !g_nasm;
+    if (!only_asm && !via_mem) work_path(work_asm, sizeof work_asm, WORK_ASM);
     StringTable* strtab = strtab_new();
     codegen(ast, via_mem ? NULL : asm_out, strtab, types);
     if (g_pic && g_error_count == 0) pic_audit(asm_out);
@@ -26743,19 +26820,21 @@ int main(int argc, char** argv) {
         if (via_mem) free(g_asm_mem); else remove(asm_out);
         return 1;
     }
-    if (verbose && !g_flat_org && !via_mem) fprintf(stderr, "  wrote %s\n", asm_out);
+    if (verbose && only_asm) fprintf(stderr, "  wrote %s\n", asm_out);
     if (only_asm) return 0;
+    // A compilation that fails leaves no output, not the one of an earlier compilation.
+    remove(exe_out);
     if (g_flat_org) {
-        int rc = g_pe_efi ? emit_pe_efi(asm_out, exe_out)
-               : g_flat_elf ? emit_flat_elf(asm_out, exe_out)
-               : (g_axe1 || g_axe2 || g_sizes) ? emit_flat_measured(asm_out, exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
-                            : run_cmd("nasm -f bin '%s' -o '%s'", asm_out, exe_out);
+        int plain = !g_flat_elf && !g_axe1 && !g_axe2 && !g_sizes && !g_pe_efi;
+        int rc = g_pe_efi ? emit_pe_efi(exe_out)
+               : g_flat_elf ? emit_flat_elf(exe_out)
+               : !plain ? emit_flat_measured(exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
+                        : run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
         if (rc != 0) {
-            if (!g_flat_elf && !g_axe1 && !g_axe2 && !g_sizes && !g_pe_efi)
-                fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
+            if (plain) fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
             return 1;
         }
-        remove(asm_out);
+        if (plain && work_publish("output.bin", exe_out) != 0) return 1;
         if (verbose) fprintf(stderr, "  wrote %s (%s, org %s)\n", exe_out,
                              g_pe_efi ? "pe32+ efi application" : g_flat_elf ? "flat elf" : g_axe1 ? "axe1 image" : g_axe2 ? "axe2 image" : "flat binary", g_flat_org);
         return 0;
@@ -26779,11 +26858,10 @@ int main(int argc, char** argv) {
             if (g_native_why[0])
                 fprintf(stderr, COMPILER_BIN ": error: --native does not take this program (%s);\n"
                                 "  build it without --native to use nasm and ld\n", g_native_why);
-            else if (rc == NATIVE_ASSEMBLE) {
-                write_whole_file(asm_out, g_asm_mem, g_asm_len);     // left behind to look at, as when nasm fails
-                fprintf(stderr, COMPILER_BIN ": error: --native cannot assemble this program (%s in %s);\n"
-                                "  build it without --native to use nasm and ld\n", err, asm_out);
-            } else
+            else if (rc == NATIVE_ASSEMBLE)
+                fprintf(stderr, COMPILER_BIN ": error: --native cannot assemble this program (%s of the assembly that -S writes);\n"
+                                "  build it without --native to use nasm and ld\n", err);
+            else
                 fprintf(stderr, COMPILER_BIN ": error: --native cannot write the %s: %s\n", g_reloc ? "object" : "executable", err);
             free(g_asm_mem);
             return 1;
@@ -26791,6 +26869,7 @@ int main(int argc, char** argv) {
         if (!silent)
             fprintf(stderr, COMPILER_BIN ": warning: the built-in assembler does not take this program (%s); falling back to nasm%s\n",
                     why, g_reloc ? "" : " and ld");
+        work_path(work_asm, sizeof work_asm, WORK_ASM);
         if (write_whole_file(asm_out, g_asm_mem, g_asm_len) != 0) {
             fprintf(stderr, COMPILER_BIN ": error: cannot write %s\n", asm_out);
             free(g_asm_mem);
@@ -26799,26 +26878,20 @@ int main(int argc, char** argv) {
         free(g_asm_mem);
     }
 
-    if (g_reloc) {
-        if (run_cmd("nasm -f elf64 '%s' -o '%s'", asm_out, exe_out) != 0) {
-            fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed; this is a compiler bug, please report it\n");
-            return 1;
-        }
-        remove(asm_out);
-        if (verbose) fprintf(stderr, "  wrote %s (elf64 relocatable, nasm)\n", exe_out);
-        return 0;
-    }
-
-    remove("output.o");
-    remove(exe_out);
-    if (run_cmd("nasm -f elf64 '%s' -o output.o%s", asm_out, "") != 0) {
+    if (run_cmd("nasm -f elf64 %s -o %s", WORK_ASM, "output.o") != 0) {
         fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed; this is a compiler bug, please report it\n");
         return 1;
     }
-    if (run_cmd("ld output.o -o '%s'%s", exe_out, "") != 0) {
+    if (g_reloc) {
+        if (work_publish("output.o", exe_out) != 0) return 1;
+        if (verbose) fprintf(stderr, "  wrote %s (elf64 relocatable, nasm)\n", exe_out);
+        return 0;
+    }
+    if (run_cmd("ld %s -o %s", "output.o", "output") != 0) {
         fprintf(stderr, COMPILER_BIN ": error: linker (ld) failed\n");
         return 1;
     }
+    if (work_publish("output", exe_out) != 0) return 1;
     if (verbose) fprintf(stderr, "  linked ./%s\n", exe_out);
     return 0;
 }

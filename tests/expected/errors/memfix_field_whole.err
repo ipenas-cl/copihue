@@ -1,0 +1,31 @@
+tests/errors/memfix_field_whole.lap:17:21: error: 'h.ps' is an array of 3 elements; write 'h.ps[0]' for the first one or '&h.ps[0]' for its address
+     17 |     let a: *i64 = h.ps;
+        |                     ^
+tests/errors/memfix_field_whole.lap:18:20: error: 'h.arr' is an array of 3 elements; write 'h.arr[0]' for the first one or '&h.arr[0]' for its address
+     18 |     let b: i64 = h.arr;
+        |                    ^
+tests/errors/memfix_field_whole.lap:19:15: error: 'g.ps' is an array of 3 elements; write 'g.ps[0]' for the first one or '&g.ps[0]' for its address
+     19 |     let c = g.ps;
+        |               ^
+tests/errors/memfix_field_whole.lap:20:14: error: 'h.ps' is an array of 3 elements; write 'h.ps[0]' for the first one or '&h.ps[0]' for its address
+     20 |     take_p(h.ps);
+        |              ^
+tests/errors/memfix_field_whole.lap:21:14: error: 'g.arr' is an array of 3 elements; write 'g.arr[0]' for the first one or '&g.arr[0]' for its address
+     21 |     take_i(g.arr);
+        |              ^
+tests/errors/memfix_field_whole.lap:22:11: error: 'h.arr' is an array of 3 elements; write 'h.arr[0]' for the first one or '&h.arr[0]' for its address
+     22 |     if (h.arr == x) { return 1; }
+        |           ^
+tests/errors/memfix_field_whole.lap:23:11: error: 'g.ps' is an array of 3 elements; write 'g.ps[0]' for the first one or '&g.ps[0]' for its address
+     23 |     if (g.ps != q) { return 2; }
+        |           ^
+tests/errors/memfix_field_whole.lap:24:20: error: 'h.arr' is an array of 3 elements; write 'h.arr[0]' for the first one or '&h.arr[0]' for its address
+     24 |     let d: i64 = h.arr + 1;
+        |                    ^
+tests/errors/memfix_field_whole.lap:25:21: error: 'h.ps' is an array of 3 elements; write 'h.ps[0]' for the first one or '&h.ps[0]' for its address
+     25 |     let e: i64 = *h.ps;
+        |                     ^
+tests/errors/memfix_field_whole.lap:34:14: error: 'h.ps' is an array of 3 elements; write 'h.ps[0]' for the first one or '&h.ps[0]' for its address
+     34 |     return h.ps;
+        |              ^
+10 errors, compilation failed

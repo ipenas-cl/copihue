@@ -5,6 +5,8 @@ chronos_program
 !tests/x64/*.asm
 output.asm
 output.o
+# work directory of a compilation that was killed before it could remove it (0.45.16)
+.copihue-*/
 api_server
 api_monitor
 api_client

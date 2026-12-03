@@ -1,0 +1,17 @@
+// An array is initialized with an array literal or a string (0.45.16). Before, a local evaluated
+// any other value and dropped it, with no message (`let a: [i64; 2] = 5` left a as the frame held
+// it), and a global said only that it must be an array literal or a string.
+fn five() -> i64 { return 5; }
+
+let g: [i64; 2] = 5;
+let n: i64 = 4;
+let h: [i64; 3] = n;
+
+fn main() -> i32 {
+    let v: i64 = 4;
+    let a: [i64; 2] = 5;
+    let b: [i64; 2] = v;
+    let c: [i64; 1] = v + 1;
+    let d: [i64; 4] = five();
+    return 0;
+}

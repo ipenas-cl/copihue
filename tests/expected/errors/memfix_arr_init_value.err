@@ -1,0 +1,19 @@
+tests/errors/memfix_arr_init_value.lap:6:19: error: 'g' is an array of 2 elements; initialize it with a literal such as [1, 2], or assign its elements
+      6 | let g: [i64; 2] = 5;
+        |                   ^
+tests/errors/memfix_arr_init_value.lap:8:19: error: 'h' is an array of 3 elements; initialize it with a literal such as [1, 2, 3], or assign its elements
+      8 | let h: [i64; 3] = n;
+        |                   ^
+tests/errors/memfix_arr_init_value.lap:12:23: error: 'a' is an array of 2 elements; initialize it with a literal such as [1, 2], or assign its elements
+     12 |     let a: [i64; 2] = 5;
+        |                       ^
+tests/errors/memfix_arr_init_value.lap:13:23: error: 'b' is an array of 2 elements; initialize it with a literal such as [1, 2], or assign its elements
+     13 |     let b: [i64; 2] = v;
+        |                       ^
+tests/errors/memfix_arr_init_value.lap:14:27: error: 'c' is an array of 1 element; initialize it with a literal such as [1], or assign its elements
+     14 |     let c: [i64; 1] = v + 1;
+        |                           ^
+tests/errors/memfix_arr_init_value.lap:15:23: error: 'd' is an array of 4 elements; initialize it with a literal such as [1, 2, ...], or assign its elements
+     15 |     let d: [i64; 4] = five();
+        |                       ^
+6 errors, compilation failed
