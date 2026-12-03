@@ -84,3 +84,5 @@ tests/lang/size_order.lap
 tests/lang/size_nested.lap
 tests/lang/size_generic.lap
 tests/lang/sizeof_ptr.lap
+# 0.45.13: an element of an array of i8, i16 or i32 read with its sign.
+tests/lang/signed_elem.lap

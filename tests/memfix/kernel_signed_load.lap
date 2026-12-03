@@ -1,0 +1,144 @@
+// Flat kernel at 0x8000 for QEMU (0.45.13), with and without --checked: an element of a signed type
+// of 8, 16 or 32 bits is read with its sign, as a narrow load of a signed type is documented to be:
+// from a local and a global array (a constant index and one in a register), an array field, a
+// pointer, a pointer field and a slice. A sum of such elements keeps its value in a wider
+// destination, an argument and a comparison. With 0.45.12 each element but the one of the array
+// field was read zero-extended (l8[0] == -1 was false, and l16[0] read 65535); only the cut of a
+// narrow sum to its type hid it. COM1 says MEMOK, or FAIL and the number of the first check that
+// failed.
+
+let bad: i64 = 0;
+let g8: [i8; 2];
+let g16: [i16; 2];
+let g32: [i32; 2];
+let gp16: *i16;
+
+struct F { a8: [i8; 2], a16: [i16; 2], a32: [i32; 2], }
+struct P { p: *i16, }
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn idx(i: i64) -> i64 { return i; }
+
+fn same(x: i64) -> i64 { return x; }
+
+fn kmain() -> i64 {
+    let l8: [i8; 2];
+    let l16: [i16; 2];
+    let l32: [i32; 2];
+    let f: F;
+    let pp: P;
+    let i = idx(0);
+    l8[0] = -1;
+    l8[1] = -2;
+    l16[0] = -1;
+    l16[1] = -300;
+    l32[0] = -1;
+    l32[1] = -70000;
+    g8[0] = -1;
+    g16[0] = -1;
+    g32[0] = -1;
+    f.a8[0] = -1;
+    f.a16[0] = -1;
+    f.a32[0] = -1;
+    let p8: *i8 = &l8[0];
+    let p16: *i16 = &l16[0];
+    let p32: *i32 = &l32[0];
+    gp16 = &l16[0];
+    pp.p = &l16[0];
+    let s8: []i8 = l8;
+
+    check(1, l8[0] == -1 && l16[0] == -1 && l32[0] == -1);
+    check(2, l8[i] == -1 && l16[i] == -1 && l32[i] == -1);
+    check(3, g8[0] == -1 && g16[0] == -1 && g32[0] == -1);
+    check(4, g8[i] == -1 && g16[i] == -1 && g32[i] == -1);
+    check(5, f.a8[i] == -1 && f.a16[i] == -1 && f.a32[i] == -1);
+    check(6, p8[i] == -1 && p16[i] == -1 && p32[i] == -1);
+    check(7, gp16[i] == -1 && pp.p[i] == -1);
+    check(8, s8[i] == -1);
+    let w: i64 = l8[i];
+    check(9, w == -1 && l16[0] as i64 == -1);
+    let sum: i64 = l16[0] + l16[1];
+    check(10, sum == 0 - 301);
+    check(11, same(l32[0] + l32[1]) == 0 - 70001);
+    check(12, l8[0] + l8[1] > sum && l32[0] as i64 + l32[1] == 0 - 70001);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

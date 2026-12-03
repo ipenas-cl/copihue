@@ -11,7 +11,7 @@
 # arrays, a pointer to or a cast to an array, an array return type, and a constant whose value uses
 # something that is not a constant (each refused with what it is and how to write it); and (0.45.12)
 # the size of a struct declared further down, cycles through sizes, and a struct that holds itself
-# by value after another field. Called by
+# by value after another field; and (0.45.13) a signed array element read with its sign. Called by
 # tests/run_tests.sh with the compiler path; also runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -53,7 +53,10 @@
 #    expression, and uses a const sizeof as the length of a local, a global and a field array.
 #    tests/memfix/kernel_size_order.lap (0.45.12, with and without --checked) fills arrays whose length
 #    is the size of a struct declared at the end of the file (local, global, field) and checks that
-#    what is declared after each array is untouched.
+#    what is declared after each array is untouched. tests/memfix/kernel_signed_load.lap (0.45.13, with
+#    and without --checked) reads an element of each kind of i8/i16/i32 array (local, global, field,
+#    pointer, pointer field, slice) and checks it is sign-extended, also in a sum given to a wider
+#    destination, an argument and a comparison.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -140,7 +143,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_struct_copy.lap tests/memfix/kernel_field_bound.lap tests/memfix/kernel_frame_ok.lap \
          tests/memfix/kernel_global_bound.lap tests/memfix/kernel_local_bound.lap tests/memfix/kernel_local_const.lap \
          tests/memfix/kernel_const_late.lap tests/memfix/kernel_ud.lap tests/memfix/trap_ud2.lap \
-         tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap tests/memfix/kernel_size_order.lap; do
+         tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap tests/memfix/kernel_size_order.lap \
+         tests/memfix/kernel_signed_load.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -200,7 +204,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_const_size.lap -O0" "kernel_const_size.lap -O2" \
               "kernel_const_size.lap -O0 --checked" "kernel_const_size.lap -O2 --checked" \
               "kernel_size_order.lap -O0" "kernel_size_order.lap -O2" \
-              "kernel_size_order.lap -O0 --checked" "kernel_size_order.lap -O2 --checked"; do
+              "kernel_size_order.lap -O0 --checked" "kernel_size_order.lap -O2 --checked" \
+              "kernel_signed_load.lap -O0" "kernel_signed_load.lap -O2" \
+              "kernel_signed_load.lap -O0 --checked" "kernel_signed_load.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

@@ -1156,11 +1156,16 @@ static const char* reg_word(const char* reg) {
     return "ax";
 }
 
-static void emit_scaled_load(Codegen* cg, const char* mem, int elem, int is_struct, const char* dest) {
+// An element at [mem] into dest: a signed i8/i16/i32 element sign-extends (sg),
+// an unsigned one zero-extends (0.45.13; before, every element zero-extended).
+static void emit_scaled_load(Codegen* cg, const char* mem, int elem, int is_struct, int sg,
+                             const char* dest) {
+    const char* ext = sg ? "movsx" : "movzx";
     if (!dest) dest = "rax";
     if (is_struct) emit(cg, "    lea %s, [%s]\n", dest, mem);
-    else if (elem == 1) emit(cg, "    movzx %s, byte [%s]\n", dest, mem);
-    else if (elem == 2) emit(cg, "    movzx %s, word [%s]\n", dest, mem);
+    else if (elem == 1) emit(cg, "    %s %s, byte [%s]\n", ext, dest, mem);
+    else if (elem == 2) emit(cg, "    %s %s, word [%s]\n", ext, dest, mem);
+    else if (elem == 4 && sg) emit(cg, "    movsxd %s, dword [%s]\n", dest, mem);
     else if (elem == 4) emit(cg, "    mov %s, [%s]\n", reg_dword(dest), mem);
     else emit(cg, "    mov %s, [%s]\n", dest, mem);
 }
@@ -2111,6 +2116,12 @@ static int int_name(const char* s, int* bits, int* sg) {
     /* bool is a 64-bit 0 or 1, so a comparison return typechecks and the bytes match i64. */
     if (!strcmp(s, "bool")) { *bits = 64; *sg = 1; return 1; }
     return 0;
+}
+
+// An element type whose narrow load sign-extends: i8, i16, i32 (i64 is whole).
+static int int_signed(const char* t) {
+    int bits = 0, sg = 0;
+    return t && int_name(t, &bits, &sg) && sg;
 }
 
 // v cut to an integer of `bits` bits, sign-extended when sg: what `v as T` keeps
@@ -12011,15 +12022,12 @@ static void load_slice_len(Codegen* cg, Symbol* s, GlobalVar* g) {
     else if (g) emit(cg, "    mov rcx, [%s+8]\n", g->name);
 }
 
-static void emit_elem_at_rbx(Codegen* cg, int es, int is_struct, int want_addr) {
+static void emit_elem_at_rbx(Codegen* cg, int es, int is_struct, int want_addr, const char* elem) {
     if (is_struct || want_addr) {
         emit(cg, "    mov rax, rbx\n");
         return;
     }
-    if (es <= 1) emit(cg, "    movzx rax, byte [rbx]\n");
-    else if (es == 2) emit(cg, "    movzx rax, word [rbx]\n");
-    else if (es == 4) emit(cg, "    mov eax, [rbx]\n");
-    else emit(cg, "    mov rax, [rbx]\n");
+    emit_sized_load_mark(cg, "rbx", es, int_signed(elem), 0);
 }
 
 static int gen_slice_index(Codegen* cg, AstNode* n, int want_addr) {
@@ -12060,7 +12068,7 @@ static int gen_slice_index(Codegen* cg, AstNode* n, int want_addr) {
         }
         if (es > 1) emit_scale_reg(cg, "rax", es);
         emit(cg, "    add rbx, rax\n");
-        emit_elem_at_rbx(cg, es, is_struct, want_addr);
+        emit_elem_at_rbx(cg, es, is_struct, want_addr, elem);
         return 1;
     }
     if (!slice_index_base(cg, arr, &s, &g, &unchecked)) return 0;
@@ -12089,7 +12097,7 @@ static int gen_slice_index(Codegen* cg, AstNode* n, int want_addr) {
     }
     if (es > 1) emit_scale_reg(cg, "rax", es);
     emit(cg, "    add rbx, rax\n");
-    emit_elem_at_rbx(cg, es, is_struct, want_addr);
+    emit_elem_at_rbx(cg, es, is_struct, want_addr, elem);
     return 1;
 }
 
@@ -12997,7 +13005,7 @@ static void gen_ptr_expr_load(Codegen* cg, AstNode* at, AstNode* base, AstNode* 
     }
     gen_ptr_expr_addr(cg, base, index, &a);
     if (a.rec) emit(cg, "    mov rax, rbx\n");
-    else emit_sized_load_mark(cg, "rbx", a.sz, 0, a.vol);
+    else emit_sized_load_mark(cg, "rbx", a.sz, int_signed(a.tn), a.vol);
 }
 
 // obj.field = value where obj is an expression with no name that is not an
@@ -13185,16 +13193,7 @@ void gen_array_index(Codegen* cg, AstNode* n) {
                 if (is_struct_elem) {
                     emit(cg, "    mov rax, rbx\n");  // Return address of struct element
                 } else {
-                    // Load element based on size
-                    if (elem_size == 1) {
-                        emit(cg, "    movzx rax, byte [rbx]\n");
-                    } else if (elem_size == 2) {
-                        emit(cg, "    movzx rax, word [rbx]\n");
-                    } else if (elem_size == 4) {
-                        emit(cg, "    mov eax, [rbx]\n");
-                    } else {
-                        emit(cg, "    mov rax, [rbx]\n");
-                    }
+                    emit_sized_load_mark(cg, "rbx", elem_size, int_signed(after_star(field_type)), 0);
                 }
                 return;
             }
@@ -13293,17 +13292,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             if (is_struct) {
                 emit(cg, "    mov rax, rbx\n");  // Return address of struct element
             } else {
-                const char* mark = sym->volatile_pointee ? "  ; volatile" : "";
-                // Load element based on size
-                if (elem_size == 1) {
-                    emit(cg, "    movzx rax, byte [rbx]%s\n", mark);
-                } else if (elem_size == 2) {
-                    emit(cg, "    movzx rax, word [rbx]%s\n", mark);
-                } else if (elem_size == 4) {
-                    emit(cg, "    mov eax, [rbx]%s\n", mark);
-                } else {
-                    emit(cg, "    mov rax, [rbx]%s\n", mark);
-                }
+                emit_sized_load_mark(cg, "rbx", elem_size, int_signed(after_star(sym->type_name)),
+                                     sym->volatile_pointee);
             }
             return;
         }
@@ -13345,7 +13335,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         if (o2_hosted() && scale_ok(elem_size)) {
             char mem[96];
             snprintf(mem, sizeof mem, "rbp%d+%s*%d", sym->offset, breg, elem_size);
-            emit_scaled_load(cg, mem, elem_size, is_struct, want ? want : "rax");
+            emit_scaled_load(cg, mem, elem_size, is_struct, int_signed(sym->type_name),
+                             want ? want : "rax");
             if (want) g_index_hit = 1;
         } else if (o2_hosted() && is_struct) {
             emit_scale_reg(cg, "rax", elem_size);
@@ -13357,14 +13348,10 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             emit(cg, "    mov rbx, rax\n");
             if (is_struct) {
                 emit(cg, "    lea rax, [rbp%d+rbx]\n", sym->offset);
-            } else if (elem_size == 1) {
-                emit(cg, "    movzx rax, byte [rbp%d+rbx]\n", sym->offset);
-            } else if (elem_size == 2) {
-                emit(cg, "    movzx rax, word [rbp%d+rbx]\n", sym->offset);
-            } else if (elem_size == 4) {
-                emit(cg, "    mov eax, [rbp%d+rbx]\n", sym->offset);
             } else {
-                emit(cg, "    mov rax, [rbp%d+rbx]\n", sym->offset);
+                char mem[48];
+                snprintf(mem, sizeof mem, "rbp%d+rbx", sym->offset);
+                emit_sized_load_mark(cg, mem, elem_size, int_signed(sym->type_name), 0);
             }
         }
     } else {
@@ -13402,7 +13389,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
                 const char* base = gvar->name;
                 if (g_garr_base && gvar->name && !strcmp(gvar->name, g_garr_name)) base = g_garr_base;
                 snprintf(mem, sizeof mem, "%s+%s*%d", base, idxreg ? idxreg : "rax", elem_size);
-                emit_scaled_load(cg, mem, elem_size, is_struct_elem, want ? want : "rax");
+                emit_scaled_load(cg, mem, elem_size, is_struct_elem, int_signed(gvar->elem_type),
+                                 want ? want : "rax");
                 if (want) g_index_hit = 1;
             } else if (o2_hosted() && is_struct_elem) {
                 emit_scale_reg(cg, "rax", elem_size);
@@ -13413,17 +13401,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
                 }
                 emit(cg, "    lea rbx, [%s]\n", gvar->name);
                 emit(cg, "    add rbx, rax\n");
-                if (is_struct_elem) {
-                    emit(cg, "    mov rax, rbx\n");
-                } else if (elem_size == 1) {
-                    emit(cg, "    movzx rax, byte [rbx]\n");
-                } else if (elem_size == 2) {
-                    emit(cg, "    movzx rax, word [rbx]\n");
-                } else if (elem_size == 4) {
-                    emit(cg, "    mov eax, [rbx]\n");
-                } else {
-                    emit(cg, "    mov rax, [rbx]\n");
-                }
+                if (is_struct_elem) emit(cg, "    mov rax, rbx\n");
+                else emit_sized_load_mark(cg, "rbx", elem_size, int_signed(gvar->elem_type), 0);
             }
         } else if (gvar && gvar->is_pointer) {
             gen_expr(cg, n->children[1]);
@@ -13444,15 +13423,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             emit(cg, "    mov rbx, [%s]\n", gvar->name);
             if (elem_size > 1) emit_scale_reg(cg, "rax", elem_size);
             emit(cg, "    add rbx, rax\n");
-            if (is_struct_elem) {
-                emit(cg, "    mov rax, rbx\n");
-            } else {
-                const char* mark = gvar->volatile_pointee ? "  ; volatile" : "";
-                if (elem_size == 1) emit(cg, "    movzx rax, byte [rbx]%s\n", mark);
-                else if (elem_size == 2) emit(cg, "    movzx rax, word [rbx]%s\n", mark);
-                else if (elem_size == 4) emit(cg, "    mov eax, [rbx]%s\n", mark);
-                else emit(cg, "    mov rax, [rbx]%s\n", mark);
-            }
+            if (is_struct_elem) emit(cg, "    mov rax, rbx\n");
+            else emit_sized_load_mark(cg, "rbx", elem_size, int_signed(base), gvar->volatile_pointee);
         } else {
             // Not a local, not an array or pointer global: a 0 here would be a silent wrong value.
             if (gvar)

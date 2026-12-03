@@ -1,0 +1,36 @@
+// An element of an array of a signed type of 8, 16 or 32 bits is read with its sign (0.45.13): from a
+// local array, a global one, a pointer and a slice, by itself and in a sum stored in an i64. With
+// 0.45.12 each was read zero-extended: 65535, a 10-digit number, 128, 251, 65535, the same 10 digits,
+// 65537 and 0.
+
+let g8: [i8; 2];
+
+fn main() -> i32 {
+    let h: [i16; 2] = [-1, 2];
+    let w: [i32; 2] = [-70000, 5];
+    let b: [i8; 2];
+    b[0] = -128;
+    b[1] = 127;
+    g8[1] = -5;
+    let p: *i16 = &h[0];
+    let s: []i32 = w;
+    let i: i64 = 0;
+    print_int(h[i]);
+    println("");
+    print_int(w[i]);
+    println("");
+    print_int(b[0]);
+    println("");
+    print_int(g8[1]);
+    println("");
+    print_int(p[i]);
+    println("");
+    print_int(s[i]);
+    println("");
+    let sum: i64 = h[0] + h[1];
+    print_int(sum);
+    println("");
+    if (b[i] < 0) { print_int(1); } else { print_int(0); }
+    println("");
+    return 0;
+}
