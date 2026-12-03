@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.17** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.18** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Values that were wrong in silence (0.45.18): a statement that is an expression other than a call or an assignment (`bump(&x) + 1;`, `-f();`, `a[f()];`) evaluates its operands and its calls, as `let _ = e;` does (it generated nothing, not even the calls); a frame address that leaves through a local pointer copied from a parameter or a global, through a function that keeps it or returns it, or through arithmetic (`q + 8`, `&q[i]`, `s.ptr`) is an error (below).
 - Values that were wrong in silence (0.45.17): a function named like a built-in (`fn read`) is an error where it is declared (the built-in took every call); the rest of a local array with fewer values than `N` is 0, as in a global; a frame address stored in a global or through a parameter's pointer is an error; a struct used as a number (`let x: i64 = p`, `p + 1`, `if (p)`) and `==` between two structs are errors (they used the struct's address); a call that drops a `Result` is an error, and `let _ = f();` drops it on purpose (below).
 - Array fields and array initializers (0.45.16): an element of a `[*T; N]` field is a `*T` (`s.ps[i]`), and the field alone (`s.ps`) is an error that says to write `s.ps[0]` or `&s.ps[0]`. A local and a global array take the same initializers: an array literal of at most `N` values or a string (its bytes and a 0); anything else is an error. Arithmetic of two literals (`0 - 3`) is typed the same at `-O0` and `-O2`. Builds with nasm at once in one directory no longer mix their files (below).
 - Pointers to pointers and arrays of pointers (0.45.15): `&p` of a pointer `p: *T` is its address, a `**T`, for a local, a parameter and a global; an element of a global array of pointers or bools is 8 bytes, as in a local array. A function, global or label may be named like a word of nasm (`at`, `byte`, `rel`, `gs`): the assembly writes it `$at` (below).
@@ -489,7 +490,7 @@ Refused, in `return e` (also `return e as T`), when `e` is:
 - a local array used as a value (`return arr` in a `-> *T` function: the array is its address);
 - a local or a parameter `q` that is set to one of those anywhere in the function (`let q = ...` or `q = ...`), or that copies one that is (`let r = q; return r`).
 
-The check does not follow the order of the statements: `q = &t; ...; q = &origin; return q` is refused although `q` points to the global at the return (`frame_order.lap`, the message ends the same as above: `cannot return q: it holds &t (line 7), ...`). Use a second variable for the address of the local, or `return &origin`. Not detected: the address stored through a local pointer (a store into a global or through a parameter is an error since 0.45.17, below); a call that keeps it or gives it back (`return keep(&t)`); arithmetic on it (`return q + 8`); and `&q[i]` or `&q.f` where `q` holds a frame address. A slice that views the frame (`return s` with `let s: []i64 = a` of a local array) has its own check since 0.45.0, which this one leaves alone. In a `naked` function (no frame) only `&Point { ... }` is refused. Before 0.45.5 every form above compiled, and the caller read whatever the stack held by then. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.5. Details: [reference, Returning a pointer into the frame](docs/REFERENCE.md#returning-a-pointer-into-the-frame).
+The check does not follow the order of the statements: `q = &t; ...; q = &origin; return q` is refused although `q` points to the global at the return (`frame_order.lap`, the message ends the same as above: `cannot return q: it holds &t (line 7), ...`). Use a second variable for the address of the local, or `return &origin`. Since 0.45.18 the check also follows what comes from a frame address: `return q + 8`, `return &q[i]` and `&q.f` where `q` holds one, and a call that gives it back (`return same(&t)`); a store, also through a local pointer, and a call that keeps it are errors too (0.45.17 and 0.45.18, below). A slice that views the frame (`return s` with `let s: []i64 = a` of a local array) has its own check since 0.45.0, which this one leaves alone. In a `naked` function (no frame) only `&Point { ... }` is refused. Before 0.45.5 every form above compiled, and the caller read whatever the stack held by then. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.5. Details: [reference, Returning a pointer into the frame](docs/REFERENCE.md#returning-a-pointer-into-the-frame).
 
 The hint names the type to return by value. In a function that returns a pointer it is the pointee, as above. In one that does not (an address returned as an integer), since 0.45.6 it is the type of what lives in the frame, and the hint does not ask to change the return type (`frame_int_bad.lap`, `fn level() -> i64 { let n: i64 = 5; return &n as i64; }`; 0.45.5 said `declare the function '-> T'` and `fn level(out: *T)`):
 
@@ -903,6 +904,100 @@ sorted.lap:2:25: error: the size of 'Node' depends on itself: Node -> sizeof(Sor
 
 Fix: write the length as a number (`pad: [u8; 16]`). Before 0.45.14 the same error came once per field of the template (`1:24` and `1:31`, on `struct Sorted<T> { lo: T, hi: T, }`).
 
+### A statement that is an expression is evaluated (0.45.18)
+
+A statement that is an operation, a comparison, an index, `*p`, a cast, a field or a literal is evaluated and its value dropped, as in `let _ = e;`: every operand runs, left to right, calls included. The design makes a dropped value an error only for a `Result` (rule R3 of [DESIGN_SECURITY](docs/DESIGN_SECURITY.md)), so the rule is to evaluate. `estmt_ok.lap` prints `3` and `4`, each on its line:
+
+```
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn main() -> i64 {
+    let n: i64 = 0;
+    bump(&n) + 1;
+    -bump(&n);
+    bump(&n) == 1;
+    print_int(n);                // 3: every call ran
+    println("");
+    let _ = bump(&n) * 2;
+    print_int(n);                // 4
+    println("");
+    return 0;
+}
+```
+
+Before 0.45.18 the three statements generated nothing, not even the calls, and the first line printed `0`. What is wrong in such a statement is now reported, as anywhere else. `estmt.lap` writes `bump(n) + 1;`:
+
+```
+estmt.lap:8:10: error: argument 1 of 'bump': expected *i64, found i64
+      8 |     bump(n) + 1;
+        |          ^
+1 error, compilation failed
+```
+
+Before 0.45.18 it compiled (so did `nope + 1;` with `nope` not declared). Fix: what the message says, here `bump(&n) + 1;`. No program of this repository changed ([REFERENCE](docs/REFERENCE.md), Expression statements).
+
+### A frame address does not leave through a local pointer, a call or arithmetic (0.45.18)
+
+The rule of 0.45.17 (below) now also follows a local pointer copied from a parameter or a global (`let o = out; o.next = &t`, also `o = out.next`, `o = gn`, `o = &gp`), a call to a function that keeps its argument past the call (stores it in a global or through one, or passes it to a function that does) or gives it back (`return same(&t)`, `gp = same(&t)`, `let q = same(&t); return q`), and what comes from a frame address: `q + k`, `q - k` with an integer `k`, `&q[i]` and `&q.f` of a pointer `q` that holds one, and `s.ptr` of a slice of a local array. Each function has a summary of what it does with its parameters, worked out before any code is generated. `fcall_ok.lap` prints `7` and `40`, each on its line:
+
+```
+struct Node { v: i64, next: *Node }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn same(p: *i64) -> *i64 {
+    return p;
+}
+
+fn link(a: *Node, b: *Node) {
+    a.next = b;
+}
+
+fn sum() -> i64 {
+    let t: i64 = 5;
+    let q = same(&t);            // q stays in this frame
+    let a: Node;
+    let b: Node;
+    b.v = 2;
+    link(&a, &b);                // both nodes are in this frame
+    return *q + a.next.v;
+}
+
+fn main() -> i64 {
+    print_int(sum());            // 7
+    println("");
+    keep(&g);
+    print_int(*gp);              // 40: a global's address
+    println("");
+    return 0;
+}
+```
+
+`fcall.lap` has the same `keep` and `same`, and `save()` calls `keep(&t)`, `give()` returns `same(q + 8)` with `q = &a[0]` of a local array, and `fill(out: *Node)` stores `&t` through `let o = out;`:
+
+```
+fcall.lap:15:10: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     15 |     keep(&t);
+        |          ^
+fcall.lap:21:12: error: cannot return same(...): it comes from &a[0] (line 20), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn give(out: *i64)) and fill it
+     21 |     return same(q + 8);
+        |            ^
+fcall.lap:27:14: error: cannot store &t through 'o', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     27 |     o.next = &t;
+        |              ^
+3 errors, compilation failed
+```
+
+Before 0.45.18 all three compiled, and `gp`, the returned pointer and `out.next` pointed into a dead frame. Fix: pass or store the address of a global or of heap memory, or the value itself. `main`, `_start` and a function that never returns may still pass `&x` to `keep`. Not followed (still compiled): a method call, a generic function, an indirect call, `&q.a[i]` (two levels), `q - k` with `k` not declared as an integer, and a function that stores its parameter through another parameter (`link(&a, &b)` above is fine because both are in one frame). Refused although it is safe: a function that stores its parameter in a global and clears it before it returns, and a local pointer copied from a parameter and then set to a local before the store (the check does not follow the order). No program of this repository changed ([REFERENCE](docs/REFERENCE.md), Storing a pointer into the frame).
+
 ### A function cannot be named like a built-in (0.45.17)
 
 A call by the name of a built-in (`read`, `write`, `free`, `strcmp`, `push`, `cpuid`, ... 103 names) is always the built-in's, so a function of the program, also of a module, named like one is an error where it is declared. `bname_ok.lap` prints `42`:
@@ -1004,7 +1099,7 @@ fstore.lap:13:16: error: cannot store q through the parameter 'out', whose memor
 2 errors, compilation failed
 ```
 
-Before 0.45.17 both compiled, and a later read of `gp` or `out.next` read a dead frame. Fix: store the value, the address of a global, or memory from `malloc`. Not followed: a store through a local pointer, a call that keeps the address, arithmetic on it ([REFERENCE](docs/REFERENCE.md), Storing a pointer into the frame). No program of this repository changed.
+Before 0.45.17 both compiled, and a later read of `gp` or `out.next` read a dead frame. Fix: store the value, the address of a global, or memory from `malloc`. A store through a local pointer, a call that keeps the address, and arithmetic on it are followed since 0.45.18 (above; [REFERENCE](docs/REFERENCE.md), Storing a pointer into the frame). No program of this repository changed.
 
 ### A struct is not a number; structs are not compared with `==` (0.45.17)
 

@@ -18,7 +18,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.17"
+#define LANG_VERSION  "0.45.18"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -23854,7 +23854,7 @@ static void frame_reason(AstNode* at, AstNode* addr, int by_var, char* what, int
 // return a pointer, pointee, the type of the storage in the frame (0.45.6;
 // before, '-> T'), if frame_pointee knew it.
 static void diag_frame_return(FrameScan* fs, AstNode* at, AstNode* addr, const char* pointee, int by_var) {
-    char what[128], why[400], hint[320];
+    char what[128], why[512], hint[320];
     AstNode* lit = addressed_struct_literal(addr);
     int ptr_fn = fs->fn->is_pointer & 1;
     const char* t = (lit && lit->struct_type) ? lit->struct_type : ptr_fn ? after_star(fs->fn->value) : pointee;
@@ -23877,7 +23877,7 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, AstNode* addr, const c
 // pointer via, which comes from root.
 static void diag_frame_store(AstNode* at, AstNode* addr, int by_var, FrameExitKind kind, const char* root,
                              const char* via) {
-    char what[128], why[400], where[240];
+    char what[128], why[512], where[240];
     const char* holder = kind == EXIT_PARAM ? "parameter" : "global";
     const char* outlives = kind == EXIT_PARAM ? "whose memory the caller keeps" : "which outlives the function";
     if (via)
@@ -23893,7 +23893,7 @@ static void diag_frame_store(AstNode* at, AstNode* addr, int by_var, FrameExitKi
 // A frame address (frame_reason) passed to the parameter param of fn, which
 // keeps it after the call returns (frame_summary).
 static void diag_frame_call(AstNode* at, AstNode* addr, int by_var, const char* fn, const char* param) {
-    char what[128], why[400];
+    char what[128], why[512];
     frame_reason(at, addr, by_var, what, sizeof what, why, sizeof why);
     diag_error(at->line, at->col, "cannot pass %s to '%s', which keeps its parameter '%s' after it returns "
                "(in a global or through one, or by passing it to a function that does): %s; pass the address "
@@ -24135,13 +24135,16 @@ static void report_frame_exits(FrameScan* fs) {
         const char* root;
         const char* via;
         if (!addr || !frame_exit_place(fs, x, &kind, &root, &via)) continue;
-        if (kind == EXIT_RETURN) diag_frame_return(fs, x->at, addr, r->holds_type, 1);
+        if (kind == EXIT_RETURN) diag_frame_return(fs, x->at, addr, r ? r->holds_type : NULL, r != NULL);
         else if (kind == EXIT_CALL) diag_frame_call(x->at, addr, r != NULL, root, x->param);
         else diag_frame_store(x->at, addr, r != NULL, kind, root, via);
     }
 }
 
-static int frame_scan_begin(FrameScan* fs, Codegen* cg, AstNode* fn, int summary) {
+// The walk of fn's body (parameters first) with its copies settled: what the
+// report or the summary reads. 0 for a function without a body. Free it with
+// free_frame_scan.
+static int scan_function(FrameScan* fs, Codegen* cg, AstNode* fn, int summary) {
     int params = fn->child_count - 1;
     memset(fs, 0, sizeof *fs);
     if (params < 0) return 0;
@@ -24161,7 +24164,7 @@ static int frame_scan_begin(FrameScan* fs, Codegen* cg, AstNode* fn, int summary
     return 1;
 }
 
-static void frame_scan_end(FrameScan* fs) {
+static void free_frame_scan(FrameScan* fs) {
     free(fs->vars);
     free(fs->copies);
     free(fs->exits);
@@ -24176,7 +24179,7 @@ static void frame_scan_end(FrameScan* fs) {
 static int frame_summary(Codegen* cg, AstNode* fn) {
     FrameScan fs;
     unsigned long long keeps = fn->keeps, gives = fn->gives;
-    if (!frame_scan_begin(&fs, cg, fn, 1)) return 0;
+    if (!scan_function(&fs, cg, fn, 1)) return 0;
     for (int i = 0; i < fs.nexits; i++) {
         FrameExit* x = &fs.exits[i];
         FrameExitKind kind;
@@ -24186,7 +24189,7 @@ static int frame_summary(Codegen* cg, AstNode* fn) {
         if (kind == EXIT_RETURN) gives |= fs.vars[x->var].params;
         else if (kind != EXIT_PARAM) keeps |= fs.vars[x->var].params;
     }
-    frame_scan_end(&fs);
+    free_frame_scan(&fs);
     if (keeps == fn->keeps && gives == fn->gives) return 0;
     fn->keeps = keeps;
     fn->gives = gives;
@@ -24221,9 +24224,9 @@ static void frame_summaries(Codegen* cg) {
 // `&P { ... }` in a loop. Not followed: what DESIGN_SECURITY §2.7 lists.
 static void check_frame_escapes(Codegen* cg, AstNode* fn) {
     FrameScan fs;
-    if (!frame_scan_begin(&fs, cg, fn, 0)) return;
+    if (!scan_function(&fs, cg, fn, 0)) return;
     report_frame_exits(&fs);
-    frame_scan_end(&fs);
+    free_frame_scan(&fs);
 }
 
 void gen_func(Codegen* cg, AstNode* n) {

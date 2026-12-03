@@ -84,6 +84,7 @@ tests/lang/eight_args.lap
 tests/lang/else_if.lap
 tests/lang/enum_opt.lap
 tests/lang/enum_use.lap
+tests/lang/expr_stmt.lap
 tests/lang/extern_data.lap
 tests/lang/field_arr_bound_ok.lap
 tests/lang/field_arr_oob_addr.lap
@@ -98,6 +99,7 @@ tests/lang/field_ptr_array.lap
 tests/lang/field_ptr_call.lap
 tests/lang/field_ptr_chain.lap
 tests/lang/fn_pointer.lap
+tests/lang/frame_escape_ok.lap
 tests/lang/frame_ok.lap
 tests/lang/frame_store_ok.lap
 tests/lang/generic.lap
