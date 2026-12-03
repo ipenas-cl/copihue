@@ -147,7 +147,11 @@ tests/lang/queues.lap
 tests/lang/rdtsc.lap
 tests/lang/result.lap
 tests/lang/signed_division.lap
+tests/lang/size_generic.lap
+tests/lang/size_nested.lap
+tests/lang/size_order.lap
 tests/lang/sizeof_array.lap
+tests/lang/sizeof_ptr.lap
 tests/lang/slice_neg.lap
 tests/lang/slice_oob.lap
 tests/lang/slice_return.lap

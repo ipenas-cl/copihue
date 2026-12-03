@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.11** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.12** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,7 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
-- Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle; a value that uses something that is not a constant is an error that names it (0.45.10). A `const`, an array length and the initializer of a global are folded by one evaluator and take the same expressions: casts (`300 as u8` is 44), `sizeof` and `offsetof` included (0.45.11) ([REFERENCE](docs/REFERENCE.md), Constants, and below).
+- Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle; a value that uses something that is not a constant is an error that names it (0.45.10). A `const`, an array length and the initializer of a global are folded by one evaluator and take the same expressions: casts (`300 as u8` is 44), `sizeof` and `offsetof` included (0.45.11), of a struct declared anywhere (further down or in another file), of a generic instance and of a pointer type (`sizeof(*u8)` is 8) (0.45.12); a size that depends on itself is one error with its path ([REFERENCE](docs/REFERENCE.md), Constants, and below).
 - Global initializers: a constant integer expression (`let p: i64 = 0 - 1;`, `let m: u32 = 1 << 31;`, `let k: i64 = N * 4 + 2;`) is folded into `.data`, with the same evaluator and the same messages as a `const`; anything else is an error on the `let` ([REFERENCE](docs/REFERENCE.md), Initializers of globals).
 - Slices `[]T` with bounds-checked indexing in hosted code, `for x in s`, `unsafe { }`, and `str` as a `[]u8` ([DESIGN_SLICES](docs/DESIGN_SLICES.md), [DESIGN_STRINGS](docs/DESIGN_STRINGS.md)).
 - Structs and slices as values (0.45.0): `fn f() -> Point`, `-> str` and `-> []T` return the value through a destination the caller passes in `rdi` (the enum convention), and `str` / `[]T` can be struct fields (`struct Tok { kind: i64, text: str, line: i32 }`) with `.len`, checked `[i]`, `==`, assignment and whole-struct copies. Returning a view of the callee's own frame (a local array, a local `vec`, `&local`) is a compile error where the compiler can see it. Before 0.45.0 a returned struct was the address of the callee's dead frame. Details: [docs/DESIGN_SELFHOST_S1.md](docs/DESIGN_SELFHOST_S1.md).
@@ -621,7 +621,7 @@ Fix: give one of them a value that does not use the other (`const B = 4;`: the p
 The value of a `const`, an array length and the initializer of a global are one thing, a constant expression, folded by one evaluator (0.45.11): integer and character literals, other constants, the operators, casts, `sizeof` and `offsetof`. The same expression gives the same number in the three places, and the same message when it is not constant. A cast to an integer cuts and sign-extends as it does when the program runs (`300 as u8` is 44, `200 as i8` is -56, `3000000000 as i32` is -1294967296); a cast to a pointer keeps the number (`const VGA = 0xB8000 as *u8;` is 0xB8000). Before 0.45.11 a `const` and a length took no cast and no `sizeof` (`the value of a constant uses a cast to 'u8'`, `... uses sizeof, which is known only after the constants`) while a global did. This prints `16`, `8`, `44`, `-56` and `32`, each on its line:
 
 ```
-const HDR = sizeof(Hdr);          // above the struct: it waits until Hdr is laid out
+const HDR = sizeof(Hdr);          // above the struct: Hdr is read where its size is needed
 const ID_AT = offsetof(Hdr, id);
 const LOW = 300 as u8;            // 44, as `x as u8` gives at run time
 const SIGNED = 200 as i8;         // -56
@@ -644,24 +644,6 @@ fn main() -> i64 {
     println("");
     return 0;
 }
-```
-
-A module-level `const` with `sizeof` may be above the struct; it is folded once the struct is laid out. An array length needs the number where it is written, so a length that uses it above the struct (or `sizeof` of a struct declared further down) is an error that says where the struct is (`later.lap`):
-
-```
-later.lap:3:17: error: an array length uses 'BYTES', whose value uses sizeof(Msg), and the size of 'Msg' is not known at this line: 'Msg' is declared further down (line 6); declare it above this line, or write the number
-      3 |     let a: [u8; BYTES];
-        |                 ^
-1 error, compilation failed
-```
-
-Fix: move `struct Msg` above the function (in an expression, `print_int(BYTES)`, the order does not matter). A length of a field of `P` that uses a constant that takes `sizeof(P)` has no value; it is one error that names the path (`selfsize.lap`, with `struct P { a: [i64; N], b: i64, }` and `const N = sizeof(P);`):
-
-```
-selfsize.lap:2:7: error: constant 'N' depends on itself through the size of 'P': N -> sizeof(P) -> N; a length of a field of 'P' uses 'N', so 'N' cannot use sizeof(P): write that length or the value of 'N' as a number
-      2 | const N = sizeof(P);
-        |       ^
-1 error, compilation failed
 ```
 
 `sizeof` of a type written with an array is its size: `sizeof([i64; 3])` is 24 (before 0.45.11, `expected ',', found ';'`), the same as `sizeof(a)` of a local `a: [i64; 3]`. `sizeof([[i64; 3]; 2])` is the error of an array of arrays, once.
@@ -718,6 +700,97 @@ same.lap:3:18: error: the initializer of global 'limit' uses 'base', which is a 
 ```
 
 Fix: `const base = 4;` (the `4` is the variable's own literal, `<integer>` when it has none). A call is `... calls 'four', which runs only when the program runs; ...: write the value as a number or as another const`. A function or a struct named without a call, a string, `&x`, a field, an index, `sizeof` of a local variable or a parameter (`sizeof(x)`: `and 'x' is a local variable or a parameter, whose size is its type's; in a constant expression sizeof takes a type or a global`; `sizeof` of a global is constant), a cast to a struct and `true` have their own words. Whether a name is a variable, a function or a type is read from every file of the command (0.45.11; before, only the constant's file, so a variable of another file was `not declared`). Before 0.45.10 every one of them was `the value of a constant must be a constant integer expression` at the start of the value; before 0.45.11 the global said `the initializer of global 'g' is not a constant expression: the name 'BASE', which is not a const`. Details: [REFERENCE](docs/REFERENCE.md), Constants.
+
+### The size of a struct in any order (0.45.12)
+
+A `const` with `sizeof` or `offsetof`, an array length and the initializer of a global may name a struct declared anywhere: above, further down, or in another file of the command. The struct is read where its size is first needed, once, and measured by the same code that measures every other struct; a struct that holds another by value is measured after it, whatever their order. `order.lap` prints `16`, `16` and `24`, each on its line:
+
+```
+const BYTES = sizeof(Msg);               // Msg is declared at the end
+let g_buf: [u8; sizeof(Msg)];            // a global
+struct Frame { head: [u8; offsetof(Msg, len)], msg: Msg, }
+
+fn main() -> i64 {
+    let a: [u8; BYTES];                  // a local
+    let f: Frame;
+    print_int(sizeof(a));
+    println("");
+    print_int(sizeof(g_buf));
+    println("");
+    print_int(sizeof(Frame));
+    println("");
+    return 0;
+}
+
+struct Msg { kind: i64, len: i64, }
+```
+
+Before 0.45.12 each of those lengths was an error (`an array length uses sizeof(Msg), and the size of 'Msg' is not known at this line: 'Msg' is declared further down (line 17); declare it above this line, or write the number`), and `msg: Msg` above `struct Msg` was `cannot lay out field 'msg' of type 'Msg'`. With two files on one command (`copihue part_a.lap part_b.lap`), `let buf: [u8; sizeof(Msg)];` in the first and `struct Msg { kind: i64, len: i64, body: [u8; 16], }` in the second is 32 bytes; a struct of a module imported below the use works the same (`sizeof(shapes::Rect)`).
+
+A size that depends on itself has no value. Through the lengths of fields, directly or through other structs, it is one error with the whole path (`cycle2.lap`):
+
+```
+struct A { x: [u8; sizeof(B)], }
+struct B { y: [u8; sizeof(A)], }
+fn main() -> i64 { return 0; }
+```
+
+```
+cycle2.lap:2:20: error: the size of 'A' depends on itself: A -> sizeof(B) -> B -> sizeof(A) -> A; write one of the lengths as a number
+      2 | struct B { y: [u8; sizeof(A)], }
+        |                    ^
+1 error, compilation failed
+```
+
+Fix: write one of the lengths as a number. Through a constant the error is on the constant, with the same kind of path (`selfsize.lap`, with `struct P { a: [i64; N], b: i64, }` and `const N = sizeof(P);`):
+
+```
+selfsize.lap:2:7: error: constant 'N' depends on itself through the size of 'P': N -> sizeof(P) -> P -> N; write the value of one of the constants or one of the lengths as a number
+      2 | const N = sizeof(P);
+        |       ^
+1 error, compilation failed
+```
+
+Fix: write the length or the value of `N` as a number. The fields, the structs and the arrays that use those sizes say nothing more. Before 0.45.12 the path read `N -> sizeof(P) -> N`, and a cycle through two structs was `'B' is declared further down`. `struct D { b: [u8; sizeof(D)], }` is still `an array length in struct 'D' uses sizeof(D), so the size of 'D' would depend on itself; write the length as a number`. A struct that holds itself by value (`struct Node { v: i64, next: Node, }`) is `cannot lay out field 'next' of type 'Node'`; before 0.45.12 that compiled when another field came first, and `next` took the 8 bytes of the fields above it: a wrong size, with no message.
+
+`sizeof` of a generic instance works in a length as in an expression: the instance is made where the length needs it. With `struct Box2<T> { v: T, w: T, }`, `let a: [u8; sizeof(Box2<i64>)];` is 16 bytes and `sizeof(Box2<Pt>)`, with `Pt` (three `i64`) declared further down, is 48. Before 0.45.12 that was `an array length uses sizeof(Box2$1$i64), and the size of a generic type is known only after the program is read; write the number`; messages now write the type as the source does (`Box2<i64>`). What stays out is a generic whose type parameter has a trait bound: the bound is checked against the impls, which are read with the whole program (`bound.lap`, with `struct Sorted<T: Ord> { lo: T, hi: T, }`):
+
+```
+bound.lap:7:17: error: an array length uses sizeof(Sorted<i64>), which needs a generic type with a trait bound (T: Trait); its type arguments are checked only after the program is read, so its size is not known here; write the number
+      7 |     let a: [u8; sizeof(Sorted<i64>)];
+        |                 ^
+1 error, compilation failed
+```
+
+Fix: write the number (in an expression or the initializer of a global, `sizeof(Sorted<i64>)` is 16). In a generic struct, a length with `sizeof(T)` is `an array length uses sizeof(T), and 'T' is a type parameter, whose size is different in each instance; write the number` (before 0.45.12, `'T' is not declared`).
+
+`sizeof` of a pointer type written with stars is 8: `sizeof(*u8)`, `sizeof(**i64)`, `sizeof(*Point)`, `sizeof(*Box2<i64>)`, in an expression, a `const`, a length and a global, in every mode (with `--boot` too: a pointer field takes 8 bytes there as well). `ptr.lap` prints `8`, `16` and `16`, each on its line:
+
+```
+const PTR = sizeof(*u8);
+let g_slots: [u8; sizeof(**i64) * 2];
+
+fn main() -> i64 {
+    print_int(sizeof(*u8));
+    println("");
+    print_int(PTR + sizeof(*Point));
+    println("");
+    print_int(sizeof(g_slots));
+    println("");
+    return 0;
+}
+
+struct Point { x: i64, y: i64, }
+```
+
+Before 0.45.12: `sizeof() has no size for this type`, and in a `const` `sizeof of an expression`. `sizeof(*p)` of a variable `p` is not a pointer type: it stays what it was, the value `p` points to (`sizeof() has no size for this type`; write its type). A name that is a type and also a variable is refused (`ambiguous.lap`, a parameter `Point: *i64` and `struct Point`):
+
+```
+ambiguous.lap:3:20: error: sizeof(*Point) is ambiguous: 'Point' is a type and also a variable; write sizeof(*u8) for the size of a pointer (every pointer is 8 bytes), or sizeof(T) with T the type that the variable points to
+      3 |     return sizeof(*Point);
+        |                    ^
+1 error, compilation failed
+```
 
 ### Arrays of arrays and array return types (0.45.10)
 
