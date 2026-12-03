@@ -1,0 +1,11 @@
+// A comparison right after a cast to a pointer, with a name on the other side (0.45.14): `p as *u8 <
+// q` reads `u8 < q` as a generic type. One error, at the `<`, with the comparison written with
+// parentheses: `(p as *u8) < q`. With 0.45.13: "expected ',' or '>' after a type argument, found ')'".
+fn before(p: *u8, q: *u8) -> i64 {
+    if (p as *u8 < q) { return 1; }
+    return 0;
+}
+
+fn main() -> i64 {
+    return 0;
+}

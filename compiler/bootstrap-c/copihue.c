@@ -2821,36 +2821,37 @@ static int type_tok_ok(TokType t) {
            t == T_SEMI || t == T_NUM || t == T_MUT;
 }
 
-// True when `<...>` starting at p->pos is closed and the next token is `follow`.
-// A comparison (`a < b`, `a < b)`) is not a type-argument list.
-static int type_arg_follow(Parser* p, TokType follow) {
-    int i, depth;
-    if (!p || p->split_shr) return 0;
-    i = p->pos;
-    if (i >= p->count || p->tokens[i].t != T_LT) return 0;
-    depth = 0;
+// The index after the `>` that closes the `<...>` at token i, or -1 when the
+// list is not closed by type tokens: a comparison (`a < b`, `a < b)`).
+static int type_args_end(Parser* p, int i) {
+    int depth = 0;
+    if (i >= p->count || p->tokens[i].t != T_LT) return -1;
     for (; i < p->count; i++) {
         TokType t = p->tokens[i].t;
         if (t == T_LT) { depth++; continue; }
         if (t == T_GT) {
             depth--;
-            if (depth == 0)
-                return i + 1 < p->count && p->tokens[i + 1].t == follow;
-            if (depth < 0) return 0;
+            if (depth == 0) return i + 1;
+            if (depth < 0) return -1;
             continue;
         }
         if (t == T_SHR) {
-            if (depth >= 2) {
-                depth -= 2;
-                if (depth == 0)
-                    return i + 1 < p->count && p->tokens[i + 1].t == follow;
-                continue;
-            }
-            return 0;
+            if (depth < 2) return -1;
+            depth -= 2;
+            if (depth == 0) return i + 1;
+            continue;
         }
-        if (depth <= 0 || !type_tok_ok(t)) return 0;
+        if (depth <= 0 || !type_tok_ok(t)) return -1;
     }
-    return 0;
+    return -1;
+}
+
+// True when `<...>` starting at p->pos is closed and the next token is `follow`.
+static int type_arg_follow(Parser* p, TokType follow) {
+    int end;
+    if (!p || p->split_shr) return 0;
+    end = type_args_end(p, p->pos);
+    return end >= 0 && end < p->count && p->tokens[end].t == follow;
 }
 
 // `Name<...>` or `Mod::Name<...>` then `follow`. Used for sizeof(Par<i32>).
@@ -3824,16 +3825,86 @@ AstNode* parse_postfix(Parser* p) {
     return left;
 }
 
+// The source text of tokens a..b-1, for a message; one space where the source has any.
+static char* tok_text(Parser* p, int a, int b) {
+    char* s = NULL;
+    int n = 0, cap = 0;
+    buf_add(&s, &n, &cap, "");
+    for (int i = a; i < b && i < p->count; i++) {
+        Tok t = p->tokens[i];
+        if (i > a && t.s != p->tokens[i - 1].s + p->tokens[i - 1].len) buf_add(&s, &n, &cap, " ");
+        buf_add_span(&s, &n, &cap, t.s, t.len);
+    }
+    return s;
+}
+
+// The end of the operand that starts at token i: the first `)`, `]`, `,`, `;`,
+// `{`, `&&` or `||` outside its own parentheses and brackets.
+static int operand_end(Parser* p, int i) {
+    int depth = 0;
+    for (; i < p->count; i++) {
+        TokType t = p->tokens[i].t;
+        if (t == T_LPAREN || t == T_LBRACKET) depth++;
+        else if ((t == T_RPAREN || t == T_RBRACKET) && depth > 0) depth--;
+        else if (t == T_RPAREN || t == T_RBRACKET || t == T_COMMA || t == T_SEMI || t == T_LBRACE ||
+                 t == T_AND_AND || t == T_OR_OR || t == T_EOF)
+            break;
+    }
+    return i;
+}
+
+// At T of `e as T < x`, where the `<` does not open a list of types closed by
+// `>`: `T < x` reads as a generic type (Box<i64>), never as a comparison.
+// T is a name, `mod::Name` or a pointer to one. Returns the index of that `<`, or 0.
+static int cast_compare_at(Parser* p) {
+    int i = p->pos;
+    while (i < p->count &&
+           (p->tokens[i].t == T_STAR || p->tokens[i].t == T_MUT || tok_word(p->tokens[i], "volatile")))
+        i++;
+    if (i >= p->count || p->tokens[i].t != T_IDENT) return 0;
+    i++;
+    if (i + 1 < p->count && p->tokens[i].t == T_COLONCOLON && p->tokens[i + 1].t == T_IDENT) i += 2;
+    if (i >= p->count || p->tokens[i].t != T_LT || type_args_end(p, i) >= 0) return 0;
+    return i;
+}
+
+// `e as T < x` (finding 73): one error with the parentheses that make it the
+// comparison. T is read with the `<` hidden from parse_type (an end of file for
+// that one call), so the rest parses as the comparison and nothing more is
+// reported. first is e's first token, as_at the `as`.
+static TypeSpec refuse_cast_compare(Parser* p, int first, int as_at, int lt) {
+    TypeSpec spec;
+    Tok less = p->tokens[lt];
+    int end = operand_end(p, lt + 1);
+    char* e = tok_text(p, first, as_at);
+    char* t = tok_text(p, p->pos, lt);
+    char* x = tok_text(p, lt + 1, end);
+    diag_error(p->tokens[lt].line, p->tokens[lt].col,
+               "'%s < %s' after 'as' reads as a generic type; write '(%s as %s) < %s' to compare the "
+               "cast value",
+               t, x, e, t, x);
+    free(e);
+    free(t);
+    free(x);
+    p->tokens[lt].t = T_EOF;
+    spec = parse_type(p);
+    p->tokens[lt] = less;
+    return spec;
+}
+
 // `as` is a contextual postfix word, not a keyword (a variable may be named as).
 // It binds looser than unary `&`/`*` and postfix `[]` `.` `->`, and tighter
 // than `*` `/` `+`, so `&e as *u8` is `(&e) as *u8` and `1 + 2 as u8` is `1 + (2 as u8)`.
 AstNode* parse_cast(Parser* p) {
+    int first = p->pos;
     AstNode* left = parse_postfix(p);
     while (peek_word(p, "as")) {
+        int as_at = p->pos, lt;
         advance_tok(p);
         if (!at_type_start(p)) error_expected_type(p);
         Tok at = peek_tok(p);
-        TypeSpec spec = parse_type(p);
+        lt = cast_compare_at(p);
+        TypeSpec spec = lt ? refuse_cast_compare(p, first, as_at, lt) : parse_type(p);
         // Before 0.45.10 `x as [u8; 4]` compiled as `x as u8`.
         if (spec.is_array && !spec.bad)
             diag_refusal(at.line, at.col,

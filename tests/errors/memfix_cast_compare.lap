@@ -1,0 +1,9 @@
+// A comparison right after a cast (0.45.14): `(x + one) as u8 < 50` reads `u8 < 50` as a generic
+// type, so the parentheses are needed. One error, at the `<`, that says so and writes the comparison
+// with them: `((x + one) as u8) < 50`. With 0.45.13: "expected a type, found '50'".
+fn main() -> i64 {
+    let x: u8 = 200;
+    let one: u8 = 1;
+    if ((x + one) as u8 < 50) { return 1; }
+    return 0;
+}
