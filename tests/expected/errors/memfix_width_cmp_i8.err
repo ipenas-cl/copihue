@@ -1,0 +1,4 @@
+tests/errors/memfix_width_cmp_i8.lap:7:13: error: 's + t' is computed as i8 in this comparison and can wrap around; write '((s + t) as i8)' to compare the wrapped value, or 's as i64 + t' for the exact value
+      7 |     if (s + t < 0) { return 1; }
+        |             ^
+1 error, compilation failed

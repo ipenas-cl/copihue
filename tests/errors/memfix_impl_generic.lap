@@ -1,0 +1,13 @@
+// There is no generic impl (0.45.13): `impl<T> Ord for Box<T>` is one error that says to write one
+// impl for each type, and the block is stepped over. With 0.45.12: "expected 'fn', found 'impl'".
+trait Ord { fn lt(a: Self, b: Self) -> bool }
+
+struct Box<T> { v: T, }
+
+impl<T> Ord for Box<T> {
+    fn lt(a: Self, b: Self) -> bool { return a.v < b.v; }
+}
+
+fn main() -> i64 {
+    return 0;
+}

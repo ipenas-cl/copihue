@@ -1,0 +1,10 @@
+// A comparison of narrow arithmetic with a side as narrow (0.45.13): `x + one == 0` with u8
+// operands is true at 8 bits (255 + 1 wraps to 0) and false at 64 bits. Either could be meant, so
+// it is an error that shows both ways to write it: `((x + one) as u8) == 0` for the wrapped value,
+// `x as i64 + one == 0` for the exact one. With 0.45.12 it compiled and compared the wrapped value.
+fn main() -> i64 {
+    let x: u8 = 255;
+    let one: u8 = 1;
+    if (x + one == 0) { return 1; }
+    return 0;
+}

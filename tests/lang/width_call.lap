@@ -1,0 +1,82 @@
+// The width of the arithmetic outside a store (0.45.13). A call argument takes the
+// arithmetic at the width of its parameter (also a method, print_int and a builtin with
+// a 64-bit parameter), and `return e` at the width of the return type, as a store does
+// when the destination is wider than the operands. A comparison has no destination: a
+// side that is narrow arithmetic is computed at 64 bits when the other side is wider, or
+// is a literal that does not fit its type. A cast to the narrow type (`as u8`) asks for
+// the wrapped value. With 0.45.12 each of these was cut to the width of the operands
+// first: 254 instead of 510. Every value has fewer than 9 digits.
+
+trait Acc { fn plus(a: Self, x: i64) -> i64 }
+
+impl Acc for i64 {
+    fn plus(a: Self, x: i64) -> i64 { return a + x; }
+}
+
+fn show(x: i64) {
+    print_int(x);
+    println("");
+}
+
+fn wide16(x: u16) -> i64 { return x; }
+
+fn add8(a: u8, b: u8) -> i64 { return a + b; }
+
+fn sub8(a: u8, b: u8) -> i64 { return a - b; }
+
+fn half(a: u8, b: u8) -> i64 { return (a + b) >> 1; }
+
+fn sum16(a: u8, b: u8) -> u16 { return a + b; }
+
+fn neg8(a: i8, b: i8) -> i32 { return a + b; }
+
+fn main() -> i32 {
+    let buf: [u8; 16];
+    buf[0] = 255;
+    buf[15] = 255;
+    let a: u16 = 60000;
+    let b: u16 = 60000;
+    let u: u32 = 4000000000;
+    let c: u8 = 3;
+    let s: i8 = 127;
+    let t: i8 = 1;
+    let x: u8 = 255;
+    let one: u8 = 1;
+    let base: i64 = 1000;
+    let w: i64 = 127;
+
+    // Arguments.
+    show(buf[0] + buf[15]);
+    print_int(buf[0] + buf[15]);
+    println("");
+    show(a + b);
+    show((u + u) / 1000);
+    show((buf[0] + buf[15]) * c);
+    show(wide16(x + one));
+    show(base.plus(x + one));
+    show(s + t);
+
+    // Return values.
+    show(add8(255, 255));
+    show(sub8(1, 2));
+    show(half(255, 255));
+    show(sum16(200, 100));
+    show(neg8(-128, -1));
+
+    // Comparisons: a literal that does not fit, or a wider side.
+    if (buf[0] + buf[15] == 510) { show(1); } else { show(0); }
+    if (a + b > 100000) { show(1); } else { show(0); }
+    if (u + u > 5000000000) { show(1); } else { show(0); }
+    if ((buf[0] + buf[15]) / 2 < base) { show(1); } else { show(0); }
+    if (s + t > w) { show(1); } else { show(0); }
+    if (buf[0] + buf[15] == 510 && x == 255) { show(1); } else { show(0); }
+
+    // The wrapped value, asked for with a cast; the exact one with `as i64`.
+    if (((x + one) as u8) == 0) { show(1); } else { show(0); }
+    show((x + one) as u8);
+    let wrapped: i64 = (x + one) as u8;
+    show(wrapped);
+    if (x as i64 + one == 256) { show(1); } else { show(0); }
+    if (((s + t) as i8) < 0) { show(1); } else { show(0); }
+    return 0;
+}

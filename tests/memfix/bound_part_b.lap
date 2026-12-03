@@ -1,0 +1,10 @@
+// Second of two files on one command: see tests/memfix/bound_part_a.lap.
+trait Ord { fn lt(a: Self, b: Self) -> bool }
+
+struct Sorted<T: Ord> { lo: T, hi: T, }
+
+struct Pt { x: i64, y: i64, z: i64, }
+
+impl Ord for Pt {
+    fn lt(a: Self, b: Self) -> bool { return a.x < b.x; }
+}

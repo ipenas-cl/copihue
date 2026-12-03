@@ -1,7 +1,8 @@
 // Arithmetic whose destination is wider is not cut to the narrow operand.
 // `let d: i64 = 0 - *(p as *u8)` is -1 when the byte is 1: the operands are
 // already zero-extended, and the result takes the width of the destination.
-// Arithmetic with no wider destination still wraps at the operand type.
+// Arithmetic with no wider destination still wraps at the operand type. An
+// argument of print_int (i64) is a wider destination since 0.45.13: `as u8` wraps.
 // -O0 and -O2 print the same lines.
 
 let g: i64;
@@ -53,7 +54,7 @@ fn main() -> i32 {
     print_int(s);
     println("");
 
-    print_int(a + b);
+    print_int((a + b) as u8);
     println("");
 
     let c: i32 = -a;

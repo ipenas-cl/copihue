@@ -1,0 +1,4 @@
+tests/errors/memfix_width_cmp_nested.lap:9:19: error: '(a + b) / 2' is computed as u8 in this comparison and can wrap around; write '(((a + b) / 2) as u8)' to compare the wrapped value, or '(a as i64 + b) / 2' for the exact value
+      9 |     if ((a + b) / 2 < c) { return 1; }
+        |                   ^
+1 error, compilation failed

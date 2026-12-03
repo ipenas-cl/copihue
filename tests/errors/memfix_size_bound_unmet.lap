@@ -1,0 +1,18 @@
+// The size of a generic with a trait bound in an array length (0.45.13): the bound is checked
+// there, against the impls of the whole program (the impl below the use counts), and a type that
+// does not implement it is the error that the same type gives outside a length, once, at the
+// sizeof. With 0.45.12: "an array length uses sizeof(Sorted<u8>), which needs a generic type with a
+// trait bound (T: Trait); its type arguments are checked only after the program is read".
+fn main() -> i64 {
+    let ok: [u8; sizeof(Sorted<i64>)];
+    let a: [u8; sizeof(Sorted<u8>)];
+    return sizeof(ok);
+}
+
+struct Sorted<T: Ord> { lo: T, hi: T, }
+
+impl Ord for i64 {
+    fn lt(a: Self, b: Self) -> bool { return a < b; }
+}
+
+trait Ord { fn lt(a: Self, b: Self) -> bool }

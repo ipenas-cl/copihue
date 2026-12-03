@@ -1,0 +1,4 @@
+tests/errors/memfix_width_cmp_fit.lap:8:13: error: 'a + b' is computed as u32 in this comparison and can wrap around; write '((a + b) as u32)' to compare the wrapped value, or 'a as i64 + b' for the exact value
+      8 |     if (a + b > 4000000000) { return 1; }
+        |             ^
+1 error, compilation failed

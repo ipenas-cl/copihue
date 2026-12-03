@@ -1,0 +1,22 @@
+// A message names a module's struct, generic, function and global as the source writes them
+// (0.45.13): geo::Rect, geo::Pair<geo::Rect>, geo::area, geo::g_total, not the link names geo__Rect,
+// geo__Pair$1$geo__Rect, geo__area of 0.45.12. tests/memfix/run.sh compares every message with
+// tests/expected/memfix/module_names.err in every mode.
+import "names_geo.lap";
+
+struct Local { v: i64, }
+
+fn main() -> i64 {
+    let q: [u8; sizeof(geo::Rectx)];
+    let r: geo::Rect;
+    let p: geo::Pair<geo::Rect>;
+    let l: Local;
+    r.zz = 1;
+    p.c = 2;
+    let a: i64 = geo::area(r);
+    let b: i64 = geo::twice(1, 2);
+    let e: geo::Rect = l;
+    let n: [u8; geo::SIDES * 2];
+    geo::g_total.x = 1;
+    return a + b + sizeof(n);
+}

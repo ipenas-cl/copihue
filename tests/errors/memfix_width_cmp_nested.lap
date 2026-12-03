@@ -1,0 +1,11 @@
+// The rule of a comparison covers the whole arithmetic (0.45.13): in `(a + b) / 2 < c` with u8
+// operands the division does not wrap, but the sum inside it can, and c is as narrow as the sum.
+// The message spells the expression and where the cast to i64 goes. With 0.45.12 it compiled and
+// divided the wrapped sum.
+fn main() -> i64 {
+    let a: u8 = 200;
+    let b: u8 = 100;
+    let c: u8 = 100;
+    if ((a + b) / 2 < c) { return 1; }
+    return 0;
+}

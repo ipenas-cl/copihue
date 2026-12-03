@@ -1,4 +1,6 @@
 // Narrow arithmetic wraps at the type, and a compare uses that value.
+// Since 0.45.13 an argument of print_int (i64) and a comparison with a wider side
+// take the arithmetic at 64 bits, so `as` asks for the wrapped value here.
 // `volatile` is part of the pointer type. Adding it is allowed.
 // Dropping it needs `as`. -O0 and -O2 print the same lines.
 
@@ -22,18 +24,18 @@ fn main() -> i32 {
     let bi: *volatile i8;
     let bu: *volatile u8;
 
-    print_int(x + 100);
+    print_int((x + 100) as u8);
     println("");
-    if (x + 100 < 50) { println("wrap8"); }
+    if (((x + 100) as u8) < 50) { println("wrap8"); }
 
-    print_int(s + 1);
+    print_int((s + 1) as i32);
     println("");
-    if (s + 1 < 0) { println("wrap32"); }
+    if (((s + 1) as i32) < 0) { println("wrap32"); }
 
     if (u < 1) { println("badu"); } else { println("u32ok"); }
-    print_int(u + 1);
+    print_int((u + 1) as u32);
     println("");
-    if (u + 1 == 0) { println("u32z"); }
+    if (((u + 1) as u32) == 0) { println("u32z"); }
 
     print_int(sh >> 1);
     println("");
@@ -47,13 +49,13 @@ fn main() -> i32 {
     println("");
     print_int(hi >> 1);
     println("");
-    print_int(~uz);
+    print_int((~uz) as u8);
     println("");
     print_int(-one);
     println("");
-    print_int(w + 1);
+    print_int((w + 1) as u16);
     println("");
-    print_int(h - 1);
+    print_int((h - 1) as i16);
     println("");
     if (h < 0) { println("neg16"); }
 

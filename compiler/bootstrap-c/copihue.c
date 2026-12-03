@@ -16,7 +16,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.12"
+#define LANG_VERSION  "0.45.13"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -88,6 +88,23 @@ static const char* g_inst_disp = NULL;
 typedef struct { char* name; const char* file; int line, col; } ModInfo;
 static ModInfo g_mods[MAX_MODULES];
 static int g_nmods = 0;
+// The module of each file of the program, from decl_prescan, before the file is
+// parsed: in a message, its item's link name mod__item is mod::item (0.45.13).
+static const char* g_mod_names[MAX_LOADED];
+static int g_nmod_names = 0;
+
+// The length of the module name that link name p[0..len) starts with
+// (mod__item, a non-empty item), or 0.
+static int link_mod_len(const char* p, int len) {
+    int best = 0;
+    for (int i = 0; i < g_nmod_names; i++) {
+        int n = (int)strlen(g_mod_names[i]);
+        if (n > best && n + 2 < len && !strncmp(p, g_mod_names[i], (size_t)n) &&
+            p[n] == '_' && p[n + 1] == '_')
+            best = n;
+    }
+    return best;
+}
 
 #define MAX_LINK_SYMS 1024
 static char* g_link_syms[MAX_LINK_SYMS];
@@ -167,16 +184,55 @@ static void focus_file(const char* file) {
     }
 }
 
+static char* demangle_disp(const char* m);
+
+// Message msg with each name in it as the source writes it (demangle_disp,
+// 0.45.13): shapes::Rect for the link name shapes__Rect, Box2<i64> for the
+// generic instance Box2$1$i64, shapes::Pair<shapes::Rect> for both. A word
+// with a `$` that is not an instance (a method symbol) is left as it is.
+static void print_message_names(const char* msg) {
+    const char* p = msg;
+    while (*p) {
+        const char* w = p;
+        const char* d;
+        char* word;
+        char* shown;
+        if (!isalpha((unsigned char)*p) && *p != '_') {
+            fputc(*p++, stderr);
+            continue;
+        }
+        while (isalnum((unsigned char)*p) || *p == '_' || *p == '$') p++;
+        d = memchr(w, '$', (size_t)(p - w));
+        if (d && !(d + 1 < p && isdigit((unsigned char)d[1]))) {
+            fwrite(w, 1, (size_t)(p - w), stderr);
+            continue;
+        }
+        word = strndup(w, (size_t)(p - w));
+        shown = demangle_disp(word);
+        fputs(shown, stderr);
+        free(shown);
+        free(word);
+    }
+}
+
 // Report an error at line:col. A file that declared `module` prints
 // "module:file:line:col: error:". A flat file stays "file:line:col: error:".
 void diag_error(int line, int col, const char* fmt, ...) {
-    va_list ap;
+    va_list ap, copy;
     const char* mod = module_file(g_src_file);
+    char* msg;
+    int n;
     if (mod) fprintf(stderr, "%s:%s:%d:%d: error: ", mod, g_src_file, line, col);
     else fprintf(stderr, "%s:%d:%d: error: ", g_src_file, line, col);
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    va_copy(copy, ap);
+    n = vsnprintf(NULL, 0, fmt, copy);
+    va_end(copy);
+    msg = malloc((size_t)(n > 0 ? n : 0) + 1);
+    vsnprintf(msg, (size_t)(n > 0 ? n : 0) + 1, fmt, ap);
     va_end(ap);
+    print_message_names(msg);
+    free(msg);
     fputc('\n', stderr);
     print_source_line(line, col);
     g_error_count++;
@@ -360,7 +416,7 @@ typedef struct AstNode {
 #define AF_BAD     2097152 // its error is already reported; what uses it reports nothing more:
                            // a use of a constant whose value is an error, or a declaration
                            // (let, global, field, parameter, function, cast) whose type was refused
-#define AF_CONST_LATER 4194304 // a use of a constant whose value waits for a type (const_use)
+#define AF_WIDTH   4194304 // a comparison whose arithmetic width is decided (widen_compare)
 
 // Symbol table
 typedef struct {
@@ -1156,11 +1212,16 @@ static const char* reg_word(const char* reg) {
     return "ax";
 }
 
-static void emit_scaled_load(Codegen* cg, const char* mem, int elem, int is_struct, const char* dest) {
+// An element at [mem] into dest: a signed i8/i16/i32 element sign-extends (sg),
+// an unsigned one zero-extends (0.45.13; before, every element zero-extended).
+static void emit_scaled_load(Codegen* cg, const char* mem, int elem, int is_struct, int sg,
+                             const char* dest) {
+    const char* ext = sg ? "movsx" : "movzx";
     if (!dest) dest = "rax";
     if (is_struct) emit(cg, "    lea %s, [%s]\n", dest, mem);
-    else if (elem == 1) emit(cg, "    movzx %s, byte [%s]\n", dest, mem);
-    else if (elem == 2) emit(cg, "    movzx %s, word [%s]\n", dest, mem);
+    else if (elem == 1) emit(cg, "    %s %s, byte [%s]\n", ext, dest, mem);
+    else if (elem == 2) emit(cg, "    %s %s, word [%s]\n", ext, dest, mem);
+    else if (elem == 4 && sg) emit(cg, "    movsxd %s, dword [%s]\n", dest, mem);
     else if (elem == 4) emit(cg, "    mov %s, [%s]\n", reg_dword(dest), mem);
     else emit(cg, "    mov %s, [%s]\n", dest, mem);
 }
@@ -1964,9 +2025,8 @@ static void take_qual(Parser* p, Tok* name, char** qual) {
 // lives for the file (a module's, under its link name) and may be used above
 // its declaration, as a function can (0.45.9): decl_prescan registers it
 // before the file is parsed, and const_fold computes its value the first time
-// it is needed. A function-level one is declared before use and lasts to the
-// end of its block. A module-level one whose value needs the size of a type
-// that is not laid out yet waits (CONST_LATER) until it is (0.45.11).
+// it is needed (CONST_LATER until then). A function-level one is declared
+// before use and lasts to the end of its block.
 #define MAX_CONSTS 1024
 typedef enum { CONST_LATER, CONST_FOLDING, CONST_OK, CONST_BAD } ConstState;
 typedef struct {
@@ -1984,7 +2044,6 @@ typedef struct {
     int src_end;          // the token after its value, once parsed
     AstNode* expr;        // file level: its value, parsed once
     Tok expr_at;          // the first token of its value
-    AstNode* wait;        // CONST_LATER after a try: the part of its value that waits for a type
     const char* file;     // file level: where it is, for the messages of its value
     const char* text;
 } ConstDef;
@@ -2111,6 +2170,12 @@ static int int_name(const char* s, int* bits, int* sg) {
     /* bool is a 64-bit 0 or 1, so a comparison return typechecks and the bytes match i64. */
     if (!strcmp(s, "bool")) { *bits = 64; *sg = 1; return 1; }
     return 0;
+}
+
+// An element type whose narrow load sign-extends: i8, i16, i32 (i64 is whole).
+static int int_signed(const char* t) {
+    int bits = 0, sg = 0;
+    return t && int_name(t, &bits, &sg) && sg;
 }
 
 // v cut to an integer of `bits` bits, sign-extended when sg: what `v as T` keeps
@@ -2256,7 +2321,6 @@ static char* demangle_disp(const char* m);
 static const char* tparam_in(const char* name);
 
 #define CONST_USES_BAD (-2)
-#define CONST_NOT_YET (-3)
 
 // A struct or an enum declared in a file outside every function, registered
 // before the file is parsed (decl_prescan): a constant expression above it reads
@@ -2390,8 +2454,8 @@ static int fold_cycle(int k, AstNode* at, const char* closing) {
 
 // The size of the type `name` in a constant expression (a type of the module
 // first), and *key, the name it is laid out under; at is the sizeof or offsetof.
-// 1 with *size; CONST_USES_BAD when its error is already reported; CONST_NOT_YET
-// while it cannot be laid out yet (type_measure); 0 when it is not a type.
+// 1 with *size; CONST_USES_BAD when its error is already reported (type_measure);
+// 0 when it is not a type.
 static int const_type_size(const char* name, long long* size, const char** key, AstNode* at) {
     int named = name[0] != '[' && name[0] != '*' && !builtin_type_name(name);   // [T; N], *T
     const char* keys[2] = { g_file_mod && named ? link_sym(g_file_mod, name) : NULL, name };
@@ -2433,18 +2497,6 @@ static int const_global_size(const char* name, long long* size, AstNode* at) {
         return 1;
     }
     return 0;
-}
-
-// The uses of a constant whose value waits for a type (const_use): an AST_IDENT
-// marked AF_CONST_LATER, which const_settle turns into its number.
-typedef struct { AstNode* use; ConstDef* cd; } LaterUse;
-static LaterUse* g_later = NULL;
-static int g_nlater = 0;
-
-static ConstDef* later_const(AstNode* use) {
-    for (int i = 0; i < g_nlater; i++)
-        if (g_later[i].use == use) return g_later[i].cd;
-    return NULL;
 }
 
 // Type `name` as the source writes it (Box2<i64> for Box2$1$i64). The caller
@@ -2508,38 +2560,17 @@ static int const_size_call(AstNode* n, long long* out, AstNode** stop) {
     return 1;
 }
 
-// A use of a constant whose value waited for a type: its value now, if that
-// type is laid out by now.
-static int const_later_value(AstNode* n, long long* out, AstNode** stop) {
-    ConstDef* cd = later_const(n);
-    if (cd->state == CONST_FOLDING) {
-        fold_cycle(fold_find(cd, NULL), n, NULL);
-        return CONST_USES_BAD;
-    }
-    const_fold(cd);
-    if (cd->state == CONST_OK) {
-        *out = cd->val;
-        return 1;
-    }
-    if (cd->state == CONST_BAD) return CONST_USES_BAD;
-    *stop = n;
-    return CONST_NOT_YET;
-}
-
 // The one evaluator of constant expressions (0.45.11): the value of a const, an
 // array length and the initializer of a global. Integer literals, consts, the
 // operators, casts (to an integer: cut and sign-extended as at run time; to a
 // pointer: the same number), sizeof and offsetof.
 // 1 = constant (value in *out), 0 = not a constant expression (*stop is the part
 // that is not), -1 = division by zero, CONST_USES_BAD = it uses something whose
-// own error is already reported, CONST_NOT_YET = it needs the size of a type
-// that is not laid out yet (*stop is that sizeof or offsetof, or the constant
-// that waits for one).
+// own error is already reported.
 static int const_eval(AstNode* n, long long* out, AstNode** stop) {
     long long a, b;
     int r, bits = 64, sg = 1;
     if (!n) return 0;
-    if (n->flags & AF_CONST_LATER) return const_later_value(n, out, stop);
     if (n->flags & AF_BAD) return CONST_USES_BAD;
     switch (n->type) {
     case AST_NUMBER:
@@ -2674,42 +2705,12 @@ static void diag_not_const(const char* what, AstNode* stop) {
     }
 }
 
-// The error of a constant expression that needs, here, the size of a type that
-// is known only after the program is read: an array length, or a constant in a
-// function, that takes the size of a generic whose type arguments must
-// implement traits (instance_now), as the impls are read with the program.
-// Each constant on the way is CONST_BAD from here, so its other uses say
-// nothing more.
-static void diag_not_yet(const char* what, AstNode* stop) {
-    AstNode* call = stop;
-    const char* via = NULL;
-    char* label;
-    for (int i = 0; i < MAX_CONSTS && call && (call->flags & AF_CONST_LATER); i++) {
-        ConstDef* cd = later_const(call);
-        if (!via) via = cd->name;
-        cd->state = CONST_BAD;
-        call = cd->wait;
-    }
-    if (!call || call->type != AST_CALL || call->child_count < 1 || !call->children[0]->name) return;
-    label = size_label(call);
-    if (via)
-        diag_error(stop->line, stop->col, "%s uses '%s', whose value uses %s, which needs a generic "
-                   "type with a trait bound (T: Trait); its type arguments are checked only after the "
-                   "program is read, so its size is not known here; write the number", what, via, label);
-    else
-        diag_error(stop->line, stop->col, "%s uses %s, which needs a generic type with a trait bound "
-                   "(T: Trait); its type arguments are checked only after the program is read, so its "
-                   "size is not known here; write the number", what, label);
-    free(label);
-}
-
 // The error of a constant expression that const_eval did not fold (r), at its
 // part stop; line:col is the start of the expression, for a division by zero.
 // Nothing when it uses something whose own error is already reported.
 static void const_report(const char* what, int r, AstNode* stop, int line, int col) {
     if (r == -1) diag_error(line, col, "%s divides by zero", what);
     else if (r == 0) diag_not_const(what, stop);
-    else if (r == CONST_NOT_YET) diag_not_yet(what, stop);
 }
 
 // A constant integer in the source, needed now: an array length, or the value
@@ -2726,9 +2727,7 @@ static int parse_const_int(Parser* p, const char* what, long long* v) {
 
 // The value of a file-level constant, parsed once where decl_prescan found it,
 // in its own file. A constant it uses is folded first, from inside this one; so
-// the constants are folded in the order they depend on each other. One that
-// needs the size of a type not laid out yet stays CONST_LATER and is tried again
-// at its next use, or by const_settle once every type is laid out.
+// the constants are folded in the order they depend on each other.
 static void const_fold(ConstDef* cd) {
     long long v = 0;
     AstNode* stop;
@@ -2747,10 +2746,7 @@ static void const_fold(ConstDef* cd) {
     stop = cd->expr;
     r = const_eval(cd->expr, &v, &stop);
     fold_pop();
-    if (cd->state == CONST_FOLDING && r == CONST_NOT_YET && !g_types_done) {
-        cd->state = CONST_LATER;
-        cd->wait = stop;
-    } else if (cd->state == CONST_FOLDING) {
+    if (cd->state == CONST_FOLDING) {
         const_report("the value of a constant", r, stop, cd->expr_at.line, cd->expr_at.col);
         cd->state = r == 1 ? CONST_OK : CONST_BAD;
         cd->val = r == 1 ? v : 0;
@@ -2758,49 +2754,29 @@ static void const_fold(ConstDef* cd) {
     src_focus(was.file, was.text, was.mod);
 }
 
-// Node n becomes the number constant cd stands for, marked AF_BAD when
-// its value is an error, so what uses it (an array length, another constant, an
+// A use of constant cd at t: the number it stands for, marked AF_BAD when its
+// value is an error, so what uses it (an array length, another constant, an
 // index) does not report a second one.
-static void const_number(AstNode* n, ConstDef* cd) {
-    char nb[32];
-    snprintf(nb, sizeof nb, "%lld", cd->val);
-    n->type = AST_NUMBER;
-    n->value = strdup(nb);
-    n->flags &= ~AF_CONST_LATER;
-    if (cd->state != CONST_OK) n->flags |= AF_BAD;
-}
-
-// A use of constant cd at t: its number; or, while its value waits for the size
-// of a type, its name marked AF_CONST_LATER, which const_settle turns into the
-// number (an array length that needs it now says why it cannot have it).
 static AstNode* const_use(ConstDef* cd, Tok t) {
     AstNode* n;
+    char nb[32];
     if (cd->state == CONST_FOLDING) fold_cycle(fold_find(cd, NULL), NULL, NULL);
     const_fold(cd);
-    n = ast_new(AST_IDENT);
+    n = ast_new(AST_NUMBER);
     n->line = t.line;
     n->col = t.col;
-    if (cd->state != CONST_LATER) {
-        const_number(n, cd);
-        return n;
-    }
-    n->name = strdup(cd->name);
-    n->flags |= AF_CONST_LATER;
-    g_later = safe_realloc(g_later, sizeof *g_later * (size_t)(g_nlater + 1));
-    g_later[g_nlater].use = n;
-    g_later[g_nlater].cd = cd;
-    g_nlater++;
+    snprintf(nb, sizeof nb, "%lld", cd->val);
+    n->value = strdup(nb);
+    if (cd->state != CONST_OK) n->flags |= AF_BAD;
     return n;
 }
 
 // Once every type is laid out (main, before the checks and the code): each
-// file-level constant still waiting is folded, and each use of one becomes its
-// number.
+// file-level constant no use folded is folded, so its errors are reported.
 static void const_settle(void) {
     g_types_done = 1;
     for (int i = 0; i < g_nconsts; i++)
         if (!g_consts[i].local) const_fold(&g_consts[i]);
-    for (int i = 0; i < g_nlater; i++) const_number(g_later[i].use, g_later[i].cd);
 }
 
 #define MAX_TPARAMS 8
@@ -3106,6 +3082,18 @@ static void buf_add_span(char** s, int* n, int* cap, const char* p, int len) {
     }
 }
 
+// A name p[0..len) as the source writes it: mod::item for a module's link name.
+static void buf_add_name(char** s, int* n, int* cap, const char* p, int len) {
+    int k = link_mod_len(p, len);
+    if (k) {
+        buf_add_span(s, n, cap, p, k);
+        buf_add(s, n, cap, "::");
+        p += k + 2;
+        len -= k + 2;
+    }
+    buf_add_span(s, n, cap, p, len);
+}
+
 static void demangle_into(const char* m, int i, int end, char** s, int* n, int* cap, int depth) {
     int pre = 0, j, count, a, pos;
     if (!m || i >= end || depth > 32) return;
@@ -3124,8 +3112,8 @@ static void demangle_into(const char* m, int i, int end, char** s, int* n, int* 
             pos++;
         }
         if (pos < end && m[pos] == '$') pos++;
-        else { buf_add_span(s, n, cap, m + i, j - i); return; }
-        buf_add_span(s, n, cap, m + i, j - i);
+        else { buf_add_name(s, n, cap, m + i, j - i); return; }
+        buf_add_name(s, n, cap, m + i, j - i);
         buf_add(s, n, cap, "<");
         for (a = 0; a < count; a++) {
             int e2 = mangled_ty_end(m, pos, end, depth + 1);
@@ -3137,7 +3125,7 @@ static void demangle_into(const char* m, int i, int end, char** s, int* n, int* 
         buf_add(s, n, cap, ">");
         return;
     }
-    buf_add_span(s, n, cap, m + i, j - i);
+    buf_add_name(s, n, cap, m + i, j - i);
 }
 
 static char* demangle_disp(const char* m) {
@@ -5967,14 +5955,96 @@ static int trait_index(const char* name) {
     return -1;
 }
 
+// The traits and the `impl Trait for Type` blocks of every file of the program,
+// registered before the file is parsed (decl_prescan), so that a bound (T: Ord)
+// is checked while the program is read: a generic with a bound has a size in an
+// array length (0.45.13). The type of an impl is read the first time a bound
+// needs it (impl_decl_read), in its file; parse_impl steps over it there.
+typedef struct {
+    const char* trait;
+    Parser src;           // at the type, after `for`
+    const char* file;
+    const char* text;
+    int read;             // spec and end hold the type
+    TypeSpec spec;
+    char* ty;             // its mangled name; NULL when an impl cannot take that type
+    int end;              // the token after the type
+} ImplDecl;
+static ImplDecl* g_impl_decls = NULL;
+static int g_nimpl_decls = 0;
+static const char** g_trait_decls = NULL;
+static int g_ntrait_decls = 0;
+
+static void impl_decl_add(Parser at, const char* file, const char* text) {
+    const Tok* name = &at.tokens[at.pos + 1];
+    ImplDecl* id;
+    g_impl_decls = safe_realloc(g_impl_decls, sizeof *g_impl_decls * (size_t)(g_nimpl_decls + 1));
+    id = &g_impl_decls[g_nimpl_decls++];
+    memset(id, 0, sizeof *id);
+    id->trait = strndup(name->s, name->len);
+    id->src = at;
+    id->src.pos += 3;
+    id->file = file;
+    id->text = text;
+}
+
+static void trait_decl_add(const Tok* name) {
+    g_trait_decls = safe_realloc(g_trait_decls, sizeof *g_trait_decls * (size_t)(g_ntrait_decls + 1));
+    g_trait_decls[g_ntrait_decls++] = strndup(name->s, name->len);
+}
+
+static int trait_declared(const char* name) {
+    for (int i = 0; i < g_ntrait_decls; i++)
+        if (!strcmp(g_trait_decls[i], name)) return 1;
+    return 0;
+}
+
+TypeSpec parse_type(Parser* p);
+
+// Reads the type of impl id, once, in its file, outside any impl or generic.
+static void impl_decl_read(ImplDecl* id) {
+    SrcFocus was;
+    Parser sub = id->src;
+    int self = g_self_on, ntparse = g_ntparse;
+    if (id->read) return;
+    was = src_focus(id->file, id->text, NULL);
+    g_self_on = 0;
+    g_ntparse = 0;
+    id->spec = parse_type(&sub);
+    id->end = sub.pos;
+    id->read = 1;
+    if (!id->spec.is_slice && !id->spec.is_array && !id->spec.is_vec && !id->spec.is_own)
+        id->ty = mangle_spec(id->spec);
+    g_self_on = self;
+    g_ntparse = ntparse;
+    src_focus(was.file, was.text, was.mod);
+}
+
 static int type_implements(const char* trait, const char* ty) {
-    int i;
     if (!trait || !ty) return 0;
-    for (i = 0; i < g_nimpls; i++) {
-        if (!g_impls[i].trait || !g_impls[i].ty) continue;
-        if (!strcmp(g_impls[i].trait, trait) && !strcmp(g_impls[i].ty, ty)) return 1;
+    for (int i = 0; i < g_nimpl_decls; i++) {
+        ImplDecl* id = &g_impl_decls[i];
+        if (strcmp(id->trait, trait)) continue;
+        impl_decl_read(id);
+        if (id->ty && !strcmp(id->ty, ty)) return 1;
     }
     return 0;
+}
+
+// The type of the impl whose `for` the parser just passed: read here, or
+// stepped over if a bound read it first.
+static TypeSpec impl_type(Parser* p) {
+    TypeSpec spec;
+    for (int i = 0; i < g_nimpl_decls; i++) {
+        ImplDecl* id = &g_impl_decls[i];
+        if (id->src.tokens != p->tokens || id->src.pos != p->pos) continue;
+        impl_decl_read(id);
+        p->pos = id->end;
+        spec = id->spec;
+        spec.base_type = spec.base_type ? strdup(spec.base_type) : NULL;
+        return spec;
+    }
+    return parse_type(p);
 }
 
 static int next_bound_name(const char** p, char* name, int cap) {
@@ -6151,6 +6221,29 @@ static int impl_group_has(int group, const char* trait, const char* ty) {
     return 0;
 }
 
+// `impl<T> Ord for Box<T> { ... }`: there is no generic impl. One error, and the
+// block is stepped over.
+static void refuse_generic_impl(Parser* p) {
+    Tok kw = advance_tok(p);
+    Tok trait = kw, ty = kw;
+    int depth = 0, named = 0;
+    while (!check_tok(p, T_EOF) && !check_tok(p, T_LBRACE)) {
+        Tok t = advance_tok(p);
+        Tok before = p->tokens[p->pos - 2];
+        if (t.t == T_IDENT && !(named & 1) && before.t == T_GT) { trait = t; named |= 1; }
+        if (t.t == T_IDENT && !(named & 2) && before.t == T_FOR) { ty = t; named |= 2; }
+    }
+    if (named == 3)
+        diag_error(kw.line, kw.col, "an impl cannot be generic; write one impl for each type, "
+                   "such as 'impl %.*s for %.*s<i64>'", trait.len, trait.s, ty.len, ty.s);
+    else
+        diag_error(kw.line, kw.col, "an impl cannot be generic; write one impl for each type");
+    do {
+        Tok t = advance_tok(p);
+        depth += t.t == T_LBRACE ? 1 : t.t == T_RBRACE ? -1 : 0;
+    } while (depth > 0 && !check_tok(p, T_EOF));
+}
+
 static void parse_impl(Parser* p, AstNode* prog) {
     Tok kw, tname, forg;
     TypeSpec spec;
@@ -6179,7 +6272,7 @@ static void parse_impl(Parser* p, AstNode* prog) {
     }
     forg = advance_tok(p);
     (void)forg;
-    spec = parse_type(p);
+    spec = impl_type(p);
     if (spec.is_slice || spec.is_array || spec.is_vec || spec.is_own) {
         if (!spec.bad)
             diag_error(tname.line, tname.col,
@@ -6384,15 +6477,18 @@ static TypeDecl* type_decl_named(const char* key) {
 // Registers the module-level constants, structs and enums of a file before it
 // is parsed, with where they are: const_fold computes a constant when it is
 // first needed, and type_read_early reads a struct or an enum when a constant
-// expression above it needs its size. One is module level outside every brace,
+// expression above it needs its size. Also its traits and impls, outside a
+// module (type_implements). One is module level outside every brace,
 // or directly in a `section "name" { }`. A constant whose name is already
 // registered is left to parse_const_decl, which reports it.
 static void decl_prescan(Tok* toks, int count, const char* file, const char* text) {
     Parser p = { toks, 0, count, 0 };
     const char* mod = NULL;
     int depth = 0, section_next = 0, in_section = 0;
-    if (peek_word(&p, "module") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_SEMI))
+    if (peek_word(&p, "module") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_SEMI)) {
         mod = strndup(toks[1].s, toks[1].len);
+        if (g_nmod_names < MAX_LOADED) g_mod_names[g_nmod_names++] = mod;
+    }
     for (; p.pos < count; p.pos++) {
         Tok t = toks[p.pos];
         int top = depth == 0 || (in_section && depth == 1);
@@ -6411,6 +6507,12 @@ static void decl_prescan(Tok* toks, int count, const char* file, const char* tex
             p.pos++;
         } else if (top && (t.t == T_STRUCT || peek_word(&p, "enum")) && peek_tok_at(&p, 1, T_IDENT)) {
             type_decl_add(p, p.pos + 1, mod, file, text);
+        } else if (top && !mod && peek_word(&p, "impl") && peek_tok_at(&p, 1, T_IDENT) &&
+                   peek_tok_at(&p, 2, T_FOR)) {
+            impl_decl_add(p, file, text);
+        } else if (top && !mod && peek_word(&p, "trait") && peek_tok_at(&p, 1, T_IDENT) &&
+                   peek_tok_at(&p, 2, T_LBRACE) && !peek_tok_at(&p, 3, T_RBRACE)) {
+            trait_decl_add(&toks[p.pos + 1]);
         } else if (top && peek_word(&p, "const") && peek_tok_at(&p, 1, T_IDENT) &&
                    peek_tok_at(&p, 2, T_EQ)) {
             Tok name = toks[p.pos + 1];
@@ -6572,6 +6674,8 @@ static void parse_top_item_body(Parser* p, AstNode* prog) {
         if (item_align)
             diag_error(kw.line, kw.col, "align() does not apply to an impl");
         parse_impl(p, prog);
+    } else if (peek_word(p, "impl") && peek_tok_at(p, 1, T_LT)) {
+        refuse_generic_impl(p);
     } else if (peek_word(p, "enum") && peek_tok_at(p, 1, T_IDENT)) {
         Tok kw = peek_tok(p);
         if (item_align)
@@ -7770,11 +7874,21 @@ static int cmp_legacy_unsigned(Codegen* cg, AstNode* n) {
     return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
 }
 
+static void widen_to_ty(Codegen* cg, AstNode* e, VTy dst);
+
 static void check_arg(Codegen* cg, AstNode* arg, int idx, const char* fname, VTy dst) {
     char ctx[128];
     if (!arg) return;
     snprintf(ctx, sizeof ctx, "argument %d of '%s'", idx + 1, fname ? fname : "(call)");
     check_types(arg, ctx, dst, expr_ty(cg, arg));
+    widen_to_ty(cg, arg, dst);
+}
+
+// The value of `return e` (src is its type) meets the function's return type.
+static void check_return(Codegen* cg, AstNode* e, VTy src) {
+    VTy dst = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
+    check_types(e, "return value", dst, src);
+    widen_to_ty(cg, e, dst);
 }
 
 static Symbol* local_slice(Codegen* cg, AstNode* id);
@@ -8136,11 +8250,141 @@ static void widen_arith(Codegen* cg, AstNode* e, int dbits, int dsg) {
     }
 }
 
+// Mark e, the value given to a destination of bits/sg, when that is wider.
+static void widen_to_width(Codegen* cg, AstNode* e, int bits, int sg) {
+    if (!e || legacy_bits() || bits < 16) return;
+    widen_arith(cg, e, bits, sg);
+}
+
 // Mark the right-hand side of `let x: T = e` / `x = e` when T is a wider integer.
 static void widen_to_dest(Codegen* cg, AstNode* rhs, const char* type_name) {
     int bits = 0, sg = 0;
-    if (!rhs || !type_name || legacy_bits() || !int_name(type_name, &bits, &sg) || bits < 16) return;
-    widen_arith(cg, rhs, bits, sg);
+    if (type_name && int_name(type_name, &bits, &sg)) widen_to_width(cg, rhs, bits, sg);
+}
+
+// 0.45.13: a call argument (dst is the parameter's type) and a return value (the
+// function's return type) take the arithmetic at that width, as a store does.
+// A raw register of a builtin (syscall, VK_MEM) is 64 bits.
+static void widen_to_ty(Codegen* cg, AstNode* e, VTy dst) {
+    if (dst.kind == VK_MEM && expr_ty(cg, e).kind == VK_INT) dst = ty_i64();
+    if (dst.kind == VK_INT && !dst.lit) widen_to_width(cg, e, dst.bits, dst.sg);
+}
+
+// A +, -, * or << (or unary -) in the arithmetic e computed narrower than 64
+// bits: its exact result may not fit its type, and then it wraps around.
+static int arith_can_wrap(Codegen* cg, AstNode* e) {
+    if (!is_arith_node(e)) return 0;
+    VTy t = expr_ty(cg, e);
+    int shift = e->type == AST_BINOP && (!strcmp(e->op, "<<") || !strcmp(e->op, ">>"));
+    if (t.kind == VK_INT && !t.lit && t.bits < 64 &&
+        (!strcmp(e->op, "+") || !strcmp(e->op, "-") || !strcmp(e->op, "*") || !strcmp(e->op, "<<")))
+        return 1;
+    for (int i = 0; i < e->child_count && !(shift && i > 0); i++)
+        if (arith_can_wrap(cg, e->children[i])) return 1;
+    return 0;
+}
+
+static void append_place(AstNode* n, char* buf, int len);
+
+// The source text of an arithmetic expression, for a message: `(a + b) / 2`. A
+// nested operator is in parentheses unless it is the left operand of one of the
+// same kind. With to_i64, the first operand that is not a number gets ` as i64`.
+static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n, int* cap);
+
+static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
+    if (is_arith_node(e)) {
+        AstNode* l = e->children[0];
+        if (e->type == AST_UNARY) {
+            buf_add(s, n, cap, e->op);
+            append_operand(l, l && l->type == AST_BINOP, to_i64, s, n, cap);
+            return;
+        }
+        append_operand(l, l && l->type == AST_BINOP && l->op && strcmp(l->op, e->op), to_i64, s, n, cap);
+        buf_add(s, n, cap, " ");
+        buf_add(s, n, cap, e->op);
+        buf_add(s, n, cap, " ");
+        append_operand(e->children[1], e->children[1] && e->children[1]->type == AST_BINOP,
+                       to_i64, s, n, cap);
+        return;
+    }
+    if (e && e->type == AST_CAST && e->child_count == 1 && e->value) {
+        int keep = 0;
+        AstNode* c = e->children[0];
+        append_operand(c, c && c->type == AST_BINOP, &keep, s, n, cap);
+        buf_add(s, n, cap, " as ");
+        buf_add(s, n, cap, e->value);
+    } else {
+        char leaf[160];
+        leaf[0] = '\0';
+        append_place(e, leaf, (int)sizeof leaf);
+        buf_add(s, n, cap, leaf);
+    }
+    if (*to_i64 && e && e->type != AST_NUMBER) {
+        buf_add(s, n, cap, " as i64");
+        *to_i64 = 0;
+    }
+}
+
+static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n, int* cap) {
+    if (paren) buf_add(s, n, cap, "(");
+    append_expr(e, to_i64, s, n, cap);
+    if (paren) buf_add(s, n, cap, ")");
+}
+
+static char* expr_text(AstNode* e, int to_i64) {
+    char* s = NULL;
+    int n = 0, cap = 0;
+    buf_add(&s, &n, &cap, "");
+    append_expr(e, &to_i64, &s, &n, &cap);
+    return s;
+}
+
+// e, arithmetic of type t that can wrap, compared with a side as narrow as it.
+static void diag_narrow_compare(AstNode* e, VTy t) {
+    char* text = expr_text(e, 0);
+    char* exact = expr_text(e, 1);
+    diag_error(e->line, e->col, "'%s' is computed as %s in this comparison and can wrap around; write "
+               "'((%s) as %s)' to compare the wrapped value, or '%s' for the exact value",
+               text, t.disp, text, t.disp, exact);
+    free(text);
+    free(exact);
+}
+
+// 0.45.13. A comparison has no destination. A side that is arithmetic narrower
+// than 64 bits is computed at 64 bits (i64) when the other side is wider, or is a
+// literal that does not fit its type: `buf[0] + buf[15] == 510` with u8 elements
+// compares 510, not 254. When the other side is as narrow, or a literal that
+// fits, and the arithmetic can wrap, either width could be meant: an error asks
+// for `as T` (the wrapped value) or `as i64` on an operand (the exact one).
+// Not in bits 16/32 (there are no 64-bit registers); AF_WIDTH: decided once.
+static void widen_compare(Codegen* cg, AstNode* n) {
+    VTy t[2];
+    int wide[2] = {0, 0};
+    if (n->child_count != 2 || legacy_bits() || (n->flags & AF_WIDTH)) return;
+    t[0] = expr_ty(cg, n->children[0]);
+    t[1] = expr_ty(cg, n->children[1]);
+    if (t[0].kind != VK_INT || t[1].kind != VK_INT) return;
+    n->flags |= AF_WIDTH;
+    for (int i = 0; i < 2; i++) {
+        VTy o = t[1 - i];
+        if (!is_arith_node(n->children[i]) || t[i].lit || t[i].bits >= 64) continue;
+        if (o.lit ? !lit_fits(t[i].bits, t[i].sg, o.litv) : o.bits > t[i].bits) {
+            wide[i] = 1;
+        } else if (arith_can_wrap(cg, n->children[i])) {
+            diag_narrow_compare(n->children[i], t[i]);
+            return;
+        }
+    }
+    for (int i = 0; i < 2; i++)
+        if (wide[i]) widen_arith(cg, n->children[i], 64, 1);
+}
+
+// Every comparison in the expressions of statement n (not in its blocks), before
+// any of its code: the -O2 branches read a comparison without gen_expr.
+static void widen_compares(Codegen* cg, AstNode* n) {
+    if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
+    if (n->type == AST_COMPARE) widen_compare(cg, n);
+    for (int i = 0; i < n->child_count; i++) widen_compares(cg, n->children[i]);
 }
 
 // `x = e` for a scalar integer local or global. The statement form at -O2
@@ -9011,7 +9255,7 @@ static int bounds_hold(const char* file, int line, int col, AstNode* fn, char** 
             char name[64];
             char* d;
             if (!next_bound_name(&p, name, (int)sizeof name)) break;
-            if (trait_index(name) < 0) continue;
+            if (!trait_declared(name)) continue;
             if (type_implements(name, args[i])) continue;
             d = demangle_disp(args[i] ? args[i] : "");
             mono_focus(file);
@@ -11043,6 +11287,12 @@ static void lower_slice_eq(Codegen* cg, AstNode* n) {
     for (i = 0; i < n->child_count; i++) lower_slice_eq(cg, n->children[i]);
 }
 
+// What statement n's expressions need before any of its code is generated.
+static void lower_stmt(Codegen* cg, AstNode* n) {
+    lower_slice_eq(cg, n);
+    widen_compares(cg, n);
+}
+
 static void gen_slice_eq_call(Codegen* cg, AstNode* n) {
     if (n->child_count != 2 || !gen_slice_addr(cg, n->children[0])) {
         emit(cg, "    xor rax, rax\n");
@@ -12011,15 +12261,12 @@ static void load_slice_len(Codegen* cg, Symbol* s, GlobalVar* g) {
     else if (g) emit(cg, "    mov rcx, [%s+8]\n", g->name);
 }
 
-static void emit_elem_at_rbx(Codegen* cg, int es, int is_struct, int want_addr) {
+static void emit_elem_at_rbx(Codegen* cg, int es, int is_struct, int want_addr, const char* elem) {
     if (is_struct || want_addr) {
         emit(cg, "    mov rax, rbx\n");
         return;
     }
-    if (es <= 1) emit(cg, "    movzx rax, byte [rbx]\n");
-    else if (es == 2) emit(cg, "    movzx rax, word [rbx]\n");
-    else if (es == 4) emit(cg, "    mov eax, [rbx]\n");
-    else emit(cg, "    mov rax, [rbx]\n");
+    emit_sized_load_mark(cg, "rbx", es, int_signed(elem), 0);
 }
 
 static int gen_slice_index(Codegen* cg, AstNode* n, int want_addr) {
@@ -12060,7 +12307,7 @@ static int gen_slice_index(Codegen* cg, AstNode* n, int want_addr) {
         }
         if (es > 1) emit_scale_reg(cg, "rax", es);
         emit(cg, "    add rbx, rax\n");
-        emit_elem_at_rbx(cg, es, is_struct, want_addr);
+        emit_elem_at_rbx(cg, es, is_struct, want_addr, elem);
         return 1;
     }
     if (!slice_index_base(cg, arr, &s, &g, &unchecked)) return 0;
@@ -12089,7 +12336,7 @@ static int gen_slice_index(Codegen* cg, AstNode* n, int want_addr) {
     }
     if (es > 1) emit_scale_reg(cg, "rax", es);
     emit(cg, "    add rbx, rax\n");
-    emit_elem_at_rbx(cg, es, is_struct, want_addr);
+    emit_elem_at_rbx(cg, es, is_struct, want_addr, elem);
     return 1;
 }
 
@@ -12997,7 +13244,7 @@ static void gen_ptr_expr_load(Codegen* cg, AstNode* at, AstNode* base, AstNode* 
     }
     gen_ptr_expr_addr(cg, base, index, &a);
     if (a.rec) emit(cg, "    mov rax, rbx\n");
-    else emit_sized_load_mark(cg, "rbx", a.sz, 0, a.vol);
+    else emit_sized_load_mark(cg, "rbx", a.sz, int_signed(a.tn), a.vol);
 }
 
 // obj.field = value where obj is an expression with no name that is not an
@@ -13185,16 +13432,7 @@ void gen_array_index(Codegen* cg, AstNode* n) {
                 if (is_struct_elem) {
                     emit(cg, "    mov rax, rbx\n");  // Return address of struct element
                 } else {
-                    // Load element based on size
-                    if (elem_size == 1) {
-                        emit(cg, "    movzx rax, byte [rbx]\n");
-                    } else if (elem_size == 2) {
-                        emit(cg, "    movzx rax, word [rbx]\n");
-                    } else if (elem_size == 4) {
-                        emit(cg, "    mov eax, [rbx]\n");
-                    } else {
-                        emit(cg, "    mov rax, [rbx]\n");
-                    }
+                    emit_sized_load_mark(cg, "rbx", elem_size, int_signed(after_star(field_type)), 0);
                 }
                 return;
             }
@@ -13293,17 +13531,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             if (is_struct) {
                 emit(cg, "    mov rax, rbx\n");  // Return address of struct element
             } else {
-                const char* mark = sym->volatile_pointee ? "  ; volatile" : "";
-                // Load element based on size
-                if (elem_size == 1) {
-                    emit(cg, "    movzx rax, byte [rbx]%s\n", mark);
-                } else if (elem_size == 2) {
-                    emit(cg, "    movzx rax, word [rbx]%s\n", mark);
-                } else if (elem_size == 4) {
-                    emit(cg, "    mov eax, [rbx]%s\n", mark);
-                } else {
-                    emit(cg, "    mov rax, [rbx]%s\n", mark);
-                }
+                emit_sized_load_mark(cg, "rbx", elem_size, int_signed(after_star(sym->type_name)),
+                                     sym->volatile_pointee);
             }
             return;
         }
@@ -13345,7 +13574,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         if (o2_hosted() && scale_ok(elem_size)) {
             char mem[96];
             snprintf(mem, sizeof mem, "rbp%d+%s*%d", sym->offset, breg, elem_size);
-            emit_scaled_load(cg, mem, elem_size, is_struct, want ? want : "rax");
+            emit_scaled_load(cg, mem, elem_size, is_struct, int_signed(sym->type_name),
+                             want ? want : "rax");
             if (want) g_index_hit = 1;
         } else if (o2_hosted() && is_struct) {
             emit_scale_reg(cg, "rax", elem_size);
@@ -13357,14 +13587,10 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             emit(cg, "    mov rbx, rax\n");
             if (is_struct) {
                 emit(cg, "    lea rax, [rbp%d+rbx]\n", sym->offset);
-            } else if (elem_size == 1) {
-                emit(cg, "    movzx rax, byte [rbp%d+rbx]\n", sym->offset);
-            } else if (elem_size == 2) {
-                emit(cg, "    movzx rax, word [rbp%d+rbx]\n", sym->offset);
-            } else if (elem_size == 4) {
-                emit(cg, "    mov eax, [rbp%d+rbx]\n", sym->offset);
             } else {
-                emit(cg, "    mov rax, [rbp%d+rbx]\n", sym->offset);
+                char mem[48];
+                snprintf(mem, sizeof mem, "rbp%d+rbx", sym->offset);
+                emit_sized_load_mark(cg, mem, elem_size, int_signed(sym->type_name), 0);
             }
         }
     } else {
@@ -13402,7 +13628,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
                 const char* base = gvar->name;
                 if (g_garr_base && gvar->name && !strcmp(gvar->name, g_garr_name)) base = g_garr_base;
                 snprintf(mem, sizeof mem, "%s+%s*%d", base, idxreg ? idxreg : "rax", elem_size);
-                emit_scaled_load(cg, mem, elem_size, is_struct_elem, want ? want : "rax");
+                emit_scaled_load(cg, mem, elem_size, is_struct_elem, int_signed(gvar->elem_type),
+                                 want ? want : "rax");
                 if (want) g_index_hit = 1;
             } else if (o2_hosted() && is_struct_elem) {
                 emit_scale_reg(cg, "rax", elem_size);
@@ -13413,17 +13640,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
                 }
                 emit(cg, "    lea rbx, [%s]\n", gvar->name);
                 emit(cg, "    add rbx, rax\n");
-                if (is_struct_elem) {
-                    emit(cg, "    mov rax, rbx\n");
-                } else if (elem_size == 1) {
-                    emit(cg, "    movzx rax, byte [rbx]\n");
-                } else if (elem_size == 2) {
-                    emit(cg, "    movzx rax, word [rbx]\n");
-                } else if (elem_size == 4) {
-                    emit(cg, "    mov eax, [rbx]\n");
-                } else {
-                    emit(cg, "    mov rax, [rbx]\n");
-                }
+                if (is_struct_elem) emit(cg, "    mov rax, rbx\n");
+                else emit_sized_load_mark(cg, "rbx", elem_size, int_signed(gvar->elem_type), 0);
             }
         } else if (gvar && gvar->is_pointer) {
             gen_expr(cg, n->children[1]);
@@ -13444,15 +13662,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             emit(cg, "    mov rbx, [%s]\n", gvar->name);
             if (elem_size > 1) emit_scale_reg(cg, "rax", elem_size);
             emit(cg, "    add rbx, rax\n");
-            if (is_struct_elem) {
-                emit(cg, "    mov rax, rbx\n");
-            } else {
-                const char* mark = gvar->volatile_pointee ? "  ; volatile" : "";
-                if (elem_size == 1) emit(cg, "    movzx rax, byte [rbx]%s\n", mark);
-                else if (elem_size == 2) emit(cg, "    movzx rax, word [rbx]%s\n", mark);
-                else if (elem_size == 4) emit(cg, "    mov eax, [rbx]%s\n", mark);
-                else emit(cg, "    mov rax, [rbx]%s\n", mark);
-            }
+            if (is_struct_elem) emit(cg, "    mov rax, rbx\n");
+            else emit_sized_load_mark(cg, "rbx", elem_size, int_signed(base), gvar->volatile_pointee);
         } else {
             // Not a local, not an array or pointer global: a 0 here would be a silent wrong value.
             if (gvar)
@@ -16325,7 +16536,7 @@ static void gen_arm_body(Codegen* cg, AstNode* body) {
             gen_stmt(cg, body->children[i]);
         body = v;
     }
-    lower_slice_eq(cg, body);
+    lower_stmt(cg, body);
     bt = expr_ty(cg, body);
     if (bt.kind == VK_ENUM || bt.kind == VK_STRUCT || bt.kind == VK_SLICE)
         emit(cg, "    xor rax, rax\n");
@@ -20862,8 +21073,8 @@ static void emit_tail_step(Codegen* cg, AstNode* n, int do_jmp) {
     AstNode* expr = tail_acc_expr(n);
     AstNode* call = tail_acc_call(n);
     if (g_cur_fn) {
-        VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
-        check_types(n->children[0], "return value", dst_ty, expr_ty(cg, n->children[0]));
+        check_return(cg, n->children[0], expr_ty(cg, n->children[0]));
+        if (call) check_user_args(cg, call, g_cur_fn);
     }
     if (expr) gen_expr(cg, expr);
     else emit(cg, "    xor rax, rax\n");
@@ -20921,7 +21132,7 @@ static void emit_acc_plus_rax(Codegen* cg) {
 
 static void gen_stmt_node(Codegen* cg, AstNode* n) {
     if (!n) return;  // Null safety
-    lower_slice_eq(cg, n);
+    lower_stmt(cg, n);
     int keep = g_fwd_hold;
     g_fwd_hold = 0;
     if (!keep) g_fwd_ok = 0;
@@ -20949,7 +21160,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
             g_prev2_stmt = i > 1 ? n->children[i - 2] : NULL;
             g_prev_stmt = i > 0 ? n->children[i - 1] : NULL;
             if (keep && i == 0) g_fwd_hold = 1;
-            lower_slice_eq(cg, n->children[i]);
+            lower_stmt(cg, n->children[i]);
             sunk = try_sink_masks(cg, n, i);
             if (sunk >= 2) {
                 i += sunk - 1;
@@ -21050,8 +21261,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 return;
             }
             if (g_cur_fn) {
-                VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
-                check_types(n->children[0], "return value", dst_ty, src_ty);
+                check_return(cg, n->children[0], src_ty);
                 // check_types named it; the call's temporary is not a value.
                 if (src_ty.kind == VK_SLICE && n->children[0]->type == AST_CALL) return;
             }
@@ -23648,6 +23858,8 @@ void gen_func(Codegen* cg, AstNode* n) {
     }
 
     AstNode* body = n->children[param_count];
+    // The early return and the rotated tail loop below emit the first `if` here.
+    if (body && body->child_count > 0) lower_stmt(cg, body->children[0]);
     EarlyRet early_body = match_early_ret(cg, n);
     int body_from = early_body.ok ? 1 : 0;
     // Keep the base if in the body. The entry jl returns the raw parameter;
@@ -23655,8 +23867,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     if (g_tail_acc) body_from = 0;
     if (early_body.ok && g_cur_fn) {
         AstNode* ret = body->children[0]->children[1]->children[0];
-        VTy dst_ty = ty_decl(cg, 1, g_cur_fn->is_pointer, g_cur_fn->value);
-        check_types(ret->children[0], "return value", dst_ty, expr_ty(cg, ret->children[0]));
+        check_return(cg, ret->children[0], expr_ty(cg, ret->children[0]));
     }
     if (g_tail_acc && tail_rotate_body(n)) {
         // Bottom test. The hot edge is one taken branch back to the step.
@@ -23668,6 +23879,7 @@ void gen_func(Codegen* cg, AstNode* n) {
         int exit_lab = new_label(cg);
         int loop_lab = new_label(cg);
         tail_spun = 1;
+        lower_stmt(cg, retn);
         if (!early_body.ok) {
             g_fwd_ok = 0;
             g_nonneg_reg = NULL;
@@ -23694,7 +23906,7 @@ void gen_func(Codegen* cg, AstNode* n) {
             int sunk;
             g_prev2_stmt = i > 1 ? body->children[i - 2] : NULL;
             g_prev_stmt = i > 0 ? body->children[i - 1] : NULL;
-            lower_slice_eq(cg, body->children[i]);
+            lower_stmt(cg, body->children[i]);
             sunk = try_sink_masks(cg, body, i);
             if (sunk >= 2) {
                 i += sunk - 1;
@@ -24087,47 +24299,44 @@ static AstNode* type_def(const char* key, const char* via) {
 }
 
 // Reads now each struct or enum named in mangled type m[i..end) (Box2$1$p$Q:
-// Box2 and Q) that is declared further down. 1 when one of them is a generic
-// whose type arguments must implement traits.
-static int mangled_read(const char* m, int i, int end, int depth) {
-    int pre = 0, j, count, args, bound = 0;
-    AstNode* def;
+// Box2 and Q) that is declared further down.
+static void mangled_read(const char* m, int i, int end, int depth) {
+    int pre = 0, j, count, args;
     char* name;
-    if (i >= end || depth > 32) return 0;
-    if (mangled_ptr_prefix(m + i, &pre)) return mangled_read(m, i + pre, end, depth + 1);
+    if (i >= end || depth > 32) return;
+    if (mangled_ptr_prefix(m + i, &pre)) {
+        mangled_read(m, i + pre, end, depth + 1);
+        return;
+    }
     j = mangled_ident_end(m, i, end);
-    if (j == i) return 0;
+    if (j == i) return;
     name = strndup(m + i, (size_t)(j - i));
-    def = type_def(name, NULL);
+    type_def(name, NULL);
     free(name);
-    for (int k = 0; def && def->tbounds && k < def->ntparams; k++)
-        if (def->tbounds[k] && def->tbounds[k][0]) bound = 1;
-    if (!parse_app_count(m, j, end, &count, &args)) return bound;
+    if (!parse_app_count(m, j, end, &count, &args)) return;
     for (int a = 0; a < count; a++) {
         int e2 = mangled_ty_end(m, args, end, depth + 1);
         if (e2 <= args) break;
-        bound |= mangled_read(m, args, e2, depth + 1);
+        mangled_read(m, args, e2, depth + 1);
         args = e2;
         if (args < end && m[args] == '$') args++;
     }
-    return bound;
 }
 
 // The generic instance `app` (Box2$1$i64) a constant expression takes the size
 // of (via: that sizeof), made now as instantiate_structs makes the others after
 // parsing, once, and laid out (0.45.12). Each struct it names is read first,
-// inside its own step, so a cycle through it shows it. While the program is
-// read, one that needs a trait bound checked waits (CONST_NOT_YET): the impls
-// are not all read yet. CONST_USES_BAD after its error.
+// inside its own step, so a cycle through it shows it. A trait bound is checked
+// against the impls of the whole program, registered before it is read
+// (0.45.13). CONST_USES_BAD after its error.
 static int instance_now(const char* app, AstNode* at, const char* via) {
-    int errors = g_error_count, bound;
+    int errors = g_error_count;
     char* shown = type_shown(app);
     AstNode* def;
     fold_push(NULL, app, shown, via);
     free(shown);
-    bound = mangled_read(app, 0, (int)strlen(app), 0);
+    mangled_read(app, 0, (int)strlen(app), 0);
     if (fold_pop()) return CONST_USES_BAD;
-    if (bound && !g_types_done) return CONST_NOT_YET;
     note_mangled_type(g_program, NULL, app, at->file, at->line, at->col);
     for (int i = 0; i < g_npending; i++) ast_add(g_program, g_pending[i]);
     g_npending = 0;
@@ -24143,30 +24352,27 @@ static int struct_measure(AstNode* def, const char* via) {
     const char* key = struct_link_of(def);
     SrcFocus was = src_focus(g_src_file, g_src_text, g_file_mod);
     StructType* st;
-    int r = 1;
     if (def->type == AST_ENUM_DEF) {
         add_one_enum(def);
     } else if (def->ntparams == 0 && !typetab_lookup(g_types_ref, (char*)key)) {
         char* shown = struct_shown(def);
         fold_push(NULL, key, shown, via);
         free(shown);
-        for (int j = 0; j < def->child_count && r == 1; j++) {
+        for (int j = 0; j < def->child_count; j++) {
             AstNode* f = def->children[j];
-            int fr;
             if (!f || !f->value || (f->is_pointer & 1) ||
                 (f->struct_type && !strcmp(f->struct_type, "__slice__")))
                 continue;
-            fr = type_measure(f->value, f);
-            if (fr == CONST_USES_BAD) f->flags |= AF_BAD;   // reported: the field says nothing more
-            if (fr == CONST_NOT_YET) r = fr;
+            if (type_measure(f->value, f) == CONST_USES_BAD)
+                f->flags |= AF_BAD;   // reported: the field says nothing more
         }
         if (g_fold_stack[g_nfold - 1].bad) def->flags |= AF_BAD;
-        if (r == 1) add_one_struct(g_types_ref, def);
+        add_one_struct(g_types_ref, def);
         fold_pop();
     }
     src_focus(was.file, was.text, was.mod);
     st = typetab_lookup(g_types_ref, (char*)key);
-    return r != 1 ? r : st && st->bad ? CONST_USES_BAD : 1;
+    return st && st->bad ? CONST_USES_BAD : 1;
 }
 
 // Lays out the struct or enum `key` (a link name, a generic instance, or an
@@ -24176,7 +24382,7 @@ static int struct_measure(AstNode* def, const char* via) {
 // at: the sizeof or offsetof that asks for it, or the field that holds it.
 // 1 when it is laid out, or is no struct and no enum (type_layout then has the
 // answer); CONST_USES_BAD after its error (a cycle, a field that cannot be laid
-// out); CONST_NOT_YET while a generic it holds cannot be made yet.
+// out, a type argument that does not implement its bound).
 static int type_measure(const char* key, AstNode* at) {
     char inner[256];
     int n, k, r = 1;

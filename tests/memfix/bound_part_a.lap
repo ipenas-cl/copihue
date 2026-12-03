@@ -1,0 +1,9 @@
+// First of two files on one command (0.45.13): the size of a generic with a trait bound as an array
+// length, where the trait, the impl, the generic and its type argument are all in the second file
+// (tests/memfix/bound_part_b.lap). tests/memfix/run.sh builds both and finds 48 in the assembly.
+// With 0.45.12: "its type arguments are checked only after the program is read".
+fn main() -> i64 {
+    let r: [u8; sizeof(Sorted<Pt>)];
+    r[47] = 1;
+    return sizeof(r);
+}

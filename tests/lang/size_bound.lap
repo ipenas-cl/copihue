@@ -1,0 +1,60 @@
+// The size of a generic whose type parameter has a trait bound, in an array length, a const and a
+// global (0.45.13), in any order: the traits and impls are registered before the program is read,
+// so the bound is checked where the size is needed. Sorted<i64> has its impl above the uses;
+// Sorted<Pt> and Sorted<i32> have the impl and Pt below them; Sorted<Sorted<i64>> needs the impl
+// for the instance Sorted<i64>, also below. With 0.45.12 each length was an error ("its type
+// arguments are checked only after the program is read"); the globals already compiled.
+
+trait Ord { fn lt(a: Self, b: Self) -> bool }
+
+impl Ord for i64 {
+    fn lt(a: Self, b: Self) -> bool { return a < b; }
+}
+
+struct Sorted<T: Ord> { lo: T, hi: T, }
+
+const IN_ORDER = sizeof(Sorted<i64>);
+const LATER = sizeof(Sorted<Pt>);
+
+let g_in: [u8; sizeof(Sorted<i64>)];
+let g_later: [u8; sizeof(Sorted<Pt>)];
+let g_size: i64 = sizeof(Sorted<i32>);
+
+fn show(x: i64) {
+    print_int(x);
+    println("");
+}
+
+fn main() -> i32 {
+    let a: [u8; sizeof(Sorted<i64>)];
+    let b: [u8; LATER];
+    let c: [u8; sizeof(Sorted<Sorted<i64>>)];
+    a[15] = 7;
+    b[47] = 9;
+    c[31] = 11;
+    g_later[47] = 13;
+    show(IN_ORDER);
+    show(LATER);
+    show(sizeof(a));
+    show(sizeof(b));
+    show(sizeof(c));
+    show(sizeof(g_in));
+    show(sizeof(g_later));
+    show(g_size);
+    show(a[15] + b[47] + c[31] + g_later[47]);
+    return 0;
+}
+
+struct Pt { x: i64, y: i64, z: i64, }
+
+impl Ord for Pt {
+    fn lt(a: Self, b: Self) -> bool { return a.x < b.x; }
+}
+
+impl Ord for i32 {
+    fn lt(a: Self, b: Self) -> bool { return a < b; }
+}
+
+impl Ord for Sorted<i64> {
+    fn lt(a: Self, b: Self) -> bool { return a.lo < b.lo; }
+}

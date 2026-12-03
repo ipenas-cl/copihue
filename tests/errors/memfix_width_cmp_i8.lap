@@ -1,0 +1,9 @@
+// A comparison of signed narrow arithmetic with a literal that fits its type (0.45.13): `s + t < 0`
+// with i8 operands is true at 8 bits (127 + 1 wraps to -128) and false at 64 bits: an error with
+// both ways to write it. With 0.45.12 it compiled and compared the wrapped value.
+fn main() -> i64 {
+    let s: i8 = 127;
+    let t: i8 = 1;
+    if (s + t < 0) { return 1; }
+    return 0;
+}

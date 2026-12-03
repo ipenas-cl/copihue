@@ -1,0 +1,142 @@
+// Flat kernel at 0x8000 for QEMU (0.45.13), with and without --checked: the width of the arithmetic
+// outside a store. Sums that pass the width of their operands are given to a parameter (a function,
+// a method, a u16 parameter), returned in a wider type, and compared with a wider side or a literal
+// that does not fit the operands' type; each must keep its exact value. A cast to the narrow type
+// still wraps. COM1 says MEMOK, or FAIL and the number of the first check that failed. With 0.45.12
+// every check from 1 to 15 failed: the arithmetic was cut to the operands' width first.
+
+let bad: i64 = 0;
+
+trait Acc { fn plus(a: Self, x: i64) -> i64 }
+
+impl Acc for i64 {
+    fn plus(a: Self, x: i64) -> i64 { return a + x; }
+}
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn same(x: i64) -> i64 { return x; }
+
+fn wide16(x: u16) -> i64 { return x; }
+
+fn add8(a: u8, b: u8) -> i64 { return a + b; }
+
+fn add32(a: u32, b: u32) -> i64 { return a + b; }
+
+fn half(a: u8, b: u8) -> i64 { return (a + b) >> 1; }
+
+fn neg8(a: i8, b: i8) -> i32 { return a + b; }
+
+fn kmain() -> i64 {
+    let buf: [u8; 16];
+    let i = 0;
+    while (i < 16) {
+        buf[i] = 255;
+        i = i + 1;
+    }
+    let u: u32 = 4000000000;
+    let v: u32 = 4000000000;
+    let x: u8 = 255;
+    let one: u8 = 1;
+    let s: i8 = 127;
+    let t: i8 = 1;
+    let base: i64 = 1000;
+
+    check(1, same(buf[0] + buf[15]) == 510);
+    check(2, same(u + v) == 8000000000);
+    check(3, same((buf[0] + buf[15]) * 3) == 1530);
+    check(4, wide16(x + one) == 256);
+    check(5, base.plus(u + v) == 8000001000);
+    check(6, same(s + t) == 128);
+    check(7, add8(255, 255) == 510);
+    check(8, add32(u, v) == 8000000000);
+    check(9, half(255, 255) == 255);
+    check(10, neg8(-128, -1) == 0 - 129);
+    check(11, buf[0] + buf[15] == 510);
+    check(12, u + v > 5000000000);
+    check(13, (buf[0] + buf[15]) / 2 > base - 746);
+    check(14, s + t > base - 873);
+    check(15, buf[3] + buf[4] + buf[5] == 765 && x == 255);
+    check(16, ((x + one) as u8) == 0 && ((s + t) as i8) < 0);
+    check(17, same((x + one) as u8) == 0);
+    check(18, x as i64 + one == 256 && u as i64 + v == 8000000000);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
