@@ -230,12 +230,43 @@ done
 if ! ( cd "$WORK/def" && "$CC" --freestanding -c -o fs.o "$ROOT/tests/link/parts/sec_plain.lap" >/dev/null 2>err.txt ) || [ -s "$WORK/def/err.txt" ] || ! [ -s "$WORK/def/fs.o" ]; then
   fail=$((fail+1)); failed+=("--freestanding -c"); echo "FAIL --freestanding -c: did not build or printed something:"; cat "$WORK/def/err.txt"
 else pass=$((pass+1)); fi
-# --nasm keeps output.asm and output.o (it needs a Linux ld to finish).
+# --nasm builds with nasm and ld (it needs a Linux ld to finish) and leaves nothing but the output: nasm's
+# files are in a work directory of the compilation (.copihue-XXXXXX), removed when it ends.
 if [ $CAN_RUN = 1 ]; then
-  if ! ( cd "$WORK/def" && "$CC" --nasm -o viejo "$ROOT/tests/hello.lap" >/dev/null 2>err.txt ) || [ ! -s "$WORK/def/output.asm" ] || [ ! -s "$WORK/def/output.o" ] || [ ! -x "$WORK/def/viejo" ]; then
-    fail=$((fail+1)); failed+=("--nasm"); echo "FAIL --nasm: did not build with nasm and ld or left no output.asm/output.o:"; cat "$WORK/def/err.txt"
+  rm -f "$WORK/def/output.asm" "$WORK/def/output.o"
+  if ! ( cd "$WORK/def" && "$CC" --nasm -o viejo "$ROOT/tests/hello.lap" >/dev/null 2>err.txt ) || [ ! -x "$WORK/def/viejo" ] ||
+     [ -e "$WORK/def/output.asm" ] || [ -e "$WORK/def/output.o" ] || ls -d "$WORK/def"/.copihue-* >/dev/null 2>&1; then
+    fail=$((fail+1)); failed+=("--nasm"); echo "FAIL --nasm: did not build with nasm and ld or left a file behind:"; cat "$WORK/def/err.txt"
   else pass=$((pass+1)); fi
 else echo "skip --nasm build check: ld on $(uname -s) does not link ELF files"; fi
+
+# Compilations at once in one directory do not mix: 8 at a time (--nasm -c, --flat, and --nasm where ld
+# links ELF), each program with a function of its own. Every output must hold its own function (nm) or be
+# the image of a compilation alone (cmp), and no work directory may be left.
+rm -rf "$WORK/par" && mkdir -p "$WORK/par"
+par_mode() { case $1 in 0|1|2) echo "--nasm -c";; 3|4|5) echo "--flat 0x10000";; *) [ $CAN_RUN = 1 ] && echo "--nasm" || echo "--nasm -c";; esac; }
+for k in 0 1 2 3 4 5 6 7; do
+  entry=main; case $k in 3|4|5) entry=_start;; esac
+  printf 'fn only_%d(x: i64) -> i64 { return x + %d; }\nfn %s() -> i64 {\n    return only_%d(%d);\n}\n' $k $k $entry $k $k > "$WORK/par/p$k.lap"
+done
+for k in 3 4 5; do ( cd "$WORK/par" && "$CC" --flat 0x10000 -o ref$k.bin p$k.lap ); done
+par_bad=""
+for round in 1 2 3 4 5; do
+  rm -f "$WORK/par"/out*
+  # shellcheck disable=SC2046
+  for k in 0 1 2 3 4 5 6 7; do ( cd "$WORK/par" && "$CC" $(par_mode $k) -o out$k p$k.lap 2>err$k.txt ) & done
+  wait
+  for k in 0 1 2 3 4 5 6 7; do
+    case $k in
+      3|4|5) cmp -s "$WORK/par/out$k" "$WORK/par/ref$k.bin" || par_bad="$par_bad round $round: --flat p$k is not its own image;" ;;
+      *) got=$(nm "$WORK/par/out$k" 2>/dev/null | grep -o 'only_[0-9]' | sort -u | tr '\n' ' ')
+         [ "$got" = "only_$k " ] || par_bad="$par_bad round $round: $(par_mode $k) p$k has [$got];" ;;
+    esac
+  done
+done
+ls -d "$WORK/par"/.copihue-* >/dev/null 2>&1 && par_bad="$par_bad a work directory was left;"
+if [ -n "$par_bad" ]; then fail=$((fail+1)); failed+=("compilations at once"); echo "FAIL compilations at once in one directory:$par_bad"
+else pass=$((pass+1)); fi
 
 for src in tests/errors/*.lap; do
   name=$(basename "$src" .lap)
@@ -333,7 +364,7 @@ else pass=$((pass+1)); fi
 
 # AXE2: --flat 0x400000 --axe2 writes the 32-byte header and the image; --sizes prints the section sizes.
 src=tests/axe2/layout.lap
-if ! ( cd "$WORK" && rm -f output.axe2.* &&
+if ! ( cd "$WORK" && rm -rf .copihue-* &&
        "$CC" --flat 0x400000 --axe2 --sizes -o l0.axe "$ROOT/$src" >sizes0.txt 2>err.txt &&
        "$CC" -O2 --flat 0x400000 --axe2 --sizes -o l2.axe "$ROOT/$src" >sizes2.txt 2>>err.txt &&
        "$CC" --flat 0x400000 --axe2 -S -o l.asm "$ROOT/$src" 2>>err.txt &&
@@ -342,8 +373,8 @@ if ! ( cd "$WORK" && rm -f output.axe2.* &&
   fail=$((fail+1)); failed+=("$src (axe2)"); echo "FAIL $src (axe2):"; cat "$WORK/err.txt"
 elif ! cmp -s "$WORK/l0.axe" "$WORK/l2.axe" || ! cmp -s "$WORK/sizes0.txt" "$WORK/sizes2.txt"; then
   fail=$((fail+1)); failed+=("$src (axe2 -O0 vs -O2)"); echo "FAIL $src: -O0 and -O2 differ"
-elif ls "$WORK"/output.axe2.* >/dev/null 2>&1; then
-  fail=$((fail+1)); failed+=("$src (axe2 temp files)"); echo "FAIL $src: output.axe2.* left behind"
+elif ls -d "$WORK"/.copihue-* >/dev/null 2>&1; then
+  fail=$((fail+1)); failed+=("$src (axe2 temp files)"); echo "FAIL $src: work directory .copihue-* left behind"
 else
   grep -vE '^\s*(;|$)' "$WORK/l.asm" | grep -v '^; Generated' > "$WORK/l.norm"
   check "$src (assembly)" tests/expected/axe2/layout.asm.txt "$WORK/l.norm"
@@ -383,11 +414,11 @@ fi
 # an error, nothing on stdout, no output file, no temporary file.
 for n in pages bss entry section; do
   src=tests/axe2/err_$n.lap
-  rm -f "$WORK/e.axe" "$WORK"/output.axe2.*
+  rm -rf "$WORK/e.axe" "$WORK"/.copihue-*
   if ( cd "$WORK" && "$CC" --flat 0x400000 --axe2 --sizes -o e.axe "$ROOT/$src" >out.txt 2>err.txt ); then
     fail=$((fail+1)); failed+=("$src"); echo "FAIL $src: compiled but should have failed"; continue
   fi
-  if [ -s "$WORK/out.txt" ] || [ -e "$WORK/e.axe" ] || ls "$WORK"/output.axe2.* >/dev/null 2>&1; then
+  if [ -s "$WORK/out.txt" ] || [ -e "$WORK/e.axe" ] || ls -d "$WORK"/.copihue-* >/dev/null 2>&1; then
     fail=$((fail+1)); failed+=("$src (left files)"); echo "FAIL $src: wrote stdout, the output file or a temporary file"; continue
   fi
   grep 'error:' "$WORK/err.txt" | sed "s|$ROOT/||g" > "$WORK/err.norm"
@@ -418,7 +449,7 @@ EOF
 
 # AXE1: --flat 0x400000 --axe1 writes a 16-byte header (magic, payload size, entry) and the image, one page at most.
 src=tests/axe1/page.lap
-if ! ( cd "$WORK" && rm -f output.axe2.* &&
+if ! ( cd "$WORK" && rm -rf .copihue-* &&
        "$CC" --flat 0x400000 --axe1 --sizes -o p0.axe "$ROOT/$src" >sizes0.txt 2>err.txt &&
        "$CC" -O2 --flat 0x400000 --axe1 --sizes -o p2.axe "$ROOT/$src" >sizes2.txt 2>>err.txt &&
        "$CC" --flat 0x400000 --axe1 -S -o p.asm "$ROOT/$src" 2>>err.txt &&
@@ -426,8 +457,8 @@ if ! ( cd "$WORK" && rm -f output.axe2.* &&
   fail=$((fail+1)); failed+=("$src (axe1)"); echo "FAIL $src (axe1):"; cat "$WORK/err.txt"
 elif ! cmp -s "$WORK/p0.axe" "$WORK/p2.axe" || ! cmp -s "$WORK/sizes0.txt" "$WORK/sizes2.txt"; then
   fail=$((fail+1)); failed+=("$src (axe1 -O0 vs -O2)"); echo "FAIL $src: -O0 and -O2 differ"
-elif ls "$WORK"/output.axe2.* >/dev/null 2>&1; then
-  fail=$((fail+1)); failed+=("$src (axe1 temp files)"); echo "FAIL $src: output.axe2.* left behind"
+elif ls -d "$WORK"/.copihue-* >/dev/null 2>&1; then
+  fail=$((fail+1)); failed+=("$src (axe1 temp files)"); echo "FAIL $src: work directory .copihue-* left behind"
 else
   grep -vE '^\s*(;|$)' "$WORK/p.asm" | grep -v '^; Generated' > "$WORK/p.norm"
   check "$src (assembly)" tests/expected/axe1/page.asm.txt "$WORK/p.norm"
@@ -449,11 +480,11 @@ fi
 # cannot describe: an error, nothing on stdout, no output file, no temporary file.
 for n in big bss entry section nostart; do
   src=tests/axe1/err_$n.lap
-  rm -f "$WORK/e.axe" "$WORK"/output.axe2.*
+  rm -rf "$WORK/e.axe" "$WORK"/.copihue-*
   if ( cd "$WORK" && "$CC" --flat 0x400000 --axe1 --sizes -o e.axe "$ROOT/$src" >out.txt 2>err.txt ); then
     fail=$((fail+1)); failed+=("$src"); echo "FAIL $src: compiled but should have failed"; continue
   fi
-  if [ -s "$WORK/out.txt" ] || [ -e "$WORK/e.axe" ] || ls "$WORK"/output.axe2.* >/dev/null 2>&1; then
+  if [ -s "$WORK/out.txt" ] || [ -e "$WORK/e.axe" ] || ls -d "$WORK"/.copihue-* >/dev/null 2>&1; then
     fail=$((fail+1)); failed+=("$src (left files)"); echo "FAIL $src: wrote stdout, the output file or a temporary file"; continue
   fi
   grep 'error:' "$WORK/err.txt" | sed "s|$ROOT/||g" > "$WORK/err.norm"
@@ -465,7 +496,7 @@ done
 # The addresses are checked in the code (the imm32 of each lea), in --sizes (data_at, bss_at) and in the bytes
 # of the data page. --axe1 refuses it: the page does not fit in one.
 src=tests/align/let.lap
-if ! ( cd "$WORK" && rm -f output.axe2.* &&
+if ! ( cd "$WORK" && rm -rf .copihue-* &&
        "$CC" --flat 0x400000 -S -o lt.asm "$ROOT/$src" 2>err.txt &&
        "$CC" --flat 0x400000 -o lt0.bin "$ROOT/$src" 2>>err.txt &&
        "$CC" -O2 --flat 0x400000 -o lt2.bin "$ROOT/$src" 2>>err.txt &&

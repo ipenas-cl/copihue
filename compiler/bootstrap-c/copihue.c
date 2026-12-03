@@ -13,6 +13,8 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <dirent.h>
+#include <unistd.h>
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
@@ -25549,9 +25551,10 @@ static void usage(FILE* o) {
         "A hosted program (and a -c object) is assembled and written as ELF by the compiler\n"
         "itself, with no nasm and no ld. A program the built-in assembler does not take\n"
         "(asm(\"...\"), naked, interrupt and syscall functions, bits 16/32, --freestanding -c)\n"
-        "is built with nasm and ld instead, with a warning.\n"
+        "is built with nasm and ld instead, with a warning. Their files go to a directory of\n"
+        "the compilation beside the output (.copihue-XXXXXX), removed when it ends.\n"
         "  --nasm              always assemble with nasm and link with ld (the way before the\n"
-        "                      built-in back end); keeps output.asm and output.o\n"
+        "                      built-in back end); -S writes the assembly it reads\n"
         "  --native            the default, but strict: refuse what the built-in assembler does\n"
         "                      not take instead of falling back; cannot be used with -S,\n"
         "                      --freestanding, --flat, --boot or --elf\n"
@@ -25582,15 +25585,75 @@ static void usage(FILE* o) {
         "  -h, --help          show this help\n");
 }
 
+// The files the compiler writes on the way to its output (the assembly nasm reads, the object ld
+// links, a flat map) live in a directory of their own, made with mkdtemp beside the output when the
+// first one is needed: compilations running at once in one directory never share a file. Commands
+// run inside it with the old names (output.asm, output.o), so nasm's messages and the file symbol
+// of an object are what they were. The directory goes, with everything in it, when the compiler
+// exits, whether it failed or not.
+#define WORK_PATH_MAX 4096
+#define WORK_ASM "output.asm"                // the assembly nasm reads
+static const char* g_work_base = ".";    // the directory of the output
+static char g_work_dir[WORK_PATH_MAX];   // empty until the first file needs it
+
+static void work_dir_remove(void) {
+    DIR* d = opendir(g_work_dir);
+    if (d) {
+        char p[WORK_PATH_MAX + 256];
+        for (struct dirent* e; (e = readdir(d)) != NULL; ) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            snprintf(p, sizeof p, "%s/%s", g_work_dir, e->d_name);
+            remove(p);
+        }
+        closedir(d);
+    }
+    rmdir(g_work_dir);
+}
+
+// The directory of a path: "." for a bare name.
+static const char* dir_of(const char* path) {
+    const char* slash = strrchr(path, '/');
+    if (!slash) return ".";
+    if (slash == path) return "/";
+    return strndup(path, (size_t)(slash - path));
+}
+
+static const char* work_dir(void) {
+    if (g_work_dir[0]) return g_work_dir;
+    snprintf(g_work_dir, sizeof g_work_dir, "%s/.copihue-XXXXXX", g_work_base);
+    if (!mkdtemp(g_work_dir)) {
+        fprintf(stderr, COMPILER_BIN ": error: cannot make a work directory in '%s': %s\n", g_work_base, strerror(errno));
+        exit(1);
+    }
+    atexit(work_dir_remove);
+    return g_work_dir;
+}
+
+// The path of a file of the work directory, as the compiler opens it.
+static void work_path(char* buf, size_t n, const char* name) {
+    snprintf(buf, n, "%s/%s", work_dir(), name);
+}
+
+// The file of the work directory becomes the output: rename, in one step, so nobody sees half a file.
+static int work_publish(const char* name, const char* dest) {
+    char p[WORK_PATH_MAX + 64];
+    work_path(p, sizeof p, name);
+    if (rename(p, dest) == 0) return 0;
+    fprintf(stderr, COMPILER_BIN ": error: cannot write '%s': %s\n", dest, strerror(errno));
+    return 1;
+}
+
+// A command run inside the work directory; a and b are names of files in it.
 static int run_cmd(const char* fmt, const char* a, const char* b) {
-    char cmd[4096];
+    char cmd[WORK_PATH_MAX + 512];
     char fmt2[256];
     // --pic: a literal address (an MMIO register) stays absolute on purpose; nasm need not warn.
     if (g_pic && !strncmp(fmt, "nasm -f bin", 11) && strlen(fmt) < 200) {
         snprintf(fmt2, sizeof fmt2, "nasm -w-ea-absolute%s", fmt + 4);
         fmt = fmt2;
     }
-    snprintf(cmd, sizeof(cmd), fmt, a, b);
+    int n = snprintf(cmd, sizeof cmd, "cd '%s' && ", work_dir());
+    snprintf(cmd + n, sizeof cmd - (size_t)n, fmt, a, b);
     return system(cmd);
 }
 
@@ -25749,18 +25812,36 @@ static int flat_parse_map(const char* path, unsigned long long* origin,
     return 1;
 }
 
-static int emit_flat_elf(const char* asm_path, const char* elf_path) {
-    const char* map_asm = "output.flatmap.asm";
-    const char* map_path = "output.flat.map";
-    const char* raw_path = "output.flat.bin";
+// nasm -f bin of the work directory's output.asm with a map of its sections and symbols. The [map]
+// line goes at the end, so nasm's line numbers are those of the assembly. The image and the map stay
+// in the work directory; their paths go to raw_path and map_path. 0 when nasm failed.
+static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
+    char asm_path[WORK_PATH_MAX + 64];
+    work_path(asm_path, sizeof asm_path, WORK_ASM);
+    FILE* f = fopen(asm_path, "a");
+    if (!f) {
+        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
+        return 0;
+    }
+    fprintf(f, "\n[map all output.map]\n");
+    fclose(f);
+    if (run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin") != 0) {
+        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
+        return 0;
+    }
+    work_path(map_path, n, "output.map");
+    work_path(raw_path, n, "output.bin");
+    return 1;
+}
+
+static int emit_flat_elf(const char* elf_path) {
+    char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
     FlatSec* secs = NULL;
     FlatSym* syms = NULL;
     unsigned char* raw = NULL;
     unsigned char* elf = NULL;
-    FILE* in;
     FILE* out;
     FILE* rf;
-    char buf[8192];
     unsigned long long origin = 0;
     unsigned long long entry = 0;
     int nsec = 0, nsym = 0, nph = 0, has_entry = 0;
@@ -25773,22 +25854,7 @@ static int emit_flat_elf(const char* asm_path, const char* elf_path) {
     unsigned char* sp;
     int rc = 1;
 
-    in = fopen(asm_path, "r");
-    out = fopen(map_asm, "w");
-    if (!in || !out) {
-        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
-        if (in) fclose(in);
-        if (out) fclose(out);
-        return 1;
-    }
-    while (fgets(buf, sizeof buf, in)) fputs(buf, out);
-    fprintf(out, "\n[map all %s]\n", map_path);
-    fclose(in);
-    fclose(out);
-    if (run_cmd("nasm -f bin '%s' -o '%s'", map_asm, raw_path) != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
-        goto done;
-    }
+    if (!flat_assemble_mapped(map_path, raw_path, sizeof map_path)) return 1;
     secs = calloc(FLAT_MAX_SEC, sizeof *secs);
     syms = calloc(FLAT_MAX_SYM, sizeof *syms);
     if (!secs || !syms || !flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym))
@@ -25976,9 +26042,6 @@ static int emit_flat_elf(const char* asm_path, const char* elf_path) {
     fclose(out);
     rc = 0;
 done:
-    remove(map_asm);
-    remove(map_path);
-    remove(raw_path);
     free(secs);
     free(syms);
     free(raw);
@@ -26113,11 +26176,9 @@ static void check_traits(AstNode* prog, TypeTable* tt) {
 #define AXE1_HEADER 16ULL
 #define AXE1_PAYLOAD_MAX (4096ULL - AXE1_HEADER)
 
-static int emit_flat_measured(const char* asm_path, const char* out_path, int axe, int sizes) {
+static int emit_flat_measured(const char* out_path, int axe, int sizes) {
     int axe1 = axe == 1, axe2 = axe == 2;
-    const char* map_asm = "output.axe2.asm";
-    const char* map_path = "output.axe2.map";
-    const char* raw_path = "output.axe2.bin";
+    char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
     FlatSec* secs = calloc(FLAT_MAX_SEC, sizeof *secs);
     FlatSym* syms = calloc(FLAT_MAX_SYM, sizeof *syms);
     unsigned char* raw = NULL;
@@ -26126,25 +26187,9 @@ static int emit_flat_measured(const char* asm_path, const char* out_path, int ax
     unsigned long long data_at = 0, bss_at = 0;
     int nsec = 0, nsym = 0, has_entry = 0, rc = 1;
     size_t raw_len = 0;
-    char buf[8192];
-    FILE* in = fopen(asm_path, "r");
-    FILE* out = fopen(map_asm, "w");
     FILE* rf;
 
-    if (!secs || !syms || !in || !out) {
-        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
-        if (in) fclose(in);
-        if (out) fclose(out);
-        goto done;
-    }
-    while (fgets(buf, sizeof buf, in)) fputs(buf, out);
-    fprintf(out, "\n[map all %s]\n", map_path);
-    fclose(in);
-    fclose(out);
-    if (run_cmd("nasm -f bin '%s' -o '%s'", map_asm, raw_path) != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
-        goto done;
-    }
+    if (!secs || !syms || !flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
     if (!flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym)) goto done;
     {
         int t = flat_sec_index(secs, nsec, ".text");
@@ -26262,9 +26307,6 @@ done:
     free(secs);
     free(syms);
     free(raw);
-    remove(map_asm);
-    remove(map_path);
-    remove(raw_path);
     return rc;
 }
 
@@ -26287,10 +26329,8 @@ typedef struct {
     unsigned flags;
 } PeSec;
 
-static int emit_pe_efi(const char* asm_path, const char* out_path) {
-    const char* map_asm = "output.pe.asm";
-    const char* map_path = "output.pe.map";
-    const char* raw_path = "output.pe.bin";
+static int emit_pe_efi(const char* out_path) {
+    char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
     FlatSec* secs = calloc(FLAT_MAX_SEC, sizeof *secs);
     FlatSym* syms = calloc(FLAT_MAX_SYM, sizeof *syms);
     unsigned char* raw = NULL;
@@ -26299,26 +26339,10 @@ static int emit_pe_efi(const char* asm_path, const char* out_path) {
     unsigned long long text_len = 0, data_len = 0, bss_len = 0, data_rva = 0, bss_rva = 0, data_off = 0;
     int nsec = 0, nsym = 0, has_entry = 0, rc = 1, npe = 0;
     size_t raw_len = 0, file_len = 0;
-    char buf[8192];
     PeSec pe[4];
-    FILE* in = fopen(asm_path, "r");
-    FILE* out = fopen(map_asm, "w");
     FILE* rf;
 
-    if (!secs || !syms || !in || !out) {
-        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the PE map assembly\n");
-        if (in) fclose(in);
-        if (out) fclose(out);
-        goto done;
-    }
-    while (fgets(buf, sizeof buf, in)) fputs(buf, out);
-    fprintf(out, "\n[map all %s]\n", map_path);
-    fclose(in);
-    fclose(out);
-    if (run_cmd("nasm -f bin '%s' -o '%s'", map_asm, raw_path) != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
-        goto done;
-    }
+    if (!secs || !syms || !flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
     if (!flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym)) goto done;
     {
         int t = flat_sec_index(secs, nsec, ".text");
@@ -26483,9 +26507,6 @@ done:
     free(syms);
     free(raw);
     free(file);
-    remove(map_asm);
-    remove(map_path);
-    remove(raw_path);
     return rc;
 }
 
@@ -26666,8 +26687,12 @@ int main(int argc, char** argv) {
             fprintf(stderr, "%s: warning: the '" OLDER_SRC_EXT "' extension is deprecated (the language was renamed from Chronos); use '" SRC_EXT "'\n", input);
     }
 
-    const char* asm_out = only_asm ? (out ? out : "output.asm") : "output.asm";
+    // -S writes the assembly where the user said; anything else writes it in the work directory,
+    // beside the output, only if nasm is to read it.
     const char* exe_out = out ? out : (g_reloc ? "output.o" : g_pe_efi ? "a.efi" : "a.out");
+    char work_asm[WORK_PATH_MAX + 64] = "";
+    const char* asm_out = only_asm ? (out ? out : "output.asm") : work_asm;
+    g_work_base = dir_of(exe_out);
 
     if (verbose) {
         fprintf(stderr, LANG_NAME " " LANG_VERSION ": compiling %s (-O%d%s)\n",
@@ -26734,6 +26759,7 @@ int main(int argc, char** argv) {
     // A hosted program or a -c object goes to the built-in assembler straight
     // from memory; -S, --flat, --boot and --nasm go through the file.
     int via_mem = !only_asm && !g_flat_org && !g_nasm;
+    if (!only_asm && !via_mem) work_path(work_asm, sizeof work_asm, WORK_ASM);
     StringTable* strtab = strtab_new();
     codegen(ast, via_mem ? NULL : asm_out, strtab, types);
     if (g_pic && g_error_count == 0) pic_audit(asm_out);
@@ -26743,19 +26769,21 @@ int main(int argc, char** argv) {
         if (via_mem) free(g_asm_mem); else remove(asm_out);
         return 1;
     }
-    if (verbose && !g_flat_org && !via_mem) fprintf(stderr, "  wrote %s\n", asm_out);
+    if (verbose && only_asm) fprintf(stderr, "  wrote %s\n", asm_out);
     if (only_asm) return 0;
+    // A compilation that fails leaves no output, not the one of an earlier compilation.
+    remove(exe_out);
     if (g_flat_org) {
-        int rc = g_pe_efi ? emit_pe_efi(asm_out, exe_out)
-               : g_flat_elf ? emit_flat_elf(asm_out, exe_out)
-               : (g_axe1 || g_axe2 || g_sizes) ? emit_flat_measured(asm_out, exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
-                            : run_cmd("nasm -f bin '%s' -o '%s'", asm_out, exe_out);
+        int plain = !g_flat_elf && !g_axe1 && !g_axe2 && !g_sizes && !g_pe_efi;
+        int rc = g_pe_efi ? emit_pe_efi(exe_out)
+               : g_flat_elf ? emit_flat_elf(exe_out)
+               : !plain ? emit_flat_measured(exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
+                        : run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
         if (rc != 0) {
-            if (!g_flat_elf && !g_axe1 && !g_axe2 && !g_sizes && !g_pe_efi)
-                fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
+            if (plain) fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
             return 1;
         }
-        remove(asm_out);
+        if (plain && work_publish("output.bin", exe_out) != 0) return 1;
         if (verbose) fprintf(stderr, "  wrote %s (%s, org %s)\n", exe_out,
                              g_pe_efi ? "pe32+ efi application" : g_flat_elf ? "flat elf" : g_axe1 ? "axe1 image" : g_axe2 ? "axe2 image" : "flat binary", g_flat_org);
         return 0;
@@ -26779,11 +26807,10 @@ int main(int argc, char** argv) {
             if (g_native_why[0])
                 fprintf(stderr, COMPILER_BIN ": error: --native does not take this program (%s);\n"
                                 "  build it without --native to use nasm and ld\n", g_native_why);
-            else if (rc == NATIVE_ASSEMBLE) {
-                write_whole_file(asm_out, g_asm_mem, g_asm_len);     // left behind to look at, as when nasm fails
-                fprintf(stderr, COMPILER_BIN ": error: --native cannot assemble this program (%s in %s);\n"
-                                "  build it without --native to use nasm and ld\n", err, asm_out);
-            } else
+            else if (rc == NATIVE_ASSEMBLE)
+                fprintf(stderr, COMPILER_BIN ": error: --native cannot assemble this program (%s of the assembly that -S writes);\n"
+                                "  build it without --native to use nasm and ld\n", err);
+            else
                 fprintf(stderr, COMPILER_BIN ": error: --native cannot write the %s: %s\n", g_reloc ? "object" : "executable", err);
             free(g_asm_mem);
             return 1;
@@ -26791,6 +26818,7 @@ int main(int argc, char** argv) {
         if (!silent)
             fprintf(stderr, COMPILER_BIN ": warning: the built-in assembler does not take this program (%s); falling back to nasm%s\n",
                     why, g_reloc ? "" : " and ld");
+        work_path(work_asm, sizeof work_asm, WORK_ASM);
         if (write_whole_file(asm_out, g_asm_mem, g_asm_len) != 0) {
             fprintf(stderr, COMPILER_BIN ": error: cannot write %s\n", asm_out);
             free(g_asm_mem);
@@ -26799,26 +26827,20 @@ int main(int argc, char** argv) {
         free(g_asm_mem);
     }
 
-    if (g_reloc) {
-        if (run_cmd("nasm -f elf64 '%s' -o '%s'", asm_out, exe_out) != 0) {
-            fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed; this is a compiler bug, please report it\n");
-            return 1;
-        }
-        remove(asm_out);
-        if (verbose) fprintf(stderr, "  wrote %s (elf64 relocatable, nasm)\n", exe_out);
-        return 0;
-    }
-
-    remove("output.o");
-    remove(exe_out);
-    if (run_cmd("nasm -f elf64 '%s' -o output.o%s", asm_out, "") != 0) {
+    if (run_cmd("nasm -f elf64 %s -o %s", WORK_ASM, "output.o") != 0) {
         fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed; this is a compiler bug, please report it\n");
         return 1;
     }
-    if (run_cmd("ld output.o -o '%s'%s", exe_out, "") != 0) {
+    if (g_reloc) {
+        if (work_publish("output.o", exe_out) != 0) return 1;
+        if (verbose) fprintf(stderr, "  wrote %s (elf64 relocatable, nasm)\n", exe_out);
+        return 0;
+    }
+    if (run_cmd("ld %s -o %s", "output.o", "output") != 0) {
         fprintf(stderr, COMPILER_BIN ": error: linker (ld) failed\n");
         return 1;
     }
+    if (work_publish("output", exe_out) != 0) return 1;
     if (verbose) fprintf(stderr, "  linked ./%s\n", exe_out);
     return 0;
 }
