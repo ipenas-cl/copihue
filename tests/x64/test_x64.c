@@ -109,8 +109,8 @@ static int repl_eq(const char* id, char* out, size_t n, void* ctx) {
 }
 static int repl_sym(const char* id, char* out, size_t n, void* ctx) {
     (void)ctx; const char* target = ctx;
-    if (strcmp(id, target)) return 0;
-    snprintf(out, n, "sym%d", sym_id(id));
+    if (strcmp(id + x64_escaped(id), target)) return 0;
+    snprintf(out, n, "sym%d", sym_id(target));
     return 1;
 }
 
