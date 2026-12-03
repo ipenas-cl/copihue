@@ -50,6 +50,7 @@ tests/global/test_global_zero.lap
 tests/hello.lap
 tests/lang/addr_elem_oob.lap
 tests/lang/addr_elem.lap
+tests/lang/addr_of_ptr.lap
 tests/lang/align_fn.lap
 tests/lang/align64.lap
 tests/lang/arr_lit_narrow.lap
@@ -105,6 +106,7 @@ tests/lang/global_arr_oob_loop.lap
 tests/lang/global_arr_oob_neg.lap
 tests/lang/global_arr_oob_store.lap
 tests/lang/global_init.lap
+tests/lang/global_ptr_array.lap
 tests/lang/global_shadow_store.lap
 tests/lang/global_struct_fields.lap
 tests/lang/local_arr_bound_ok.lap
@@ -123,6 +125,7 @@ tests/lang/modules.lap
 tests/lang/ms64_fn.lap
 tests/lang/multi_file.lap
 tests/lang/narrow_arith.lap
+tests/lang/nasm_names.lap
 tests/lang/o2_alu.lap
 tests/lang/o2_atomic.lap
 tests/lang/o2_eqfall.lap
