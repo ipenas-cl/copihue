@@ -14,7 +14,7 @@ fn seed() -> i64 { return 1; }
 const C1 = n + 1;
 const C2 = seed() * 2;
 const C3 = 10 / (3 - 3);
-const C4 = sizeof(n);
+const C4 = sizeof(seed);
 const C5 = offsetof(P, y);
 const C6 = true;
 const C7 = 4 as P;
@@ -25,7 +25,7 @@ const C10 = pt.x;
 let g1: i64 = n + 1;
 let g2: i64 = seed() * 2;
 let g3: i64 = 10 / (3 - 3);
-let g4: i64 = sizeof(n);
+let g4: i64 = sizeof(seed);
 let g5: i64 = offsetof(P, y);
 let g6: i64 = true;
 let g7: i64 = 4 as P;
@@ -37,7 +37,7 @@ fn main() -> i32 {
     let a1: [u8; n + 1];
     let a2: [u8; seed() * 2];
     let a3: [u8; 10 / (3 - 3)];
-    let a4: [u8; sizeof(n)];
+    let a4: [u8; sizeof(seed)];
     let a5: [u8; offsetof(P, y)];
     let a6: [u8; true];
     let a7: [u8; 4 as P];

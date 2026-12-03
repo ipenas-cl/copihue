@@ -2297,6 +2297,30 @@ static int const_type_size(const char* name, long long* size, const char** key) 
     return 0;
 }
 
+// The size of the global `name` of this module, from its parsed declaration (a
+// global's size is fixed by its type, as sizeof_node gives it when the program
+// runs). 1 with *size; 0 when there is no such global, or it has no layout yet.
+static int const_global_size(const char* name, long long* size) {
+    for (int i = 0; g_program && i < g_program->child_count; i++) {
+        AstNode* d = g_program->children[i];
+        const char* key;
+        long long sz = 8;   // a pointer
+        if (d->type != AST_GLOBAL_VAR || !d->name || strcmp(d->name, name) || !same_mod(d->mod, g_file_mod))
+            continue;
+        if (d->struct_type && !strcmp(d->struct_type, "__slice__"))
+            sz = 16;
+        else if (!(d->is_pointer & 1) && const_type_size(d->value ? d->value : "i64", &sz, &key) != 1)
+            return 0;
+        if (d->struct_type && !strcmp(d->struct_type, "__array__")) {
+            if (d->array_size <= 0 || sz <= 0 || d->array_size > INT_MAX / sz) return 0;
+            sz *= d->array_size;
+        }
+        *size = sz;
+        return 1;
+    }
+    return 0;
+}
+
 // The uses of a constant whose value waits for a type (const_use): an AST_IDENT
 // marked AF_CONST_LATER, which const_settle turns into its number.
 typedef struct { AstNode* use; ConstDef* cd; } LaterUse;
@@ -2360,6 +2384,7 @@ static int const_size_call(AstNode* n, long long* out, AstNode** stop) {
         g_type_uses[g_ntype_uses++] = ty;
     }
     r = const_type_size(ty->name, &size, &key);
+    if (r == 0 && !is_offset) r = const_global_size(ty->name, &size);
     if (r != 1) return r;
     if (is_offset) {
         StructField* f = typetab_field(g_types_ref, (char*)key, field->name);
@@ -2454,7 +2479,7 @@ static void diag_size_not_const(const char* what, AstNode* call) {
     int is_offset = !strcmp(call->name, "offsetof");
     AstNode* ty = call->child_count > 0 ? call->children[0] : NULL;
     AstNode* field = is_offset && call->child_count == 2 ? call->children[1] : NULL;
-    const char* how = is_offset ? "offsetof(P, field)" : "sizeof(P), sizeof(i64)";
+    const char* how = is_offset ? "offsetof(P, field)" : "sizeof(P), sizeof(i64), sizeof(a global)";
     const char* key = NULL;
     char label[200];
     long long size;
@@ -2481,10 +2506,10 @@ static void diag_size_not_const(const char* what, AstNode* call) {
                    "generic type its arguments (%s(%s<i64>))", what, label, ty->name, call->name, ty->name);
     else
         diag_error(call->line, call->col, "%s uses %s, and '%s' is %s; in a constant expression "
-                   "%s takes a type: %s", what, label, ty->name,
-                   kind == NAME_VARIABLE ? "a variable, not a type"
+                   "%s takes a type%s: %s", what, label, ty->name,
+                   kind == NAME_VARIABLE ? "a local variable or a parameter, whose size is its type's"
                    : kind == NAME_FUNCTION ? "a function, not a type" : "not declared",
-                   call->name, how);
+                   call->name, is_offset ? "" : " or a global", how);
 }
 
 // The error of a constant expression (what: "the value of a constant", "an array

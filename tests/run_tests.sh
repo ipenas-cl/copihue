@@ -1300,7 +1300,7 @@ for opt in -O0 -O2; do
     fail=$((fail+1)); failed+=("const_global_eq $opt"); echo "FAIL const_global_eq $opt: $(head -3 "$WORK/cge.err")"; continue
   fi
   res=$(const_global_pairs "$WORK/cge.asm")
-  if [ "$(echo "$res" | tail -1)" = "32 pairs, 0 differ" ]; then pass=$((pass+1))
+  if [ "$(echo "$res" | tail -1)" = "33 pairs, 0 differ" ]; then pass=$((pass+1))
   else fail=$((fail+1)); failed+=("const_global_eq $opt"); echo "FAIL const_global_eq $opt: $res"; fi
 done
 

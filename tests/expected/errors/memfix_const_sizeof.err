@@ -1,4 +1,4 @@
-tests/errors/memfix_const_sizeof.lap:9:14: error: the value of a constant uses sizeof(origin), and 'origin' is a variable, not a type; in a constant expression sizeof takes a type: sizeof(P), sizeof(i64)
-      9 | const SIZE = sizeof(origin);
-        |              ^
+tests/errors/memfix_const_sizeof.lap:10:18: error: the value of a constant uses sizeof(origin), and 'origin' is a local variable or a parameter, whose size is its type's; in a constant expression sizeof takes a type or a global: sizeof(P), sizeof(i64), sizeof(a global)
+     10 |     const SIZE = sizeof(origin);
+        |                  ^
 1 error, compilation failed
