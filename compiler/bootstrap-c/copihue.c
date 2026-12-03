@@ -13810,6 +13810,18 @@ void gen_array_index(Codegen* cg, AstNode* n) {
 static void emit_zero_frame(Codegen* cg, int off, int size) {
     int b = 0;
     emit(cg, "    xor rax, rax\n");
+    if (size >= 128) {
+        // A loop over the qwords (rcx and rbx are scratch, as in emit_copy_mem).
+        int top = new_label(cg);
+        b = size & ~7;
+        emit(cg, "    lea rcx, [rbp%+d]\n", off);
+        emit(cg, "    lea rbx, [rbp%+d]\n", off + b);
+        emit(cg, ".L%d:\n", top);
+        emit(cg, "    mov [rcx], rax\n");
+        emit(cg, "    add rcx, 8\n");
+        emit(cg, "    cmp rcx, rbx\n");
+        emit(cg, "    jb .L%d\n", top);
+    }
     for (; b + 8 <= size; b += 8) emit(cg, "    mov [rbp%+d], rax\n", off + b);
     if (b + 4 <= size) { emit(cg, "    mov dword [rbp%+d], eax\n", off + b); b += 4; }
     if (b + 2 <= size) { emit(cg, "    mov word [rbp%+d], ax\n", off + b); b += 2; }
@@ -13959,9 +13971,10 @@ static AstNode* text_as_array_literal(AstNode* s) {
 
 // The initializer *slot of the array `name` of n elements, a local or a global let (0.45.16): an
 // array literal of at most n values, or a string, which becomes the literal of its bytes and a 0.
-// Fewer values than n are accepted: the rest of a global is 0, the rest of a local is what an
-// uninitialized local holds. Before, a global took more values than n (and reserved them), a local
-// evaluated anything else and dropped it, and a local dropped a string. 1 when it is refused.
+// Fewer values than n are accepted: the rest is 0, in a global and in a local (gen_array_literal_into;
+// before 0.45.17 the rest of a local kept what the frame held). Before, a global took more values
+// than n (and reserved them), a local evaluated anything else and dropped it, and a local dropped a
+// string. 1 when it is refused.
 static int array_init_refused(AstNode** slot, const char* name, int n) {
     AstNode* init = *slot;
     int text = init->type == AST_STRING;
@@ -13984,7 +13997,8 @@ static int array_init_refused(AstNode** slot, const char* name, int n) {
 // element is stored at the stride a[i] reads with and at its own width. Before,
 // every element was a qword at i*8: b[1] of a [u8; 3] read a byte of the first
 // one. A struct element is built (literal) or copied, exactly its size. An
-// array of 8-byte elements keeps the instruction text it had.
+// array of 8-byte elements keeps the instruction text it had. The elements
+// after the last value are 0, as in a global (0.45.17).
 static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
     const char* et = sym->type_name;
     int is_st = 0;
@@ -14024,6 +14038,8 @@ static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
             emit_sized_store_mark(cg, mem, el, 0, 0);
         }
     }
+    if (lit->child_count < sym->array_len)
+        emit_zero_frame(cg, sym->offset + lit->child_count * el, (sym->array_len - lit->child_count) * el);
     emit(cg, "    lea rax, [rbp%d]\n", sym->offset);
 }
 

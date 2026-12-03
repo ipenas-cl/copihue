@@ -78,7 +78,9 @@
 #    --checked) fills a global array of pointers at every index and then stores past it: MEMOK and
 #    never LEAK. tests/memfix/kernel_field_ptr_array.lap (0.45.16, with and without --checked) uses an
 #    element of a [*T; N] field of a local and a global struct as the *T it is: read, passed, returned,
-#    dereferenced, written through, and &s.ps[i] as a **T.
+#    dereferenced, written through, and &s.ps[i] as a **T. tests/memfix/kernel_arr_rest.lap (0.45.17,
+#    with and without --checked) fills a frame with -1 and then reads the elements after the last
+#    value of local array literals (i64, u8 by a loop, struct, string, i16): each is 0.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -174,7 +176,7 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap tests/memfix/kernel_size_order.lap \
          tests/memfix/kernel_signed_load.lap tests/memfix/kernel_width.lap tests/memfix/kernel_deref_width.lap \
          tests/memfix/kernel_ptr_array.lap tests/memfix/kernel_ptr_array_bound.lap \
-         tests/memfix/kernel_field_ptr_array.lap; do
+         tests/memfix/kernel_field_ptr_array.lap tests/memfix/kernel_arr_rest.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -247,7 +249,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_ptr_array.lap -O0 --checked" "kernel_ptr_array.lap -O2 --checked" \
               "kernel_ptr_array_bound.lap -O0 --checked" "kernel_ptr_array_bound.lap -O2 --checked" \
               "kernel_field_ptr_array.lap -O0" "kernel_field_ptr_array.lap -O2" \
-              "kernel_field_ptr_array.lap -O0 --checked" "kernel_field_ptr_array.lap -O2 --checked"; do
+              "kernel_field_ptr_array.lap -O0 --checked" "kernel_field_ptr_array.lap -O2 --checked" \
+              "kernel_arr_rest.lap -O0" "kernel_arr_rest.lap -O2" \
+              "kernel_arr_rest.lap -O0 --checked" "kernel_arr_rest.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

@@ -1,0 +1,60 @@
+// The values after the last one of a local array literal are 0, as in a global (0.45.17). dirty()
+// first fills the frame bytes that rest() uses with -1; with 0.45.16 the elements rest() does not
+// name kept those bytes (-1, 255). The [u8; 200] is the long form (a loop over the qwords).
+// tests/memfix/kernel_arr_rest.lap runs the same checks in QEMU.
+struct P { x: i64, y: i64, }
+
+let gn: [i64; 4] = [4];
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn dirty() -> i64 {
+    let a: [i64; 400];
+    let i: i64 = 0;
+    while (i < 400) {
+        a[i] = 0 - 1;
+        i = i + 1;
+    }
+    return a[399];
+}
+
+fn rest() -> i64 {
+    let n: [i64; 4] = [4];
+    let b: [u8; 200] = [1, 2];
+    let ps: [P; 3] = [P { x: 5, y: 6 }];
+    let t: [u8; 6] = "ab";
+    let h: [i16; 5] = [7, 8, 9];
+    show(n[0]);                     // 4
+    show(n[1]);                     // 0
+    show(n[3]);                     // 0
+    show(b[1] as i64);              // 2
+    show(b[2] as i64);              // 0
+    show(b[199] as i64);            // 0
+    let sum: i64 = 0;
+    let i: i64 = 0;
+    while (i < 200) {
+        sum = sum + b[i];
+        i = i + 1;
+    }
+    show(sum);                      // 3
+    show(ps[0].y);                  // 6
+    show(ps[1].x);                  // 0
+    show(ps[2].y);                  // 0
+    show(t[1] as i64);              // 98
+    show(t[2] as i64);              // 0
+    show(t[5] as i64);              // 0
+    show(h[2] as i64);              // 9
+    show(h[4] as i64);              // 0
+    show(gn[3]);                    // 0, the rest of a global
+    return 0;
+}
+
+fn main() -> i32 {
+    show(dirty());                  // -1
+    rest();
+    return 0;
+}
