@@ -1,0 +1,10 @@
+// A cycle through a field held by value and a length (0.45.12): Shelf holds a Box, and a field of
+// Box has sizeof(Shelf) bytes. One error, on the field of Shelf that closes it, with the path.
+// With 0.45.11: two errors, "'Shelf' uses a type that is declared after it" at the length and
+// "cannot lay out field 'box'", neither of which named the cycle.
+struct Shelf { box: Box, }
+struct Box { pad: [u8; sizeof(Shelf)], }
+
+fn main() -> i32 {
+    return 0;
+}

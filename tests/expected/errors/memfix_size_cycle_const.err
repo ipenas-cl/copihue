@@ -1,0 +1,4 @@
+tests/errors/memfix_size_cycle_const.lap:5:7: error: constant 'SLOTS' depends on itself through the size of 'Bank': SLOTS -> sizeof(Bank) -> Bank -> SLOTS; write the value of one of the constants or one of the lengths as a number
+      5 | const SLOTS = sizeof(Bank) / 8;
+        |       ^
+1 error, compilation failed

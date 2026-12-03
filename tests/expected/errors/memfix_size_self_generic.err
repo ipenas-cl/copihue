@@ -1,0 +1,4 @@
+tests/errors/memfix_size_self_generic.lap:5:34: error: an array length in struct 'Node<T>' uses sizeof(Node<T>), so the size of 'Node<T>' would depend on itself; write the length as a number
+      5 | struct Node<T> { v: T, pad: [u8; sizeof(Node<T>)], }
+        |                                  ^
+1 error, compilation failed

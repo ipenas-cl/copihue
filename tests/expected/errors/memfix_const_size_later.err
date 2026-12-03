@@ -1,7 +1,0 @@
-tests/errors/memfix_const_size_later.lap:10:17: error: an array length uses 'BYTES', whose value uses sizeof(Msg), and the size of 'Msg' is not known at this line: 'Msg' is declared further down (line 16); declare it above this line, or write the number
-     10 |     let a: [u8; BYTES];
-        |                 ^
-tests/errors/memfix_const_size_later.lap:12:17: error: an array length uses sizeof(Msg), and the size of 'Msg' is not known at this line: 'Msg' is declared further down (line 16); declare it above this line, or write the number
-     12 |     let c: [u8; sizeof(Msg)];
-        |                 ^
-2 errors, compilation failed

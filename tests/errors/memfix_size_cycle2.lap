@@ -1,0 +1,13 @@
+// Two structs whose sizes depend on each other through the lengths of their fields (0.45.12): A has
+// sizeof(B) bytes and B has sizeof(A). One error, with the whole path; the field, the struct and the
+// arrays that use their sizes say nothing more. With 0.45.11: "the size of 'B' is not known at this
+// line: 'B' is declared further down".
+struct A { x: [u8; sizeof(B)], }
+struct B { y: [u8; sizeof(A)], }
+
+let g: [u8; sizeof(A)];
+
+fn main() -> i32 {
+    let a: [u8; sizeof(B)];
+    return 0;
+}

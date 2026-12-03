@@ -1,0 +1,9 @@
+// A struct that holds itself by value after another field (0.45.12): its size would be infinite.
+// One error, on the field. With 0.45.11 it compiled: the field took the 8 bytes of the fields above
+// it, so sizeof(Node) was 16 and a write to n.next.v went past the struct.
+struct Node { v: i64, next: Node, }
+
+fn main() -> i64 {
+    let n: Node;
+    return sizeof(Node);
+}

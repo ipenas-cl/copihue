@@ -1,0 +1,38 @@
+// sizeof of a pointer type written with stars (0.45.12): sizeof(*u8), sizeof(**i64), sizeof(*Point)
+// (a struct declared further down), sizeof(*mut u8) and sizeof(*Box2<i64>) are 8, in an expression,
+// a const, an array length (local, global, field) and the initializer of a global. sizeof(*p) of a
+// variable p is not this: it stays the value p points to. Each value on its line. Before 0.45.12:
+// "sizeof() has no size for this type", and in a const "sizeof of an expression".
+const PTR = sizeof(*u8);
+const PTR2 = sizeof(**i64);
+
+let g_size: i64 = sizeof(*Point) + sizeof(*Box2<i64>);
+let g_raw: [u8; sizeof(*mut u8)];
+
+struct Slot { raw: [u8; sizeof(**Point)], next: *Slot, }
+
+fn main() -> i64 {
+    let words: [i64; PTR + PTR2];
+    words[15] = 9;
+    g_raw[7] = 1;
+    print_int(sizeof(*u8));
+    println("");
+    print_int(sizeof(**i64));
+    println("");
+    print_int(PTR + PTR2);
+    println("");
+    print_int(g_size);
+    println("");
+    print_int(sizeof(words));
+    println("");
+    print_int(sizeof(g_raw));
+    println("");
+    print_int(sizeof(Slot));
+    println("");
+    print_int(words[15] + g_raw[7]);
+    println("");
+    return 0;
+}
+
+struct Point { x: i64, y: i64, }
+struct Box2<T> { v: T, w: T, }

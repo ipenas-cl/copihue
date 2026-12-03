@@ -1,0 +1,4 @@
+// Imported by tests/memfix/size_import.lap.
+module shapes;
+
+pub struct Rect { x: i64, y: i64, w: i32, h: i32, }

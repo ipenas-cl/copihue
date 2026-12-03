@@ -1,0 +1,12 @@
+// A cycle through a generic instance (0.45.12): a field of Wrap has sizeof(Cell<Wrap>) bytes, and
+// Cell<Wrap> holds a Wrap. One error, at the field of Cell that holds it, with the instance written
+// as the source writes it; the array that uses sizeof(Wrap) says nothing more. With 0.45.11: "an
+// array length uses sizeof(Cell$1$Wrap), and the size of a generic type is known only after the
+// program is read", which did not name the cycle.
+struct Cell<T> { v: T, }
+struct Wrap { a: [u8; sizeof(Cell<Wrap>)], }
+
+fn main() -> i32 {
+    let w: [u8; sizeof(Wrap)];
+    return 0;
+}

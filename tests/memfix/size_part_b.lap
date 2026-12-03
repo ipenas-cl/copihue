@@ -1,0 +1,2 @@
+// The second of two files on one command (see tests/memfix/size_part_a.lap).
+struct Msg { kind: i64, len: i64, body: [u8; 16], }

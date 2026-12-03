@@ -1,0 +1,4 @@
+tests/errors/memfix_size_cycle2.lap:6:20: error: the size of 'A' depends on itself: A -> sizeof(B) -> B -> sizeof(A) -> A; write one of the lengths as a number
+      6 | struct B { y: [u8; sizeof(A)], }
+        |                    ^
+1 error, compilation failed

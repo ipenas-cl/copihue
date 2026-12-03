@@ -1,0 +1,4 @@
+tests/errors/memfix_struct_self_value.lap:4:29: error: cannot lay out field 'next' of type 'Node'
+      4 | struct Node { v: i64, next: Node, }
+        |                             ^
+1 error, compilation failed

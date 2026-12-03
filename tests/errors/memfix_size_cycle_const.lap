@@ -1,0 +1,12 @@
+// A constant that depends on itself through the size of a struct declared below it (0.45.12): SLOTS
+// is the size of Bank over 8, and a field of Bank has SLOTS elements. One error, on SLOTS, with the
+// whole path; the length that uses SLOTS and the struct say nothing more. With 0.45.11: "the size of
+// 'Bank' is not known at this line: 'Bank' is declared further down".
+const SLOTS = sizeof(Bank) / 8;
+
+fn main() -> i32 {
+    let s: [i64; SLOTS];
+    return 0;
+}
+
+struct Bank { slot: [i64; SLOTS], }

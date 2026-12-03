@@ -1,0 +1,10 @@
+// The size of a module's struct, from a file imported below the use, as the length of an array
+// (0.45.12): tests/memfix/run.sh builds it and finds 48 in the assembly. Before 0.45.12: "an array
+// length uses sizeof(shapes__Rect), and 'shapes__Rect' is not declared".
+fn main() -> i64 {
+    let r: [u8; sizeof(shapes::Rect) * 2];
+    r[47] = 1;
+    return sizeof(r);
+}
+
+import "size_shapes.lap";

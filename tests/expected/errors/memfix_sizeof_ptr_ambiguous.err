@@ -1,0 +1,4 @@
+tests/errors/memfix_sizeof_ptr_ambiguous.lap:8:20: error: sizeof(*Point) is ambiguous: 'Point' is a type and also a variable; write sizeof(*u8) for the size of a pointer (every pointer is 8 bytes), or sizeof(T) with T the type that the variable points to
+      8 |     return sizeof(*Point);
+        |                    ^
+1 error, compilation failed
