@@ -7212,6 +7212,7 @@ static const char* target_nasm(Codegen* cg, AstNode* id);
 static char* array_elem_type_name(Codegen* cg, AstNode* arr);
 static char* obj_record_type(Codegen* cg, AstNode* obj);
 static StructField* access_field(Codegen* cg, AstNode* fa);
+static StructField* array_field(Codegen* cg, AstNode* n);
 static int sizeof_node(Codegen* cg, AstNode* n);
 static int gen_embedded_array(Codegen* cg, AstNode* field, AstNode* index, AstNode* value);
 static int gen_embedded_elem_addr(Codegen* cg, AstNode* field, StructField* f, AstNode* index);
@@ -7475,6 +7476,8 @@ static VTy ty_indexed(Codegen* cg, AstNode* base) {
         char* et = array_elem_type_name(cg, base);
         if (et) return ty_from_spelled(cg, et);
     }
+    StructField* af = array_field(cg, base);
+    if (af) return ty_from_spelled(cg, af->type_name);
     VTy b = expr_ty(cg, base);
     if (b.kind == VK_PTR && b.disp[0] == '*') return ty_from_spelled(cg, after_star(b.disp));
     if (b.kind == VK_SLICE && b.disp[0] == '[' && b.disp[1] == ']') return ty_from_spelled(cg, b.disp + 2);
@@ -7514,7 +7517,8 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
     }
     if (c->type == AST_FIELD_ACCESS) {
         StructField* f = access_field(cg, c);
-        VTy inner = ty_field(cg, c);
+        StructField* af = array_field(cg, c);
+        VTy inner = af ? ty_from_spelled(cg, af->type_name) : ty_field(cg, c);
         if (f && f->is_volatile && inner.disp[0] && inner.disp[0] != '*') {
             char raw[220];
             snprintf(raw, sizeof raw, "*volatile %s", inner.disp);
@@ -7558,6 +7562,7 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
             return ty_from_spelled(cg, raw);
         }
     }
+    if (array_field(cg, n)) return ty_unk();     // not a value: whole_array_field says so
     char* rec = obj_record_type(cg, n->children[0]);
     if (!rec) return ty_unk();
     char* ft = typetab_field_type(cg->types, rec, n->name);
@@ -7679,6 +7684,9 @@ static VTy ty_binop(Codegen* cg, AstNode* n) {
     int plus = n->op && n->op[0] == '+' && !n->op[1];
     int minus = n->op && n->op[0] == '-' && !n->op[1];
     int shift = n->op && (!strcmp(n->op, "<<") || !strcmp(n->op, ">>"));
+    // An array field as an operand is an error of its own (whole_array_field); the sum has no type.
+    if (n->child_count > 1 && (array_field(cg, n->children[0]) || array_field(cg, n->children[1])))
+        return ty_unk();
     if ((plus || minus) && (L.kind == VK_PTR || L.kind == VK_ADDR) && R.kind == VK_INT) {
         if (L.kind == VK_ADDR) return ty_addr();
         L.addr_int = 1;
@@ -14033,10 +14041,10 @@ static char* index_elem_type(Codegen* cg, AstNode* base) {
     if (!et) et = ptr_field_elem(cg, base);
     if (!et) et = (char*)slice_operand_elem(cg, base);
     if (et) return et;
+    if (array_field(cg, base)) return array_field(cg, base)->type_name;
     if (base && base->type == AST_FIELD_ACCESS) {
         StructField* f = access_field(cg, base);
         if (!f || !f->type_name) return NULL;
-        if (f->array_len > 0) return f->type_name;
         return f->type_name[0] == '*' ? f->type_name + 1 : NULL;
     }
     return base ? expr_pointee_record(cg, base) : NULL;
@@ -14263,6 +14271,14 @@ static StructField* access_field(Codegen* cg, AstNode* fa) {
     rec = obj_record_type(cg, fa->children[0]);
     if (!rec) return NULL;
     return typetab_field(cg->types, rec, fa->name);
+}
+
+// The [T; N] field that n names (s.f or p.f), or NULL. Its element type is f->type_name: the type
+// of s.f[i] (ty_indexed, index_elem_type) and what &s.f points to (ty_addr_of). s.f alone is not
+// a value (whole_array_field).
+static StructField* array_field(Codegen* cg, AstNode* n) {
+    StructField* f = n && n->type == AST_FIELD_ACCESS ? access_field(cg, n) : NULL;
+    return f && f->array_len > 0 && f->type_name ? f : NULL;
 }
 
 // Appends to buf (len bytes, NUL-terminated); stops quietly when full.
@@ -14522,6 +14538,23 @@ static void value_spelling(Codegen* cg, AstNode* v, char* buf, int len) {
 static void short_place_text(AstNode* n, char* buf, int len) {
     place_text(n, buf, len);
     if (strstr(buf, "this expression") || (int)strlen(buf) + 1 >= len) snprintf(buf, len, "...");
+}
+
+// s.f of a [T; N] field used as a whole: read (a let, an argument, a return, a comparison, an
+// operand) or assigned. Before 0.45.16 a read gave the address of the array with the type of an
+// element, and an assignment wrote the first element. 1 when n is one (the error is reported).
+static int whole_array_field(Codegen* cg, AstNode* n, int store) {
+    StructField* f = array_field(cg, n);
+    char what[128];
+    if (!f) return 0;
+    short_place_text(n, what, sizeof what);
+    if (store)
+        diag_error(n->line, n->col, "'%s' is an array of %d elements; assign its elements, as in '%s[0] = ...'",
+                   what, f->array_len, what);
+    else
+        diag_error(n->line, n->col, "'%s' is an array of %d elements; write '%s[0]' for the first one or '&%s[0]' for its address",
+                   what, f->array_len, what, what);
+    return 1;
 }
 
 // The struct an operand of `a + b` (any operator) is; NULL if neither is one.
@@ -17441,15 +17474,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
         AstNode* obj = n->children[0];
         char* field_name = n->name;
 
-        // [T; N] decays to the address of its first element. Loading it as a
-        // scalar would read past the element and into the next field.
-        {
-            StructField* af = access_field(cg, n);
-            if (af && af->array_len > 0) {
-                if (!gen_field_addr(cg, obj, field_name))
-                    diag_error(n->line, n->col, "cannot take the address of field '%s'", field_name);
-                return;
-            }
+        if (whole_array_field(cg, n, 0)) {
+            emit(cg, "    xor rax, rax\n");
+            return;
         }
 
         if (try_ptr_field_load(cg, obj, field_name)) return;
@@ -17922,6 +17949,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             fk[0] = obj;
             fld.children = fk;
             fld.child_count = 1;
+            if (whole_array_field(cg, &fld, 1)) return;
             tf = access_field(cg, &fld);
             if (tf && tf->is_slice) {
                 Symbol* t = slice_into_temp(cg, value_expr, tf->type_name + 2);

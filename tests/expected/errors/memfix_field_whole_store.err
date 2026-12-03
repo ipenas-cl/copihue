@@ -1,0 +1,13 @@
+tests/errors/memfix_field_whole_store.lap:11:10: error: 'h.ps' is an array of 3 elements; assign its elements, as in 'h.ps[0] = ...'
+     11 |     h.ps = q;
+        |          ^
+tests/errors/memfix_field_whole_store.lap:12:10: error: 'g.ps' is an array of 3 elements; assign its elements, as in 'g.ps[0] = ...'
+     12 |     g.ps = q;
+        |          ^
+tests/errors/memfix_field_whole_store.lap:13:11: error: 'h.arr' is an array of 3 elements; assign its elements, as in 'h.arr[0] = ...'
+     13 |     h.arr = 7;
+        |           ^
+tests/errors/memfix_field_whole_store.lap:19:11: error: 'h.arr' is an array of 3 elements; assign its elements, as in 'h.arr[0] = ...'
+     19 |     h.arr = 0;
+        |           ^
+4 errors, compilation failed

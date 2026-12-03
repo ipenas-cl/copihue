@@ -1,0 +1,82 @@
+// An element of a [*T; N] field has the type of the element, *T, as an element of a named array
+// does (0.45.16). Before, s.ps[i] had type i64: `let p: *i64 = s.ps[i]` and passing it to a *i64
+// parameter were refused ("expected *i64, found i64"), and &s.ps[i] was a *i64, not a **i64.
+// Pointers are compared, not printed: 1 is equal, 0 is not.
+struct P { x: i64, y: i64 }
+struct H { n: i64, ps: [*i64; 3], qs: [*P; 2], m: i64 }
+
+let g: H;
+
+fn same(a: *i64, b: *i64) -> i64 {
+    if (a == b) { return 1; }
+    return 0;
+}
+
+fn load(p: *i64) -> i64 {
+    return *p;
+}
+
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return 0;
+}
+
+fn first(h: *H) -> *i64 {
+    return h.ps[0];
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn main() -> i32 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    let z: i64 = 9;
+    let h: H;
+    h.n = 5;
+    h.m = 6;
+    h.ps[0] = &x;
+    h.ps[1] = &y;
+    let i: i64 = 2;
+    h.ps[i] = &z;
+    let p: *i64 = h.ps[1];           // a *i64, as declared
+    show(*p);                        // 7
+    show(load(h.ps[0]));             // 42: given where a *i64 is expected
+    show(*h.ps[i]);                  // 9
+    show(same(h.ps[0], &x));         // 1
+    bump(h.ps[1]);
+    show(y);                         // 8
+    *h.ps[0] = 40;
+    show(x);                         // 40
+    let pp: **i64 = &h.ps[2];        // the address of an element is a **i64
+    show(**pp);                      // 9
+    *pp = &x;
+    show(*h.ps[2]);                  // 40
+    show(load(first(&h)));           // 40: returned as a *i64
+    show(h.n);                       // 5: the fields around the array are intact
+    show(h.m);                       // 6
+    show(sizeof(h.ps));              // 24
+
+    g.ps[0] = &y;
+    let j: i64 = 1;
+    g.ps[j] = h.ps[0];               // an element of one field into another
+    let q: *i64 = g.ps[j];
+    show(*q);                        // 40
+    show(load(g.ps[0]));             // 8
+    show(same(g.ps[1], &x));         // 1
+    let gq: **i64 = &g.ps[1];
+    show(**gq);                      // 40
+
+    let pt: P;
+    pt.x = 3;
+    pt.y = 4;
+    h.qs[1] = &pt;
+    let r: *P = h.qs[1];
+    show(r.y);                       // 4
+    g.qs[j] = r;
+    show(g.qs[1].x);                 // 3
+    return 0;
+}

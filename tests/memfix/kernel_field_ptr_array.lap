@@ -1,0 +1,158 @@
+// Flat kernel at 0x8000 for QEMU (0.45.16), with and without --checked: the checks of
+// tests/lang/field_ptr_array.lap, which needs Linux to run. An element of a [*T; N] field is a *T:
+// it is read into a *T, given to a *T parameter, returned as one, dereferenced and written through,
+// and &s.ps[i] is a **T; local and global struct. With 0.45.15 this did not compile (s.ps[i] was an
+// i64). COM1 says MEMOK, or FAIL and the number of the first check that failed.
+
+struct P { x: i64, y: i64 }
+struct H { n: i64, ps: [*i64; 3], qs: [*P; 2], m: i64 }
+
+let bad: i64 = 0;
+let g: H;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn same(a: *i64, b: *i64) -> i64 {
+    if (a == b) { return 1; }
+    return 0;
+}
+
+fn load(p: *i64) -> i64 {
+    return *p;
+}
+
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return 0;
+}
+
+fn first(h: *H) -> *i64 {
+    return h.ps[0];
+}
+
+fn kmain() -> i64 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    let z: i64 = 9;
+    let h: H;
+    h.n = 5;
+    h.m = 6;
+    h.ps[0] = &x;
+    h.ps[1] = &y;
+    let i: i64 = 2;
+    h.ps[i] = &z;
+    let p: *i64 = h.ps[1];
+    check(1, *p == 7);
+    check(2, load(h.ps[0]) == 42);
+    check(3, *h.ps[i] == 9);
+    check(4, same(h.ps[0], &x));
+    bump(h.ps[1]);
+    check(5, y == 8);
+    *h.ps[0] = 40;
+    check(6, x == 40);
+    let pp: **i64 = &h.ps[2];
+    check(7, **pp == 9);
+    *pp = &x;
+    check(8, *h.ps[2] == 40);
+    check(9, load(first(&h)) == 40);
+    check(10, h.n == 5 && h.m == 6);
+    check(11, sizeof(h.ps) == 24);
+
+    g.ps[0] = &y;
+    let j: i64 = 1;
+    g.ps[j] = h.ps[0];
+    let q: *i64 = g.ps[j];
+    check(12, *q == 40);
+    check(13, load(g.ps[0]) == 8);
+    check(14, same(g.ps[1], &x));
+    let gq: **i64 = &g.ps[1];
+    check(15, **gq == 40);
+
+    let pt: P;
+    pt.x = 3;
+    pt.y = 4;
+    h.qs[1] = &pt;
+    let r: *P = h.qs[1];
+    check(16, r.y == 4);
+    g.qs[j] = r;
+    check(17, g.qs[1].x == 3);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

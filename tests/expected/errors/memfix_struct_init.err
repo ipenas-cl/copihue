@@ -28,7 +28,7 @@ tests/errors/memfix_struct_init.lap:28:10: error: cannot assign i64 to 'a[i]' of
 tests/errors/memfix_struct_init.lap:29:7: error: cannot assign Q to 'h.ps[i]' of type P; Q and P are different structs; build one: P { ... }
      29 |     h.ps[i] = q;
         |       ^
-tests/errors/memfix_struct_init.lap:30:10: error: cannot assign P to 'h.ps' of type [P; 2]; assign one element: h.ps[i] = ...
+tests/errors/memfix_struct_init.lap:30:10: error: 'h.ps' is an array of 2 elements; assign its elements, as in 'h.ps[0] = ...'
      30 |     h.ps = src;
         |          ^
 11 errors, compilation failed
