@@ -11,7 +11,8 @@
 # arrays, a pointer to or a cast to an array, an array return type, and a constant whose value uses
 # something that is not a constant (each refused with what it is and how to write it); and (0.45.12)
 # the size of a struct declared further down, cycles through sizes, and a struct that holds itself
-# by value after another field; and (0.45.13) a signed array element read with its sign. Called by
+# by value after another field; and (0.45.13) a signed array element read with its sign, and the size
+# of a generic with a trait bound in a length. Called by
 # tests/run_tests.sh with the compiler path; also runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -64,6 +65,8 @@
 #    (tests/memfix/const_import.lap): each builds in every mode with the constant folded in the assembly.
 #    (0.45.12) The same with the size of a struct: of the second file (tests/memfix/size_part_a.lap,
 #    size_part_b.lap), and of a module imported below the use (tests/memfix/size_import.lap).
+#    (0.45.13) The size of a generic with a trait bound whose trait, impl and type argument are in the
+#    second file (tests/memfix/bound_part_a.lap, bound_part_b.lap).
 # 2c. (0.45.11) Two files on one command whose constants use a variable, a function and a type
 #    of the second file (tests/memfix/const_kind_a.lap, const_kind_b.lap): refused in every mode
 #    with exactly the messages of tests/expected/memfix/const_kind.err, which name each one.
@@ -158,7 +161,8 @@ done
 
 # 2b. a constant of a later file, and of a module imported below the use
 for case in "11 tests/memfix/const_part_a.lap tests/memfix/const_part_b.lap" "7 tests/memfix/const_import.lap" \
-            "40 tests/memfix/size_part_a.lap tests/memfix/size_part_b.lap" "48 tests/memfix/size_import.lap"; do
+            "40 tests/memfix/size_part_a.lap tests/memfix/size_part_b.lap" "48 tests/memfix/size_import.lap" \
+            "48 tests/memfix/bound_part_a.lap tests/memfix/bound_part_b.lap"; do
   want=${case%% *}; srcs=${case#* }
   for mode in -O0 -O2 "-c -O2" --freestanding; do
     # shellcheck disable=SC2086

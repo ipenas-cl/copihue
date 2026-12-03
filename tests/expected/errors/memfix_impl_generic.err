@@ -1,0 +1,4 @@
+tests/errors/memfix_impl_generic.lap:7:1: error: an impl cannot be generic; write one impl for each type, such as 'impl Ord for Box<i64>'
+      7 | impl<T> Ord for Box<T> {
+        | ^
+1 error, compilation failed

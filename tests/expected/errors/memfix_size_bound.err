@@ -1,4 +1,0 @@
-tests/errors/memfix_size_bound.lap:17:17: error: an array length uses sizeof(Sorted<i64>), which needs a generic type with a trait bound (T: Trait); its type arguments are checked only after the program is read, so its size is not known here; write the number
-     17 |     let a: [u8; sizeof(Sorted<i64>)];
-        |                 ^
-1 error, compilation failed

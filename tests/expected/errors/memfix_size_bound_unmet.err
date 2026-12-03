@@ -1,0 +1,4 @@
+tests/errors/memfix_size_bound_unmet.lap:8:17: error: type 'u8' does not implement 'Ord'
+      8 |     let a: [u8; sizeof(Sorted<u8>)];
+        |                 ^
+1 error, compilation failed
