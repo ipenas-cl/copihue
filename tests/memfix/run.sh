@@ -125,8 +125,9 @@ for src in tests/errors/memfix_*.lap; do
     ( cd "$WORK" && "$CC" $mode >/dev/null 2>err.txt ) && { bad "$name [$mode] compiled but should have failed"; continue; }
     got=$(grep -m1 'error:' "$WORK/err.txt" | sed 's/^[^ ]*: error: //')
     [ "$got" = "$want" ] || bad "$name [$mode]: message '$got', expected '$want'"
-    wl=$(grep -m1 'error:' "tests/expected/errors/$name.err" | sed -E 's/^[^:]*:([0-9]+):.*/\1/')
-    gl=$(grep -m1 'error:' "$WORK/err.txt" | sed -E 's/^[^:]*:([0-9]+):.*/\1/')
+    # file:line:col: error: ..., or module:file:line:col: error: ... for a file that declares a module
+    wl=$(grep -m1 'error:' "tests/expected/errors/$name.err" | sed -E 's/^[^ ]*:([0-9]+):[0-9]+: error: .*/\1/')
+    gl=$(grep -m1 'error:' "$WORK/err.txt" | sed -E 's/^[^ ]*:([0-9]+):[0-9]+: error: .*/\1/')
     [ "$wl" = "$gl" ] || bad "$name [$mode]: line $gl, expected $wl"
     for f in prog.out prog.o prog.asm prog.bin output.asm output.o; do
       [ -e "$WORK/$f" ] && bad "$name [$mode]: left $f behind"

@@ -1,0 +1,35 @@
+// An array initializer is an array literal of at most N values or a string, the same for a local
+// and a global (0.45.16). A string gives the array its bytes and a 0; before, a local evaluated the
+// string and dropped it, so `t` below held what the frame held. With fewer values than N, a global
+// has 0 in the rest; a local's rest is not set (this test does not read it).
+let gt: [u8; 6] = "abc";
+let gn: [i64; 4] = [7, 8];
+let after: i64 = 77;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn main() -> i32 {
+    let t: [u8; 5] = "hi!";
+    let n: [i64; 3] = [4, 5];
+    show(t[0] as i64);               // 104 'h'
+    show(t[1] as i64);               // 105 'i'
+    show(t[2] as i64);               // 33 '!'
+    show(t[3] as i64);               // 0, the final 0
+    show(n[0]);                      // 4
+    show(n[1]);                      // 5
+    show(gt[0] as i64);              // 97 'a'
+    show(gt[2] as i64);              // 99 'c'
+    show(gt[3] as i64);              // 0
+    show(gt[5] as i64);              // 0, the rest of a global
+    show(gn[1]);                     // 8
+    show(gn[3]);                     // 0
+    show(after);                     // 77
+    let w: [i64; 2] = "z";
+    show(w[0]);                      // 122: one element per byte, at the element's width
+    show(w[1]);                      // 0
+    return 0;
+}

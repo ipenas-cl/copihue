@@ -100,3 +100,5 @@ tests/lang/addr_of_ptr.lap
 tests/lang/nasm_names.lap
 # 0.45.16: an element of a [*T; N] field is a *T (local and global struct).
 tests/lang/field_ptr_array.lap
+# 0.45.16: a string or an array literal initializes a local and a global array the same way.
+tests/lang/arr_init_text.lap

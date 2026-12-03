@@ -13894,6 +13894,42 @@ static void store_literal_fields(Codegen* cg, AstNode* n, int base) {
     }
 }
 
+// "abc" as the array literal [97, 98, 99, 0]: a string gives an array its bytes and a 0.
+static AstNode* text_as_array_literal(AstNode* s) {
+    AstNode* lit = ast_new(AST_ARRAY_LITERAL);
+    size_t len = strlen(s->value);
+    lit->line = s->line;
+    lit->col = s->col;
+    for (size_t i = 0; i <= len; i++) {
+        AstNode* num = ast_new(AST_NUMBER);
+        char nb[8];
+        snprintf(nb, sizeof nb, "%d", (unsigned char)s->value[i]);
+        num->value = strdup(nb);
+        num->line = s->line;
+        num->col = s->col;
+        ast_add(lit, num);
+    }
+    return lit;
+}
+
+// The initializer *slot of the array `name` of n elements, a local or a global let (0.45.16): an
+// array literal of at most n values, or a string, which becomes the literal of its bytes and a 0.
+// Fewer values than n are accepted: the rest of a global is 0, the rest of a local is what an
+// uninitialized local holds. Before, a global took more values than n (and reserved them) and a
+// local dropped a string. 1 when it is refused.
+static int array_init_refused(AstNode** slot, const char* name, int n) {
+    AstNode* init = *slot;
+    int text = init->type == AST_STRING;
+    if (text) *slot = init = text_as_array_literal(init);
+    if (init->type != AST_ARRAY_LITERAL) return 0;
+    if (n > 0 && init->child_count > n) {
+        diag_error(init->line, init->col, "%d values for an array of %d elements%s", init->child_count, n,
+                   text ? " (the bytes of the string and its final 0)" : "");
+        return 1;
+    }
+    return 0;
+}
+
 // `let a: [T; N] = [e0, e1, ...]` into the local array `sym` (0.45.1). Each
 // element is stored at the stride a[i] reads with and at its own width. Before,
 // every element was a qword at i*8: b[1] of a [u8; 3] read a byte of the first
@@ -13904,10 +13940,6 @@ static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
     int is_st = 0;
     int el = elem_layout(cg, et, &is_st);
     StructType* est = is_st ? typetab_lookup(cg->types, (char*)et) : NULL;
-    if (sym->array_len > 0 && lit->child_count > sym->array_len) {
-        diag_error(lit->line, lit->col, "%d values for an array of %d elements", lit->child_count, sym->array_len);
-        return;
-    }
     emit(cg, "    ; array literal\n");
     for (int i = 0; i < lit->child_count; i++) {
         AstNode* e = lit->children[i];
@@ -21364,8 +21396,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
 
             emit(cg, "    ; Array local: %s: [%s; %d] (%d bytes total)\n", n->name, n->value ? n->value : "i64", n->array_size, total_size);
 
-            // If there's an initializer, generate it
-            if (n->child_count > 0) {
+            if (n->child_count > 0 && !array_init_refused(&n->children[0], n->name, n->array_size)) {
                 if (n->children[0]->type == AST_ARRAY_LITERAL)
                     gen_array_literal_into(cg, n->children[0], &cg->symtab->symbols[cg->symtab->count - 1]);
                 else
@@ -24782,14 +24813,13 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
     const char* tn = gvar->value;
     int done = 0;
     if (!init || is_slice) return 0;
-    if (init->type == AST_STRING) return 0;   // a pointer to the bytes, placed by the caller
     if (!is_ptr && tn && enum_lookup(tn)) return 0;   // reported on its own
-    snprintf(what, sizeof what, "the initializer of global '%s'", gvar->name ? gvar->name : "?");
     if (is_array) {
-        if (init->type == AST_STRING) return 0;
+        if (array_init_refused(&gvar->children[0], gvar->name ? gvar->name : "?", gvar->array_size)) return 1;
+        init = gvar->children[0];
         if (init->type != AST_ARRAY_LITERAL) {
             diag_error(init->line ? init->line : gvar->line, init->line ? init->col : gvar->col,
-                       "%s must be an array literal or a string", what);
+                       "the initializer of global '%s' must be an array literal or a string", gvar->name ? gvar->name : "?");
             return 1;
         }
         for (int j = 0; j < init->child_count; j++) {
@@ -24800,6 +24830,8 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
         }
         return done;
     }
+    if (init->type == AST_STRING) return 0;   // a pointer to the bytes, placed by the caller
+    snprintf(what, sizeof what, "the initializer of global '%s'", gvar->name ? gvar->name : "?");
     return fold_init_value(&gvar->children[0], what, tn, gvar->is_pointer, gvar);
 }
 
@@ -24962,24 +24994,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
                     }
                 }
             }
-            // If string literal initialization for byte array
-            else if (is_initialized && gvar->children[0]->type == AST_STRING) {
-                AstNode* str_lit = gvar->children[0];
-                GlobalVar* gv = global_exact(&global_symtab, symn);
-                if (gv && is_array) {
-                    // Convert string to array of bytes
-                    char* str_val = str_lit->value;
-                    int str_len = strlen(str_val);
-                    gv->array_init_count = str_len + 1;  // Include null terminator
-                    gv->array_init_values = malloc(sizeof(char*) * (str_len + 1));
-                    for (int j = 0; j < str_len; j++) {
-                        char buf[8];
-                        sprintf(buf, "%d", (unsigned char)str_val[j]);
-                        gv->array_init_values[j] = strdup(buf);
-                    }
-                    gv->array_init_values[str_len] = strdup("0");  // Null terminator
-                }
-            }
+            // A string into an array became the literal of its bytes (array_init_refused).
             // Backstop: an initialized global with nothing to emit would be an undefined
             // symbol for the assembler. Say so on the let.
             if (is_initialized && !init_folded) {

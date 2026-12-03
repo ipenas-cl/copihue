@@ -1,0 +1,16 @@
+// A global array literal with more values than elements is refused as a local one is (0.45.16):
+// before, `let g: [i64; 2] = [1, 2, 3]` reserved three, and the global declared after it started
+// one element later. A string gives an array its bytes and a 0, so "abc" needs four elements.
+let g: [i64; 2] = [1, 2, 3];
+let keep: i64 = 77;
+let gp: [*i64; 1] = [0, 0];
+let gb: [u8; 2] = [1, 2, 3];
+let gt: [u8; 2] = "abc";
+let gx: [u8; 3] = "abc";
+let ok: [u8; 4] = "abc";
+let few: [i64; 3] = [1, 2];
+
+fn main() -> i32 {
+    let t: [u8; 3] = "abc";
+    return 0;
+}

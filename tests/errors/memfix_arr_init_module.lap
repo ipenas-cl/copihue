@@ -1,0 +1,5 @@
+// A global of a module takes the same rule (0.45.16): more values than elements is refused.
+module tbl;
+
+pub let a: [i64; 2] = [1, 2, 3];
+pub let s: [u8; 2] = "abc";

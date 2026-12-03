@@ -1,0 +1,19 @@
+tests/errors/memfix_arr_init_global.lap:4:19: error: 3 values for an array of 2 elements
+      4 | let g: [i64; 2] = [1, 2, 3];
+        |                   ^
+tests/errors/memfix_arr_init_global.lap:6:21: error: 2 values for an array of 1 elements
+      6 | let gp: [*i64; 1] = [0, 0];
+        |                     ^
+tests/errors/memfix_arr_init_global.lap:7:19: error: 3 values for an array of 2 elements
+      7 | let gb: [u8; 2] = [1, 2, 3];
+        |                   ^
+tests/errors/memfix_arr_init_global.lap:8:19: error: 4 values for an array of 2 elements (the bytes of the string and its final 0)
+      8 | let gt: [u8; 2] = "abc";
+        |                   ^
+tests/errors/memfix_arr_init_global.lap:9:19: error: 4 values for an array of 3 elements (the bytes of the string and its final 0)
+      9 | let gx: [u8; 3] = "abc";
+        |                   ^
+tests/errors/memfix_arr_init_global.lap:14:22: error: 4 values for an array of 3 elements (the bytes of the string and its final 0)
+     14 |     let t: [u8; 3] = "abc";
+        |                      ^
+6 errors, compilation failed
