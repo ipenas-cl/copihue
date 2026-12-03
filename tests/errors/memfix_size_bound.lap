@@ -1,0 +1,19 @@
+// What stays out of an array length (0.45.12): the size of a generic whose type parameter has a
+// trait bound. The bound is checked against the impls, which are read with the whole program, so
+// the instance is made only after it; the length needs the number now. One error, with the type as
+// the source writes it and how to write the length; the same sizeof in a global compiles. With
+// 0.45.11 the message named it "Sorted$1$i64".
+trait Ord { fn lt(a: Self, b: Self) -> bool }
+
+impl Ord for i64 {
+    fn lt(a: Self, b: Self) -> bool { return a < b; }
+}
+
+struct Sorted<T: Ord> { lo: T, hi: T, }
+
+let g_size: i64 = sizeof(Sorted<i64>);
+
+fn main() -> i64 {
+    let a: [u8; sizeof(Sorted<i64>)];
+    return g_size;
+}

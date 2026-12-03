@@ -78,7 +78,8 @@ tests/lang/ptr_return.lap
 tests/lang/const_global_eq.lap
 tests/lang/const_sizeof_len.lap
 tests/lang/sizeof_array.lap
-# 0.45.12: the size of a struct declared further down, in a length, a const and a field; structs held
-# by value before their declaration.
+# 0.45.12: the size of a struct declared further down, or of a generic, in a length, a const and a
+# field; structs held by value before their declaration.
 tests/lang/size_order.lap
 tests/lang/size_nested.lap
+tests/lang/size_generic.lap

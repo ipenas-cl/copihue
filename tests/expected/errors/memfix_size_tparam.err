@@ -1,0 +1,4 @@
+tests/errors/memfix_size_tparam.lap:4:34: error: an array length uses sizeof(T), and 'T' is a type parameter, whose size is different in each instance; write the number
+      4 | struct Slot<T> { v: T, raw: [u8; sizeof(T)], }
+        |                                  ^
+1 error, compilation failed

@@ -1,0 +1,9 @@
+// The length of a field of a generic struct that takes the size of that struct (0.45.12): the size
+// of Node<T> would depend on itself. One error, at the sizeof, with the names as the source writes
+// them. With 0.45.11: "an array length uses sizeof(Node$1$T), and the size of a generic type is
+// known only after the program is read", and "unknown type argument 'T'".
+struct Node<T> { v: T, pad: [u8; sizeof(Node<T>)], }
+
+fn main() -> i32 {
+    return 0;
+}

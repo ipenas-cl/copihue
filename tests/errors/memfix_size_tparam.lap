@@ -1,0 +1,9 @@
+// A length that takes the size of a type parameter (0.45.12): the size of T is different in each
+// instance of Slot, and a length is one number. One error, which names T as a type parameter.
+// With 0.45.11: "an array length uses sizeof(T), and 'T' is not declared".
+struct Slot<T> { v: T, raw: [u8; sizeof(T)], }
+
+fn main() -> i32 {
+    let s: Slot<i64>;
+    return 0;
+}

@@ -1,0 +1,50 @@
+// sizeof and offsetof of a generic struct or enum in an array length (0.45.12): the instance is made
+// when the length needs it. Box2<i64> as the length of a local, a global and a field, in a const,
+// nested (Box2<Box2<i32>>), with a struct argument declared further down (Box2<Pt>), a generic enum
+// (Opt<i64>) and offsetof of a field of Pair<i64, u8>. The templates are declared below their use.
+// Each value on its line. Before 0.45.12 each length was an error ("the size of a generic type is
+// known only after the program is read").
+const BOX32 = sizeof(Box2<i32>);
+
+let g_pts: [u8; sizeof(Box2<Pt>)];
+
+struct Holder { raw: [u8; sizeof(Box2<i64>)], pair: Pair<i64, u8>, }
+
+fn main() -> i64 {
+    let a: [u8; sizeof(Box2<i64>)];
+    let nested: [u8; sizeof(Box2<Box2<i32>>)];
+    let by_const: [u8; BOX32];
+    let opt: [u8; sizeof(Opt<i64>)];
+    let at_b: [u8; offsetof(Pair<i64, u8>, b)];
+    let h: Holder;
+    a[15] = 1;
+    nested[15] = 2;
+    by_const[7] = 3;
+    g_pts[47] = 4;
+    opt[15] = 5;
+    at_b[7] = 6;
+    h.raw[15] = 7;
+    h.pair.b = 8;
+    print_int(sizeof(a));
+    println("");
+    print_int(sizeof(nested));
+    println("");
+    print_int(sizeof(by_const));
+    println("");
+    print_int(sizeof(g_pts));
+    println("");
+    print_int(sizeof(opt));
+    println("");
+    print_int(sizeof(at_b));
+    println("");
+    print_int(sizeof(Holder));
+    println("");
+    print_int(a[15] + nested[15] + by_const[7] + g_pts[47] + opt[15] + at_b[7] + h.raw[15] + h.pair.b);
+    println("");
+    return 0;
+}
+
+struct Box2<T> { v: T, w: T, }
+struct Pair<A, B> { a: A, b: B, }
+enum Opt<T> { None, Some(T), }
+struct Pt { x: i64, y: i64, z: i64, }
