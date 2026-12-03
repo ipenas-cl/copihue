@@ -92,3 +92,5 @@ tests/lang/size_bound.lap
 tests/lang/width_call.lap
 # 0.45.14: *p reads its pointee at its width and with its sign.
 tests/lang/deref_width.lap
+# 0.45.15: a global array of pointers and of bools, 8 bytes per element.
+tests/lang/global_ptr_array.lap
