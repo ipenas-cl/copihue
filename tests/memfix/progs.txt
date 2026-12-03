@@ -90,3 +90,5 @@ tests/lang/signed_elem.lap
 tests/lang/size_bound.lap
 # 0.45.13: the width of the arithmetic in an argument, a return value and a comparison.
 tests/lang/width_call.lap
+# 0.45.14: *p reads its pointee at its width and with its sign.
+tests/lang/deref_width.lap

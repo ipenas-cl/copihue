@@ -8214,9 +8214,8 @@ static void trunc_rax_node(Codegen* cg, AstNode* n) {
 // is marked (widen_bits/widen_sg), and ty_binop answers the destination type
 // for it, so the existing truncation sites mask to that width: nothing for
 // 64 bits, the destination width for a narrower one (`let w: u32 = a + b`
-// with u8 operands is a u32 sum). A non-volatile `*p` is a 64-bit load whose
-// type is the pointee, so a narrow `*p` operand is first cut to its own
-// type (`as u8`): its value is the pointee's, not the 8 bytes read.
+// with u8 operands is a u32 sum). An operand, `*p` among them, already holds
+// the value of its type (0.45.14: `*p` reads the pointee's width and sign).
 // Comparisons, calls, casts, indexes and fields are operands and are not entered.
 static int is_arith_node(AstNode* e) {
     if (!e || e->child_count < 1) return 0;
@@ -8232,22 +8231,8 @@ static void widen_arith(Codegen* cg, AstNode* e, int dbits, int dsg) {
         e->widen_sg = dsg;
     }
     int shift = e->type == AST_BINOP && (!strcmp(e->op, "<<") || !strcmp(e->op, ">>"));
-    for (int i = 0; i < e->child_count && !(shift && i > 0); i++) {
-        AstNode* c = e->children[i];
-        if (is_arith_node(c)) { widen_arith(cg, c, dbits, dsg); continue; }
-        if (!c || c->type != AST_DEREF) continue;
-        VTy ct = expr_ty(cg, c);
-        if (ct.kind != VK_INT || ct.lit || ct.bits >= 64 || ct.bits >= dbits) continue;
-        AstNode* cast = ast_new(AST_CAST);
-        cast->line = c->line;
-        cast->col = c->col;
-        cast->value = strdup(ct.bits <= 8 ? (ct.sg ? "i8" : "u8") : ct.bits <= 16 ? (ct.sg ? "i16" : "u16")
-                                                                                    : (ct.sg ? "i32" : "u32"));
-        cast->children = malloc(sizeof(AstNode*));
-        cast->children[0] = c;
-        cast->child_count = 1;
-        e->children[i] = cast;
-    }
+    for (int i = 0; i < e->child_count && !(shift && i > 0); i++)
+        widen_arith(cg, e->children[i], dbits, dsg);
 }
 
 // Mark e, the value given to a destination of bits/sg, when that is wider.
@@ -14651,40 +14636,6 @@ static void gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src, int init)
     emit_copy_mem(cg, "rcx", "rbx", sty && sty->size > 0 ? sty->size : 0);
 }
 
-// *volatile T: width and signedness of one pointee access. 0 if not volatile.
-static int volatile_pointee_info(Codegen* cg, AstNode* p, int* sz, int* sg) {
-    if (p && p->type == AST_CALL) {
-        // `*mem(8)`: a call that returns `*volatile T` reads T, volatile.
-        PtrAcc a;
-        if (!ptr_expr_access(cg, p, &a) || !a.vol) return 0;
-        if (a.rec) { *sz = a.sz > 8 ? 8 : a.sz; *sg = 0; return 1; }
-        *sz = a.sz;
-        *sg = (a.tn[0] == 'i');
-        return 1;
-    }
-    if (!p || p->type != AST_IDENT || !p->name) return 0;
-    const char* tn = NULL;
-    int vp = 0;
-    Symbol* s = symtab_lookup_symbol(cg->symtab, p->name);
-    if (s && s->is_pointer && s->volatile_pointee) {
-        vp = 1;
-        tn = s->type_name ? strip_star(s->type_name) : NULL;
-    } else if (!s) {
-        GlobalVar* g = global_symtab_lookup(cg->global_symtab, p->name);
-        if (g && g->is_pointer && g->volatile_pointee) {
-            vp = 1;
-            tn = g->pointee_type;
-        }
-    }
-    if (!vp || !tn) return 0;
-    StructType* rec = typetab_lookup(cg->types, (char*)tn);
-    if (rec && rec->size > 8) { *sz = 8; *sg = 0; return 1; }
-    if (rec && rec->size > 0) { *sz = rec->size; *sg = 0; return 1; }
-    *sz = type_size(tn);
-    *sg = (tn[0] == 'i');
-    return 1;
-}
-
 // A value that can be computed into rbx/rcx without touching rax or the stack.
 // The right child of a binary op has to be a leaf: two registers, no third.
 static int rbx_leaf(Codegen* cg, AstNode* n) {
@@ -15577,21 +15528,64 @@ static void emit_acc_store(Codegen* cg, const char* mem, int size, int line, int
     else emit(cg, "    mov [%s], rax\n", mem);
 }
 
-static void emit_acc_load(Codegen* cg, const char* mem, int size, int line, int col) {
-    if (size >= 8 && legacy_bits()) {
+// `size` bytes at mem into the accumulator, sign-extended when is_signed, with
+// the volatile mark: emit_sized_load_mark in 64-bit code; eax in bits 16/32,
+// where there is no 8-byte load.
+static void emit_acc_load(Codegen* cg, const char* mem, int size, int is_signed, int vol, int line, int col) {
+    const char* ext = is_signed ? "movsx" : "movzx";
+    const char* m = vol ? "  ; volatile" : "";
+    if (!legacy_bits()) {
+        emit_sized_load_mark(cg, mem, size, is_signed, vol);
+        return;
+    }
+    if (size >= 8) {
         diag_error(line, col, "an 8-byte load is not available in bits %d", g_fn_bits);
         return;
     }
-    if (size <= 1) {
-        if (legacy_bits()) emit(cg, "    movzx eax, byte [%s]\n", mem);
-        else emit(cg, "    movzx rax, byte [%s]\n", mem);
-    } else if (size == 2) {
-        if (legacy_bits()) emit(cg, "    movzx eax, word [%s]\n", mem);
-        else emit(cg, "    movzx rax, word [%s]\n", mem);
-    } else if (size == 4) {
-        emit(cg, "    mov eax, [%s]\n", mem);
+    if (size <= 1) emit(cg, "    %s eax, byte [%s]%s\n", ext, mem, m);
+    else if (size == 2) emit(cg, "    %s eax, word [%s]%s\n", ext, mem, m);
+    else emit(cg, "    mov eax, [%s]%s\n", mem, m);
+}
+
+// Width, sign and volatile mark of the load `*addr` (0.45.14): the pointee's,
+// as for an element, whatever gives the pointer (a name, `p + k`, a call, a
+// cast, `*pp`). A pointer, a 64-bit pointee, a struct and an address with no
+// pointer type (an integer, a register) read 8 bytes; a volatile struct reads
+// its size, up to 8. In bits 16/32 a register holds 4 bytes, the widest load,
+// except through a cast to an 8-byte pointee, which emit_acc_load refuses.
+static void deref_width(Codegen* cg, AstNode* addr, int* sz, int* sg, int* vol) {
+    PtrAcc a;
+    int cast_sz = 0;
+    *sz = 8;
+    *sg = 0;
+    *vol = 0;
+    if (ptr_expr_access(cg, addr, &a)) {
+        *vol = a.vol;
+        if (!a.rec || a.vol) *sz = a.sz > 8 ? 8 : a.sz;
+        if (!a.rec) *sg = int_signed(a.tn);
+    }
+    if (legacy_bits() && *sz > 4 && !cast_pointee_size(addr, &cast_sz)) *sz = 4;
+}
+
+// *addr as a value. A constant address that does not fit in disp32 goes
+// through rax; `*(rbp + 136)` and `*(0x1000 as *u32)` are one memory operand.
+static void gen_deref_load(Codegen* cg, AstNode* n) {
+    AstNode* addr = n->children[0];
+    int sz, sg, vol;
+    char mem[80];
+    long long wide_v = 0;
+    int wide = abs_addr_wide(addr, &wide_v);
+    deref_width(cg, addr, &sz, &sg, &vol);
+    if (wide < 0) {
+        emit(cg, "    xor rax, rax\n");
+    } else if (wide) {
+        emit(cg, "    mov rax, 0x%llX\n", (unsigned long long)wide_v);
+        emit_acc_load(cg, "rax", sz, sg, vol, n->line, n->col);
+    } else if (mem_operand(addr, mem, sizeof mem)) {
+        emit_acc_load(cg, mem, sz, sg, vol, n->line, n->col);
     } else {
-        emit(cg, "    mov rax, [%s]\n", mem);
+        gen_expr(cg, addr);
+        emit_acc_load(cg, legacy_bits() ? "eax" : "rax", sz, sg, vol, n->line, n->col);
     }
 }
 
@@ -16982,33 +16976,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
     } else if (n->type == AST_ADDR_OF) {
         gen_addr_of(cg, n);
     } else if (n->type == AST_DEREF) {
-        // Dereference: *ptr. A non-volatile pointer stays a 64-bit load.
-        // *volatile T loads the pointee's real width and is never folded.
-        // `*(rbp + 136)` and `*(0x1000 as *u32)` are one memory operand.
-        int vsz = 8, vsg = 0;
-        int vpo = n->child_count > 0 && volatile_pointee_info(cg, n->children[0], &vsz, &vsg);
-        char mem[80];
-        long long wide_v = 0;
-        int wide = (!vpo && n->child_count > 0) ? abs_addr_wide(n->children[0], &wide_v) : 0;
-        if (wide < 0) {
-            emit(cg, "    xor rax, rax\n");
-        } else if (wide) {
-            // The address does not fit in disp32: the full constant goes in rax
-            // and the load reads [rax] at the width of the cast.
-            int sz = 8;
-            cast_pointee_size(n->children[0], &sz);
-            emit(cg, "    mov rax, 0x%llX\n", (unsigned long long)wide_v);
-            emit_acc_load(cg, "rax", sz, n->line, n->col);
-        } else if (!vpo && n->child_count > 0 && mem_operand(n->children[0], mem, sizeof mem)) {
-            int sz = legacy_bits() ? 4 : 8;
-            cast_pointee_size(n->children[0], &sz);
-            emit_acc_load(cg, mem, sz, n->line, n->col);
-        } else {
-            gen_expr(cg, n->children[0]);
-            if (vpo) emit_sized_load_mark(cg, "rax", vsz, vsg, 1);
-            else if (legacy_bits()) emit(cg, "    mov eax, [eax]\n");
-            else emit(cg, "    mov rax, [rax]\n");
-        }
+        gen_deref_load(cg, n);
     } else if (n->type == AST_UNARY) {
         // Unary operators: '-' (negation) and '!' (logical NOT)
         if (n->children && n->child_count > 0) {

@@ -1,0 +1,95 @@
+// `*p` reads its pointee at the pointee's width and with its sign (0.45.14): i8, u8, i16, u16, i32 and
+// u32, by itself, compared, passed to an i64, returned by a function of the narrow type and of i64,
+// stored in an i64, in a sum given to an i64, through `p + k` (k in bytes), a call, a cast, a
+// volatile pointer, and a store through `*p8` that writes one byte. The neighbours of every value are
+// not zero, so a load of 8 bytes shows. With 0.45.13 every `*p` but the volatile one and the sums read
+// 8 bytes: *p8 printed 151455231, *pu16 844433520197631, and each comparison printed 0.
+
+fn show(x: i64) -> i64 {
+    print_int(x);
+    println("");
+    return 0;
+}
+
+fn back8(p: *i8) -> i8 { return *p; }
+fn backu8(p: *u8) -> u8 { return *p; }
+fn back16(p: *u16) -> i64 { return *p; }
+fn back32(p: *i32) -> i64 { return *p; }
+fn pass8(p: *i8) -> *i8 { return p; }
+
+fn yes(c: bool) -> i64 {
+    if (c) { print_int(1); } else { print_int(0); }
+    println("");
+    return 0;
+}
+
+fn main() -> i32 {
+    let l8: [i8; 4] = [-1, 5, 7, 9];
+    let u8s: [u8; 4] = [200, 5, 7, 9];
+    let l16: [i16; 4] = [-300, 5, 7, 9];
+    let u16s: [u16; 4] = [65535, 1, 2, 3];
+    let l32: [i32; 2] = [-70000, 5];
+    let u32s: [u32; 2] = [4000000000, 3];
+    let p8: *i8 = &l8[0];
+    let pu8: *u8 = &u8s[0];
+    let p16: *i16 = &l16[0];
+    let pu16: *u16 = &u16s[0];
+    let p32: *i32 = &l32[0];
+    let pu32: *u32 = &u32s[0];
+    let vp: *volatile i8 = &l8[0];
+    let a: i64 = 1000;
+
+    show(*p8);
+    show(*pu8);
+    show(*p16);
+    show(*pu16);
+    show(*p32);
+    print_int(*p8);
+    println("");
+    print_int(*pu16);
+    println("");
+    yes(*p8 == -1);
+    yes(*pu8 == 200);
+    yes(*p16 < 0);
+    yes(*pu32 == 4000000000);
+    yes(back8(p8) == -1);
+    print_int(backu8(pu8));
+    println("");
+    print_int(back16(pu16));
+    println("");
+    print_int(back32(p32));
+    println("");
+    let v: i64 = *p8;
+    print_int(v);
+    println("");
+    let w: i64 = *pu16;
+    print_int(w);
+    println("");
+    let s: i64 = a + *p8;
+    print_int(s);
+    println("");
+    let t: i64 = 0 - *pu8;
+    print_int(t);
+    println("");
+    let d: i64 = *p16 + *(p16 + 2);
+    print_int(d);
+    println("");
+    print_int(*(p8 + 1));
+    println("");
+    print_int(*(p32 + 4));
+    println("");
+    print_int(*pass8(p8));
+    println("");
+    print_int(*vp);
+    println("");
+    print_int(*(pu16 as *i16));
+    println("");
+    print_int(*(p8 as *u8));
+    println("");
+    *p8 = -2;
+    print_int(l8[0]);
+    println("");
+    print_int(l8[1]);
+    println("");
+    return 0;
+}

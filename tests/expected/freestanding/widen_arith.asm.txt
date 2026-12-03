@@ -8,8 +8,7 @@ to_i64:
     mov rax, 0
     push rax
     mov rax, [rbp-8]
-    mov rax, [rax]
-    movzx rax, al
+    movzx rax, byte [rax]
     mov rbx, rax
     pop rax
     sub rax, rbx
@@ -29,7 +28,7 @@ to_u8:
     mov rax, 0
     push rax
     mov rax, [rbp-8]
-    mov rax, [rax]
+    movzx rax, byte [rax]
     mov rbx, rax
     pop rax
     sub rax, rbx
@@ -99,12 +98,10 @@ assign:
     mov [rbp-8], rdi
     mov [rbp-16], rsi
     mov rax, [rbp-16]
-    mov rax, [rax]
-    movzx rax, ax
+    movzx rax, word [rax]
     push rax
     mov rax, [rbp-8]
-    mov rax, [rax]
-    movzx rax, al
+    movzx rax, byte [rax]
     mov rbx, rax
     pop rax
     sub rax, rbx
