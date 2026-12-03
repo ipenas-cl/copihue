@@ -68,8 +68,10 @@ tests/lang/bitwise_literals.lap
 tests/lang/block_scope.lap
 tests/lang/bump_alloc.lap
 tests/lang/call_args.lap
+tests/lang/const_global_eq.lap
 tests/lang/const_later.lap
 tests/lang/const_mod.lap
+tests/lang/const_sizeof_len.lap
 tests/lang/const.lap
 tests/lang/context.lap
 tests/lang/div_raw.lap
@@ -145,6 +147,7 @@ tests/lang/queues.lap
 tests/lang/rdtsc.lap
 tests/lang/result.lap
 tests/lang/signed_division.lap
+tests/lang/sizeof_array.lap
 tests/lang/slice_neg.lap
 tests/lang/slice_oob.lap
 tests/lang/slice_return.lap
