@@ -7687,6 +7687,13 @@ static VTy ty_binop(Codegen* cg, AstNode* n) {
     // An array field as an operand is an error of its own (whole_array_field); the sum has no type.
     if (n->child_count > 1 && (array_field(cg, n->children[0]) || array_field(cg, n->children[1])))
         return ty_unk();
+    // Two integer literals make the literal of their value, computed as every constant is
+    // (const_binop, also the -O1 folder's). The type does not depend on the level: before 0.45.16
+    // `0 - 3` was an i64 at -O0 and the literal -3 once -O1 had folded it.
+    if (L.kind == VK_INT && L.lit && R.kind == VK_INT && R.lit && n->op) {
+        long long v;
+        if (const_binop(n->op, L.litv, R.litv, &v) == 1) return ty_lit(v);
+    }
     if ((plus || minus) && (L.kind == VK_PTR || L.kind == VK_ADDR) && R.kind == VK_INT) {
         if (L.kind == VK_ADDR) return ty_addr();
         L.addr_int = 1;

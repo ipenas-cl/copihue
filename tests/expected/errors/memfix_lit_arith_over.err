@@ -1,0 +1,10 @@
+tests/errors/memfix_lit_arith_over.lap:7:23: error: expected u8, found integer literal 300
+      7 |     let a: u8 = 200 + 100;
+        |                       ^
+tests/errors/memfix_lit_arith_over.lap:8:16: error: argument 1 of 'take8': expected u8, found integer literal 512
+      8 |     take8(1 << 9);
+        |                ^
+tests/errors/memfix_lit_arith_over.lap:14:20: error: return value: expected i16, found integer literal 60000
+     14 |     return 30000 + 30000;
+        |                    ^
+3 errors, compilation failed

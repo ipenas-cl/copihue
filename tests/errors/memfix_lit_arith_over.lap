@@ -1,0 +1,15 @@
+// Arithmetic of two integer literals is the literal of its value at every level (0.45.16), so a
+// value that does not fit is the same literal error at -O0 as at -O2. Before, -O0 said
+// "expected u8, found i64" here and -O1/-O2 "expected u8, found integer literal 300".
+fn take8(v: u8) -> i64 { return v as i64; }
+
+fn main() -> i32 {
+    let a: u8 = 200 + 100;
+    take8(1 << 9);
+    let ok: i16 = 0 - 3;
+    return 0;
+}
+
+fn back16() -> i16 {
+    return 30000 + 30000;
+}
