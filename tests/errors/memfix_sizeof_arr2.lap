@@ -1,0 +1,10 @@
+// sizeof of an array of arrays (0.45.11): the type is refused once, with the two spellings that
+// work, and the sizeof (in an expression, a const and a length) says nothing more. 3 errors, one
+// per declaration. Before 0.45.11 each was "expected ',', found ';'" and the compilation stopped.
+const CELLS = sizeof([[i64; 3]; 2]);
+
+fn main() -> i32 {
+    let row: [u8; sizeof([[u8; 4]; 2])];
+    print_int(sizeof([[i64; 3]; 2]) + CELLS);
+    return 0;
+}

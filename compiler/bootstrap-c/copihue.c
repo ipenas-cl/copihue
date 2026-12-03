@@ -2280,8 +2280,8 @@ static void layout_parsed(const char* name, int depth) {
 // first), and *key, the name it is laid out under. 1 with *size; CONST_NOT_YET
 // while it, or a type it needs, is not laid out yet; 0 when it is not a type.
 static int const_type_size(const char* name, long long* size, const char** key) {
-    const char* keys[2] = { g_file_mod && !builtin_type_name(name) ? link_sym(g_file_mod, name) : NULL,
-                            name };
+    int named = name[0] != '[' && !builtin_type_name(name);   // an array is spelled [T; N]
+    const char* keys[2] = { g_file_mod && named ? link_sym(g_file_mod, name) : NULL, name };
     for (int i = 0; i < 2; i++) {
         int sz;
         if (!keys[i]) continue;
@@ -3461,7 +3461,8 @@ AstNode* parse_primary(Parser* p) {
             return struct_lit;
         }
 
-        // Function call. `sizeof(Par<i32>)` parses the argument as a type.
+        // Function call. `sizeof(Par<i32>)` and `sizeof([i64; 3])` (0.45.11; before,
+        // "expected ',', found ';'") parse the argument as a type.
         if (as_call || check_tok(p, T_LPAREN)) {
             AstNode* call = ast_new(AST_CALL);
             int sizeof_ty;
@@ -3476,12 +3477,14 @@ AstNode* parse_primary(Parser* p) {
             advance_tok(p);
             sizeof_ty = !qual && call->name &&
                         (!strcmp(call->name, "sizeof") || !strcmp(call->name, "offsetof")) &&
-                        (generic_type_ahead(p, T_RPAREN) || generic_type_ahead(p, T_COMMA));
+                        (generic_type_ahead(p, T_RPAREN) || generic_type_ahead(p, T_COMMA) ||
+                         (!strcmp(call->name, "sizeof") && check_tok(p, T_LBRACKET)));
             if (sizeof_ty) {
                 TypeSpec ts = parse_type(p);
                 AstNode* id = ast_new(AST_IDENT);
-                id->name = ts.base_type ? ts.base_type : strdup("");
+                id->name = ts.is_array ? type_spec_name(ts) : ts.base_type ? ts.base_type : strdup("");
                 if (ts.is_slice) id->struct_type = strdup("__slice__");
+                if (ts.bad) call->flags |= AF_BAD;   // [[T; M]; N]: refused once, by parse_type
                 ast_add(call, id);
                 if (match_tok(p, T_COMMA)) {
                     while (!check_tok(p, T_RPAREN) && !check_tok(p, T_EOF)) {

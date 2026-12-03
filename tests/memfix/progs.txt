@@ -77,3 +77,4 @@ tests/lang/ptr_return.lap
 # 0.45.11: one evaluator of constant expressions (casts, sizeof and offsetof in a const and an array length).
 tests/lang/const_global_eq.lap
 tests/lang/const_sizeof_len.lap
+tests/lang/sizeof_array.lap
