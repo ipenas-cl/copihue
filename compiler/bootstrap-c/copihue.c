@@ -677,8 +677,8 @@ static int parse_one_array(const char* s, char* inner, int inner_n, int* count) 
 // Byte size of a type, or -1 when it cannot be laid out. align_out receives
 // the natural alignment. A struct that is still being laid out (not done) is
 // rejected, so a field of its own type is an error instead of a hole the size
-// of the fields above it (before 0.45.12, after a first field, it compiled). An unknown name is also -1: guessing 8 would be the old
-// silent wrong size.
+// of the fields above it (before 0.45.12, after a first field, it compiled).
+// An unknown name is also -1: guessing 8 would be the old silent wrong size.
 static int type_layout(TypeTable* tt, const char* name, int is_pointer, int* align_out, int depth) {
     int w, n, es, al;
     char inner[256];
@@ -2344,7 +2344,7 @@ static char* fold_path(int k, int from, const char* closing) {
 static int fold_cycle(int k, AstNode* at, const char* closing) {
     int ring = g_nfold - k, from = -1, type = -1, sized = closing != NULL;
     char* path;
-    SrcFocus was = src_focus(g_src_file, g_src_text, g_file_mod);
+    SrcFocus was;
     for (int j = k; j < g_nfold; j++) {
         if (g_fold_stack[j].cd && from < 0) from = j;
         if (j > k && g_fold_stack[j].via) sized = 1;
@@ -2355,6 +2355,7 @@ static int fold_cycle(int k, AstNode* at, const char* closing) {
         if (!g_fold_stack[j].cd) type = j;
     }
     path = fold_path(k, from >= 0 ? from : k, closing);
+    was = src_focus(g_src_file, g_src_text, g_file_mod);
     if (from >= 0) {
         ConstDef* cd = g_fold_stack[from].cd;
         src_focus(cd->file, cd->text, cd->mod);
@@ -2492,7 +2493,8 @@ static int const_size_call(AstNode* n, long long* out, AstNode** stop) {
     }
     // A type parameter has a size only in each instance (diag_size_not_const);
     // the generic being read, named with it, is a cycle (type_measure).
-    if (tparam_in(ty->name) && fold_find(NULL, link_sym(g_file_mod, ty->name)) < 0 && fold_find(NULL, ty->name) < 0)
+    if (tparam_in(ty->name) && fold_find(NULL, link_sym(g_file_mod, ty->name)) < 0 &&
+        fold_find(NULL, ty->name) < 0)
         return 0;
     r = const_type_size(ty->name, &size, &key, n);
     if (r == 0 && !is_offset) r = const_global_size(ty->name, &size, n);
@@ -2626,6 +2628,7 @@ static void diag_size_not_const(const char* what, AstNode* call) {
     free(tn);
     free(label);
 }
+
 // The error of a constant expression (what: "the value of a constant", "an array
 // length", "the initializer of global 'x'") whose part `stop` is not constant, at
 // that part: what it is and how to write it. The same words in the three.
@@ -6360,12 +6363,14 @@ static void type_decl_add(Parser at, int name_at, const char* mod, const char* f
     td->file = file;
     td->text = text;
     td->mod = mod;
-    if (lead >= 4 && t[lead - 1].t == T_RPAREN && t[lead - 3].t == T_LPAREN && tok_word(t[lead - 4], "align")) {
+    if (lead >= 4 && t[lead - 1].t == T_RPAREN && t[lead - 3].t == T_LPAREN &&
+        tok_word(t[lead - 4], "align")) {
         td->align = align_arg(t[lead - 2]);
         lead -= 4;
     }
     td->pub = lead > 0 && tok_word(t[lead - 1], "pub");
-    td->concrete = t[name_at - 1].t == T_STRUCT && (name_at + 1 >= at.count || t[name_at + 1].t != T_LT);
+    td->concrete = t[name_at - 1].t == T_STRUCT &&
+                   (name_at + 1 >= at.count || t[name_at + 1].t != T_LT);
     free(raw);
 }
 
@@ -6400,12 +6405,14 @@ static void decl_prescan(Tok* toks, int count, const char* file, const char* tex
             section_next = 1;
         } else if (depth == 0 && peek_word(&p, "import") && peek_tok_at(&p, 1, T_STR)) {
             prescan_import(file, toks[p.pos + 1]);
-        } else if (top && peek_word(&p, "packed") && peek_tok_at(&p, 1, T_STRUCT) && peek_tok_at(&p, 2, T_IDENT)) {
+        } else if (top && peek_word(&p, "packed") && peek_tok_at(&p, 1, T_STRUCT) &&
+                   peek_tok_at(&p, 2, T_IDENT)) {
             type_decl_add(p, p.pos + 2, mod, file, text);
             p.pos++;
         } else if (top && (t.t == T_STRUCT || peek_word(&p, "enum")) && peek_tok_at(&p, 1, T_IDENT)) {
             type_decl_add(p, p.pos + 1, mod, file, text);
-        } else if (top && peek_word(&p, "const") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_EQ)) {
+        } else if (top && peek_word(&p, "const") && peek_tok_at(&p, 1, T_IDENT) &&
+                   peek_tok_at(&p, 2, T_EQ)) {
             Tok name = toks[p.pos + 1];
             char* raw = strndup(name.s, name.len);
             const char* key = link_sym(mod, raw);
@@ -24105,6 +24112,7 @@ static int mangled_read(const char* m, int i, int end, int depth) {
     }
     return bound;
 }
+
 // The generic instance `app` (Box2$1$i64) a constant expression takes the size
 // of (via: that sizeof), made now as instantiate_structs makes the others after
 // parsing, once, and laid out (0.45.12). Each struct it names is read first,
@@ -24135,28 +24143,27 @@ static int struct_measure(AstNode* def, const char* via) {
     const char* key = struct_link_of(def);
     SrcFocus was = src_focus(g_src_file, g_src_text, g_file_mod);
     StructType* st;
-    char* shown;
     int r = 1;
-    if (def->type == AST_ENUM_DEF) add_one_enum(def);
-    if (def->type == AST_ENUM_DEF || def->ntparams > 0 || typetab_lookup(g_types_ref, (char*)key)) {
-        src_focus(was.file, was.text, was.mod);
-        return 1;
+    if (def->type == AST_ENUM_DEF) {
+        add_one_enum(def);
+    } else if (def->ntparams == 0 && !typetab_lookup(g_types_ref, (char*)key)) {
+        char* shown = struct_shown(def);
+        fold_push(NULL, key, shown, via);
+        free(shown);
+        for (int j = 0; j < def->child_count && r == 1; j++) {
+            AstNode* f = def->children[j];
+            int fr;
+            if (!f || !f->value || (f->is_pointer & 1) ||
+                (f->struct_type && !strcmp(f->struct_type, "__slice__")))
+                continue;
+            fr = type_measure(f->value, f);
+            if (fr == CONST_USES_BAD) f->flags |= AF_BAD;   // reported: the field says nothing more
+            if (fr == CONST_NOT_YET) r = fr;
+        }
+        if (g_fold_stack[g_nfold - 1].bad) def->flags |= AF_BAD;
+        if (r == 1) add_one_struct(g_types_ref, def);
+        fold_pop();
     }
-    shown = struct_shown(def);
-    fold_push(NULL, key, shown, via);
-    free(shown);
-    for (int j = 0; j < def->child_count && r == 1; j++) {
-        AstNode* f = def->children[j];
-        int fr;
-        if (!f || !f->value || (f->is_pointer & 1) || (f->struct_type && !strcmp(f->struct_type, "__slice__")))
-            continue;
-        fr = type_measure(f->value, f);
-        if (fr == CONST_USES_BAD) f->flags |= AF_BAD;   // reported: the field says nothing more
-        if (fr == CONST_NOT_YET) r = fr;
-    }
-    if (g_fold_stack[g_nfold - 1].bad) def->flags |= AF_BAD;
-    if (r == 1) add_one_struct(g_types_ref, def);
-    fold_pop();
     src_focus(was.file, was.text, was.mod);
     st = typetab_lookup(g_types_ref, (char*)key);
     return r != 1 ? r : st && st->bad ? CONST_USES_BAD : 1;
