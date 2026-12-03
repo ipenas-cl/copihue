@@ -1,0 +1,83 @@
+// What stays allowed next to the frame rules of 0.45.18: a function that reads or fills what it
+// gets, one that links two pointers of the caller's frame, one that returns its argument when the
+// caller keeps the result in its own frame, a local pointer to this frame, `&r[i]` of a pointer
+// local, a global passed to a function that keeps it, and main's frame (it lasts as long as the
+// program). tests/memfix/kernel_frame_calls_ok.lap runs the same operations under QEMU. Each value
+// on its line.
+struct Node { v: i64, next: *Node }
+
+let gp: *i64 = 0;
+let g: i64 = 40;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn rd(p: *i64) -> i64 {
+    return *p;
+}
+
+fn fill(out: *Node, v: i64) {
+    out.v = v;
+}
+
+fn link(a: *Node, b: *Node) {
+    a.next = b;
+}
+
+fn same(p: *i64) -> *i64 {
+    return p;
+}
+
+fn at(p: *i64, k: i64) -> *i64 {
+    return &p[k];
+}
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn nodes() -> i64 {
+    let a: Node;
+    let b: Node;
+    fill(&a, 3);
+    fill(&b, 4);
+    link(&a, &b);
+    let o = &a;
+    o.next = &b;
+    return a.v + a.next.v;
+}
+
+fn reads() -> i64 {
+    let t: i64 = 5;
+    let q = same(&t);
+    *q = *q + 1;
+    return rd(q);
+}
+
+fn indexes() -> i64 {
+    let a: [i64; 4] = [1, 2, 3, 4];
+    let q = at(&a[0], 2);
+    let r: *i64 = &a[0];
+    let s = &r[3];
+    return *q * 10 + *s;
+}
+
+fn globals() -> i64 {
+    keep(&g);
+    return *gp + rd(same(&g));
+}
+
+fn main() -> i32 {
+    let t: i64 = 2;
+    keep(&t);
+    show(*gp);                      // 2
+    show(nodes());                  // 7
+    show(reads());                  // 6
+    show(indexes());                // 34
+    show(globals());                // 80
+    show(*gp);                      // 40
+    return 0;
+}
