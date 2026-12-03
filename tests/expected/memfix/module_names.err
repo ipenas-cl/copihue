@@ -1,0 +1,22 @@
+tests/memfix/names_use.lap:10:17: error: an array length uses sizeof(geo::Rectx), and 'geo::Rectx' is not declared; in a constant expression sizeof takes a type or a global: sizeof(P), sizeof(i64), sizeof(a global)
+     10 |     let q: [u8; sizeof(geo::Rectx)];
+        |                 ^
+tests/memfix/names_use.lap:14:5: error: struct 'geo::Rect' has no field 'zz'
+     14 |     r.zz = 1;
+        |     ^
+tests/memfix/names_use.lap:15:5: error: struct 'geo::Pair<geo::Rect>' has no field 'c'
+     15 |     p.c = 2;
+        |     ^
+tests/memfix/names_use.lap:16:28: error: argument 1 of 'geo::area': expected *geo::Rect, found geo::Rect; pass its address with '&'
+     16 |     let a: i64 = geo::area(r);
+        |                            ^
+tests/memfix/names_use.lap:17:23: error: function 'geo::twice' takes 1 argument, not 2
+     17 |     let b: i64 = geo::twice(1, 2);
+        |                       ^
+tests/memfix/names_use.lap:18:9: error: cannot initialize 'e' of type geo::Rect with Local; Local and geo::Rect are different structs; build one: geo::Rect { ... }
+     18 |     let e: geo::Rect = l;
+        |         ^
+tests/memfix/names_use.lap:20:5: error: geo::g_total has type i64, which has no field 'x'; only a struct or a pointer to a struct has fields
+     20 |     geo::g_total.x = 1;
+        |     ^
+7 errors, compilation failed

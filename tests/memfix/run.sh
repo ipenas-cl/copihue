@@ -12,8 +12,8 @@
 # something that is not a constant (each refused with what it is and how to write it); and (0.45.12)
 # the size of a struct declared further down, cycles through sizes, and a struct that holds itself
 # by value after another field; and (0.45.13) a signed array element read with its sign, the size of
-# a generic with a trait bound in a length, and the width of the arithmetic in an argument, a return
-# and a comparison (one that can wrap is refused). Called by
+# a generic with a trait bound in a length, the width of the arithmetic in an argument, a return and
+# a comparison (one that can wrap is refused), and the names of a module in a message. Called by
 # tests/run_tests.sh with the compiler path; also runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -73,7 +73,9 @@
 #    second file (tests/memfix/bound_part_a.lap, bound_part_b.lap).
 # 2c. (0.45.11) Two files on one command whose constants use a variable, a function and a type
 #    of the second file (tests/memfix/const_kind_a.lap, const_kind_b.lap): refused in every mode
-#    with exactly the messages of tests/expected/memfix/const_kind.err, which name each one.
+#    with exactly the messages of tests/expected/memfix/const_kind.err, which name each one; and
+#    (0.45.13) a file that imports a module (tests/memfix/names_use.lap, names_geo.lap): its messages
+#    name the module's items as the source writes them (tests/expected/memfix/module_names.err).
 #    The QEMU part (3) without qemu-system-x86_64 and perl is skipped; CMP_REQUIRE=1 (the CI) makes
 #    that a failure.
 # The hosted executables are Linux ELF files and are not run here; tests/run_tests.sh runs them on
@@ -176,8 +178,9 @@ for case in "11 tests/memfix/const_part_a.lap tests/memfix/const_part_b.lap" "7 
   done
 done
 
-# 2c. refusals of two files on one command: every message of the golden, in every mode
-for case in "const_kind tests/memfix/const_kind_a.lap tests/memfix/const_kind_b.lap"; do
+# 2c. refusals of two files (on one command, or imported): every message of the golden, in every mode
+for case in "const_kind tests/memfix/const_kind_a.lap tests/memfix/const_kind_b.lap" \
+            "module_names tests/memfix/names_use.lap"; do
   name=${case%% *}; srcs=${case#* }
   for mode in -O0 -O2 "-c -O2" --freestanding; do
     # shellcheck disable=SC2086

@@ -88,6 +88,23 @@ static const char* g_inst_disp = NULL;
 typedef struct { char* name; const char* file; int line, col; } ModInfo;
 static ModInfo g_mods[MAX_MODULES];
 static int g_nmods = 0;
+// The module of each file of the program, from decl_prescan, before the file is
+// parsed: in a message, its item's link name mod__item is mod::item (0.45.13).
+static const char* g_mod_names[MAX_LOADED];
+static int g_nmod_names = 0;
+
+// The length of the module name that link name p[0..len) starts with
+// (mod__item, a non-empty item), or 0.
+static int link_mod_len(const char* p, int len) {
+    int best = 0;
+    for (int i = 0; i < g_nmod_names; i++) {
+        int n = (int)strlen(g_mod_names[i]);
+        if (n > best && n + 2 < len && !strncmp(p, g_mod_names[i], (size_t)n) &&
+            p[n] == '_' && p[n + 1] == '_')
+            best = n;
+    }
+    return best;
+}
 
 #define MAX_LINK_SYMS 1024
 static char* g_link_syms[MAX_LINK_SYMS];
@@ -167,16 +184,55 @@ static void focus_file(const char* file) {
     }
 }
 
+static char* demangle_disp(const char* m);
+
+// Message msg with each name in it as the source writes it (demangle_disp,
+// 0.45.13): shapes::Rect for the link name shapes__Rect, Box2<i64> for the
+// generic instance Box2$1$i64, shapes::Pair<shapes::Rect> for both. A word
+// with a `$` that is not an instance (a method symbol) is left as it is.
+static void print_message_names(const char* msg) {
+    const char* p = msg;
+    while (*p) {
+        const char* w = p;
+        const char* d;
+        char* word;
+        char* shown;
+        if (!isalpha((unsigned char)*p) && *p != '_') {
+            fputc(*p++, stderr);
+            continue;
+        }
+        while (isalnum((unsigned char)*p) || *p == '_' || *p == '$') p++;
+        d = memchr(w, '$', (size_t)(p - w));
+        if (d && !(d + 1 < p && isdigit((unsigned char)d[1]))) {
+            fwrite(w, 1, (size_t)(p - w), stderr);
+            continue;
+        }
+        word = strndup(w, (size_t)(p - w));
+        shown = demangle_disp(word);
+        fputs(shown, stderr);
+        free(shown);
+        free(word);
+    }
+}
+
 // Report an error at line:col. A file that declared `module` prints
 // "module:file:line:col: error:". A flat file stays "file:line:col: error:".
 void diag_error(int line, int col, const char* fmt, ...) {
-    va_list ap;
+    va_list ap, copy;
     const char* mod = module_file(g_src_file);
+    char* msg;
+    int n;
     if (mod) fprintf(stderr, "%s:%s:%d:%d: error: ", mod, g_src_file, line, col);
     else fprintf(stderr, "%s:%d:%d: error: ", g_src_file, line, col);
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    va_copy(copy, ap);
+    n = vsnprintf(NULL, 0, fmt, copy);
+    va_end(copy);
+    msg = malloc((size_t)(n > 0 ? n : 0) + 1);
+    vsnprintf(msg, (size_t)(n > 0 ? n : 0) + 1, fmt, ap);
     va_end(ap);
+    print_message_names(msg);
+    free(msg);
     fputc('\n', stderr);
     print_source_line(line, col);
     g_error_count++;
@@ -3026,6 +3082,18 @@ static void buf_add_span(char** s, int* n, int* cap, const char* p, int len) {
     }
 }
 
+// A name p[0..len) as the source writes it: mod::item for a module's link name.
+static void buf_add_name(char** s, int* n, int* cap, const char* p, int len) {
+    int k = link_mod_len(p, len);
+    if (k) {
+        buf_add_span(s, n, cap, p, k);
+        buf_add(s, n, cap, "::");
+        p += k + 2;
+        len -= k + 2;
+    }
+    buf_add_span(s, n, cap, p, len);
+}
+
 static void demangle_into(const char* m, int i, int end, char** s, int* n, int* cap, int depth) {
     int pre = 0, j, count, a, pos;
     if (!m || i >= end || depth > 32) return;
@@ -3044,8 +3112,8 @@ static void demangle_into(const char* m, int i, int end, char** s, int* n, int* 
             pos++;
         }
         if (pos < end && m[pos] == '$') pos++;
-        else { buf_add_span(s, n, cap, m + i, j - i); return; }
-        buf_add_span(s, n, cap, m + i, j - i);
+        else { buf_add_name(s, n, cap, m + i, j - i); return; }
+        buf_add_name(s, n, cap, m + i, j - i);
         buf_add(s, n, cap, "<");
         for (a = 0; a < count; a++) {
             int e2 = mangled_ty_end(m, pos, end, depth + 1);
@@ -3057,7 +3125,7 @@ static void demangle_into(const char* m, int i, int end, char** s, int* n, int* 
         buf_add(s, n, cap, ">");
         return;
     }
-    buf_add_span(s, n, cap, m + i, j - i);
+    buf_add_name(s, n, cap, m + i, j - i);
 }
 
 static char* demangle_disp(const char* m) {
@@ -6417,8 +6485,10 @@ static void decl_prescan(Tok* toks, int count, const char* file, const char* tex
     Parser p = { toks, 0, count, 0 };
     const char* mod = NULL;
     int depth = 0, section_next = 0, in_section = 0;
-    if (peek_word(&p, "module") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_SEMI))
+    if (peek_word(&p, "module") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_SEMI)) {
         mod = strndup(toks[1].s, toks[1].len);
+        if (g_nmod_names < MAX_LOADED) g_mod_names[g_nmod_names++] = mod;
+    }
     for (; p.pos < count; p.pos++) {
         Tok t = toks[p.pos];
         int top = depth == 0 || (in_section && depth == 1);

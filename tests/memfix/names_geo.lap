@@ -1,0 +1,15 @@
+// Imported by tests/memfix/names_use.lap.
+module geo;
+
+pub struct Rect { x: i64, y: i64, w: i32, h: i32, }
+pub struct Pair<T> { a: T, b: T, }
+pub const SIDES = 4;
+pub let g_total: i64 = 0;
+
+pub fn area(r: *Rect) -> i64 {
+    return r.w * r.h;
+}
+
+pub fn twice(x: i64) -> i64 {
+    return x * 2;
+}
