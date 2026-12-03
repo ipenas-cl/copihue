@@ -7378,7 +7378,7 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
         GlobalVar* g = (!s && cg && cg->global_symtab) ? global_symtab_lookup(cg->global_symtab, c->name) : NULL;
         if (!s && !g && find_func(cg, c->name)) return ty_i64();
         if (s) {
-            if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return sym_vty(cg, s);
+            if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return ty_pointer_to(sym_vty(cg, s));
             if (s->type_name) {
                 char raw[200];
                 snprintf(raw, sizeof raw, "*%s%s", s->is_volatile ? "volatile " : "", s->type_name);
@@ -7387,7 +7387,7 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
             return ty_addr();
         }
         if (g) {
-            if (g->is_pointer) return global_vty(cg, g);
+            if (g->is_pointer) return ty_pointer_to(global_vty(cg, g));
             if (g->is_array && g->elem_type) {
                 char raw[200];
                 snprintf(raw, sizeof raw, "*%s", g->elem_type);
@@ -7776,6 +7776,17 @@ static void mismatch(AstNode* at, const char* ctx, const char* exp, const char* 
         diag_error(at->line, at->col, "expected %s, found %s", exp, got);
 }
 
+// `&p` where p's own pointer type goes (0.45.15: &p of a pointer is the address
+// of p, one * more): the mismatch says to write p. 0 when at is not that.
+static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) {
+    AstNode* c = at->type == AST_ADDR_OF && at->child_count == 1 ? at->children[0] : NULL;
+    const char* n = c && c->type == AST_IDENT ? c->name : NULL;
+    if (!n || src.disp[0] != '*' || !ptr_compat(dst.disp, src.disp + 1)) return 0;
+    diag_error(at->line, at->col, "%s%sexpected %s, found %s: '&%s' is the address of the pointer '%s'; write '%s'",
+               ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, src.disp, n, n, n);
+    return 1;
+}
+
 static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (!at) return;
     if (src.kind == VK_SLICE) {
@@ -7819,7 +7830,8 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_PTR && src.kind == VK_INT && src.lit) return;
     if (dst.kind == VK_PTR && src.kind == VK_INT) { mismatch(at, ctx, dst.disp, src.disp); return; }
     if (dst.kind == VK_PTR && src.kind == VK_PTR) {
-        if (!ptr_compat(dst.disp, src.disp)) mismatch(at, ctx, dst.disp, src.disp);
+        if (!ptr_compat(dst.disp, src.disp) && !addr_of_ptr_mismatch(at, ctx, dst, src))
+            mismatch(at, ctx, dst.disp, src.disp);
         return;
     }
 }
@@ -12238,7 +12250,8 @@ static int addr_in_frame(Codegen* cg, AstNode* e) {
         if (!s || s->mem || s->hwreg) return 0;
         if (s->is_slice) return s->frame_view;
         if (s->is_vec) return 1;
-        if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return 0;
+        // &p is p's slot; &p[i] and &p.f are where p points.
+        if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return r == e->children[0];
         return 1;
     }
     if (e->type == AST_IDENT && e->name && !e->qual) {
@@ -13074,14 +13087,13 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             diag_error(var->line, var->col, "naked parameter '%s' has no address", var->name);
             return;
         }
+        // &p of a pointer is the address of p's slot, a **T, as &x of any other
+        // variable (0.45.15; before, a pointer local, parameter or global gave
+        // its value, the *T itself).
         int off = symtab_lookup(cg->symtab, var->name);
         if (off) {
-            // Check if this is already a pointer - if so, just load the value
             Symbol* sym = symtab_lookup_symbol(cg->symtab, var->name);
-            if (sym && sym->is_pointer) {
-                // Variable is already a pointer - just load it
-                emit_mov_ptr(cg, sym, "rax");
-            } else if (sym && sym->mem && legacy_bits()) {
+            if (sym && sym->mem && legacy_bits()) {
                 emit(cg, "    mov eax, %s\n", sym->mem);
             } else if (sym && sym->mem) {
                 emit(cg, "    lea rax, [%s]\n", sym->mem);
@@ -13093,8 +13105,7 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             // Global variable: take its static address
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, var->name);
             if (gvar) {
-                if (gvar->is_pointer) emit(cg, "    mov rax, [%s]\n", gvar->name);
-                else emit(cg, "    lea rax, [%s]\n", gvar->name);
+                emit(cg, "    lea rax, [%s]\n", gvar->name);
             } else if (find_func(cg, var->name)) {
                 // Address of a function, for an IDT gate or a syscall table.
                 emit(cg, "    lea rax, [%s]\n", var->name);

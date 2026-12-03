@@ -1,0 +1,72 @@
+// &p of a pointer is the address of p, a **T (0.45.15): of a local, of a
+// parameter (kept in its stack slot) and of a global. **pp reads what p points
+// to and *pp = q changes p. Before, &p was p itself (a *T): `let pp: **i64 = &p`
+// was "expected **i64, found *i64", and with a cast **pp read x as an address.
+struct P { x: i64, y: i64 }
+
+let gp: *i64;
+let gx: i64 = 5;
+let gy: i64 = 6;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn via_param(p: *i64) -> i64 {
+    let pp: **i64 = &p;
+    return **pp;
+}
+
+fn move_param(p: *i64, q: *i64) -> i64 {
+    let pp: **i64 = &p;
+    *pp = q;
+    return *p;
+}
+
+fn repoint(pp: **i64, q: *i64) -> i64 {
+    *pp = q;
+    return 0;
+}
+
+fn main() -> i32 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    let p: *i64 = &x;
+    let pp: **i64 = &p;
+    show(**pp);                      // 42
+    repoint(pp, &y);
+    show(*p);                        // 7: p changed through pp
+    show(x);                         // 42: x did not
+    let ppp: ***i64 = &pp;
+    show(***ppp);                    // 7
+    **pp = 70;
+    show(y);                         // 70
+
+    show(via_param(&x));             // 42
+    show(move_param(&x, &y));        // 70
+
+    gp = &gx;
+    let gpp: **i64 = &gp;
+    show(**gpp);                     // 5
+    *gpp = &gy;
+    show(*gp);                       // 6
+
+    let v: *volatile i64 = &x;
+    let vv: **volatile i64 = &v;
+    show(**vv);                      // 42
+
+    let s: *u8 = "hi";
+    let ss: **u8 = &s;
+    show(**ss as i64);               // 104, 'h'
+
+    let pt: P;
+    pt.x = 1;
+    pt.y = 9;
+    let ps: *P = &pt;
+    let pps: **P = &ps;
+    let back: *P = *pps;
+    show(back.y);                    // 9
+    return 0;
+}
