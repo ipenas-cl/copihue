@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.15** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.16** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -50,7 +50,7 @@ copihue [-O0|-O1|-O2] [-o out] [-S] [-c] [--nasm | --native] [--freestanding | -
 
 **The compiler writes the ELF itself.** A hosted program, and a `-c` object, is assembled by the compiler's own assembler and ELF writer (`compiler/native`): no `nasm`, no `ld`, and no `output.asm` or `output.o` left on disk (the assembly goes from memory to the assembler; `-S` is still the way to see it). The executable carries `.symtab`, `.strtab` and `.shstrtab` with minimal section headers, so `readelf -S -s` and `objdump -d` show the functions and data labels by name. A program the built-in assembler does not take (`asm("...")`, a `naked`, `interrupt` or `syscall` function, a function with `bits 16` or `bits 32`) is built with `nasm` and `ld` instead, and the compiler says so on stderr: `copihue: warning: the built-in assembler does not take this program (line 5: asm("...") (user assembly)); falling back to nasm and ld`. `--freestanding -c` is `nasm`'s too, without a warning.
 
-- `--nasm` always uses `nasm -f elf64` and `ld`, as before the built-in back end; it leaves `output.asm` and `output.o`.
+- `--nasm` always uses `nasm -f elf64` and `ld`, as before the built-in back end. Since 0.45.16 it leaves only the output: the assembly and the object live in a directory of the compilation (below); `-S` writes the assembly.
 - `--native` is the default, but strict: it refuses what the built-in assembler does not take (the error names the construct and its line) instead of falling back. It is accepted with `-c`; with `-S`, `--freestanding`, `--flat`, `--boot` or `--elf` it is an error. Scripts that pass `--native` keep working.
 - `--native` and `--nasm` cannot be combined.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Array fields and array initializers (0.45.16): an element of a `[*T; N]` field is a `*T` (`s.ps[i]`), and the field alone (`s.ps`) is an error that says to write `s.ps[0]` or `&s.ps[0]`. A local and a global array take the same initializers: an array literal of at most `N` values or a string (its bytes and a 0); anything else is an error. Arithmetic of two literals (`0 - 3`) is typed the same at `-O0` and `-O2`. Builds with nasm at once in one directory no longer mix their files (below).
 - Pointers to pointers and arrays of pointers (0.45.15): `&p` of a pointer `p: *T` is its address, a `**T`, for a local, a parameter and a global; an element of a global array of pointers or bools is 8 bytes, as in a local array. A function, global or label may be named like a word of nasm (`at`, `byte`, `rel`, `gs`): the assembly writes it `$at` (below).
 - Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle; a value that uses something that is not a constant is an error that names it (0.45.10). A `const`, an array length and the initializer of a global are folded by one evaluator and take the same expressions: casts (`300 as u8` is 44), `sizeof` and `offsetof` included (0.45.11), of a struct declared anywhere (further down or in another file), of a generic instance and of a pointer type (`sizeof(*u8)` is 8) (0.45.12); a size that depends on itself is one error with its path ([REFERENCE](docs/REFERENCE.md), Constants, and below).
 - Global initializers: a constant integer expression (`let p: i64 = 0 - 1;`, `let m: u32 = 1 << 31;`, `let k: i64 = N * 4 + 2;`) is folded into `.data`, with the same evaluator and the same messages as a `const`; anything else is an error on the `let` ([REFERENCE](docs/REFERENCE.md), Initializers of globals).
@@ -900,6 +901,156 @@ sorted.lap:2:25: error: the size of 'Node' depends on itself: Node -> sizeof(Sor
 ```
 
 Fix: write the length as a number (`pad: [u8; 16]`). Before 0.45.14 the same error came once per field of the template (`1:24` and `1:31`, on `struct Sorted<T> { lo: T, hi: T, }`).
+
+### An element of an array field is an element (0.45.16)
+
+An element of a `[T; N]` field has the type of the element, as an element of a named array does: for `ps: [*i64; 3]`, `s.ps[i]` is a `*i64` and `&s.ps[i]` is a `**i64`, in a local and in a global struct. `fieldp.lap` prints `7`, `42`, `42`, `42` and `24`, each on its line:
+
+```
+struct H { n: i64, ps: [*i64; 3] }
+
+let g: H;
+
+fn show(v: i64) {
+    print_int(v);
+    println("");
+}
+
+fn load(p: *i64) -> i64 {
+    return *p;
+}
+
+fn main() -> i64 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    let h: H;
+    h.ps[0] = &x;
+    h.ps[1] = &y;
+    let i: i64 = 1;
+    let p: *i64 = h.ps[i];       // a *i64
+    show(*p);                    // 7
+    show(load(h.ps[0]));         // 42: given to a *i64 parameter
+    let pp: **i64 = &h.ps[1];    // the address of an element is a **i64
+    *pp = &x;
+    show(*h.ps[1]);              // 42
+    g.ps[2] = h.ps[i];
+    show(*g.ps[2]);              // 42
+    show(sizeof(h.ps));          // 24
+    return 0;
+}
+```
+
+Before 0.45.16 `h.ps[i]` had the type `i64` (`expected *i64, found i64`, the code was right) and `&h.ps[1]` was a `*i64`. An element of a `[u8; N]` field is a `u8` now, so `s.name[i] + 1` is `u8` arithmetic, as with a local `[u8; N]`.
+
+The field alone is not a value: `h.ps` read in a `let`, as an argument, in a `return`, a comparison or an operand, or assigned, is an error (`fieldp_bad.lap`):
+
+```
+fieldp_bad.lap:7:21: error: 'h.ps' is an array of 3 elements; write 'h.ps[0]' for the first one or '&h.ps[0]' for its address
+      7 |     let p: *i64 = h.ps;
+        |                     ^
+fieldp_bad.lap:8:10: error: 'h.ps' is an array of 3 elements; assign its elements, as in 'h.ps[0] = ...'
+      8 |     h.ps = &x;
+        |          ^
+2 errors, compilation failed
+```
+
+Before 0.45.16 both compiled: a read gave the address of the array with the type of an element (`let t: i64 = h.arr` put an address in `t`, `take(h.ps)` gave `take` the array's address as a `*i64`), and `h.ps = &x` wrote `h.ps[0]`. Fix: `h.ps[0]` for the first element, `&h.ps[0]` for the address of the array, `h.ps[0] = &x` to store. `&h.ps`, `sizeof(h.ps)` and `h.ps[i]` are as before. No program of this repository used a field alone (CHANGELOG).
+
+### Array initializers (0.45.16)
+
+A local and a global array take the same initializers, checked in one place: an array literal of at most `N` values, or a string, which is the literal of its bytes and a 0 (`"abc"` is 4 values). With fewer values than `N` the rest of a global is 0 and the rest of a local is not set, as before. `atext.lap` prints `104`, `0`, `111`, `8` and `0`, each on its line:
+
+```
+let gname: [u8; 8] = "copihue";
+let g: [i64; 4] = [7, 8];
+
+fn show(v: i64) {
+    print_int(v);
+    println("");
+}
+
+fn main() -> i64 {
+    let t: [u8; 4] = "hi!";
+    show(t[0] as i64);           // 104
+    show(t[3] as i64);           // 0
+    show(gname[1] as i64);       // 111
+    show(g[1]);                  // 8
+    show(g[3]);                  // 0
+    return 0;
+}
+```
+
+Before 0.45.16 a local array evaluated a string and dropped it: `t` held what the frame held. More values than elements is an error for a global, as it was for a local (`glit_bad.lap`):
+
+```
+glit_bad.lap:1:19: error: 3 values for an array of 2 elements
+      1 | let g: [i64; 2] = [1, 2, 3];
+        |                   ^
+glit_bad.lap:2:21: error: 4 values for an array of 3 elements (the bytes of the string and its final 0)
+      2 | let name: [u8; 3] = "abc";
+        |                     ^
+2 errors, compilation failed
+```
+
+Before 0.45.16 both compiled, and the global reserved the values it was given (`dq 1, 2, 3`, four bytes for `name`). Fix: as many values as elements or fewer, `[u8; 4]` for `"abc"`. A value that is not a literal is an error in both (`ainit_bad.lap`):
+
+```
+ainit_bad.lap:3:23: error: 'a' is an array of 2 elements; initialize it with a literal such as [1, 2], or assign its elements
+      3 |     let a: [i64; 2] = 5;
+        |                       ^
+ainit_bad.lap:4:23: error: 'b' is an array of 3 elements; initialize it with a literal such as [1, 2, 3], or assign its elements
+      4 |     let b: [i64; 3] = v;
+        |                       ^
+2 errors, compilation failed
+```
+
+Before 0.45.16 a local evaluated `5` or `v` and dropped it, with no message; a global said `the initializer of global 'a' must be an array literal or a string`. Fix: `let a: [i64; 2] = [5, 5];`, or assign the elements one by one. A function cannot return an array (0.45.10), so a call is never an initializer.
+
+### Arithmetic of two literals (0.45.16)
+
+`+ - * / % << >> & | ^` of two integer literals is the integer literal of its value, at every optimization level, so it is taken where a literal of that value is: `0 - 3` given to an `i16` is `-3`. `litop.lap` prints `-3` and `250`, each on its line:
+
+```
+fn take16(v: i16) -> i64 {
+    return v as i64;
+}
+
+fn main() -> i64 {
+    print_int(take16(0 - 3));
+    println("");
+    let u: u8 = 200 + 50;
+    print_int(u as i64);
+    println("");
+    return 0;
+}
+```
+
+Before 0.45.16 this was `argument 1 of 'take16': expected i16, found i64` and `expected u8, found i64` at `-O0`, and compiled at `-O1` and `-O2`, where the parser had already folded `0 - 3` into `-3`. A value that does not fit is the literal error at every level (`litop_bad.lap`):
+
+```
+litop_bad.lap:2:23: error: expected u8, found integer literal 300
+      2 |     let u: u8 = 200 + 100;
+        |                       ^
+1 error, compilation failed
+```
+
+(`-O0` said `expected u8, found i64`.) Fix: a value that fits, or `as u8` to keep the low byte (`(200 + 100) as u8` is 44). The value is computed as every constant is, with 64-bit wrapping; a division by zero is not folded and stays an `i64`. No program of this repository changed.
+
+### Builds at once in one directory (0.45.16)
+
+The files the compiler writes on its way to the output when it runs nasm or ld (`--nasm`, the fallback to nasm, `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `--sizes`, `--pe-efi`) live in a directory of the compilation, `.copihue-XXXXXX`, made beside the output (in the directory of `-o`) and removed when the compiler ends, whether it succeeded or failed. The output is written there and then renamed into place. Eight compilations at once in one directory each get their own output:
+
+```
+for p in a b c d e f g h; do copihue --nasm -c -o $p.o $p.lap & done; wait
+```
+
+Before 0.45.16 they all used `output.asm` and `output.o` in the current directory: run at once, one could assemble another's text and write an object with the other program's symbols, with exit status 0 (in 160 compilations of 8 at a time, none came out right). The bytes of an object or an image are the same as before (nasm still reads a file named `output.asm`, so the object's file symbol is unchanged), and nothing is left behind but the output; `-S` writes the assembly. The directory must exist and be writable:
+
+```
+copihue: error: cannot make a work directory in 'missing', the directory of the output: No such file or directory; -o must name a file in a directory that exists and can be written
+```
+
+Fix: create the directory of `-o` first. A compiler killed by a signal can leave its `.copihue-XXXXXX` directory; it is safe to delete.
 
 ### A global array of pointers holds whole pointers (0.45.15)
 

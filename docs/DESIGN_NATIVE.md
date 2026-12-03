@@ -284,7 +284,7 @@ Los bytes que mapean los segmentos terminan en el último byte de `.data` (o en 
 | invocación | qué hace |
 |---|---|
 | (sin opción) | ruta nativa; si el programa trae algo que el ensamblador propio no toma, cae a `nasm` + `ld` con un aviso |
-| `--nasm` | siempre `output.asm`, `nasm -f elf64` y `ld`; deja `output.asm` y `output.o` (el camino de antes de M4) |
+| `--nasm` | siempre `output.asm`, `nasm -f elf64` y `ld` (el camino de antes de M4); hasta 0.45.15 dejaba `output.asm` y `output.o` en el directorio actual; desde 0.45.16 están en un directorio de trabajo de la compilación, junto a la salida, que se borra al terminar (`docs/REFERENCE.md`, The work directory) |
 | `--native` | la ruta por defecto, estricta: rechaza (mismos mensajes de M4) en lugar de caer; ahora también con `-c`; con `-S`, `--freestanding`, `--flat`, `--boot` y `--elf` sigue siendo error; no hace falta cambiar los scripts que lo pasan |
 | `--native --nasm` | error |
 | `-c` | objeto `ET_REL` nativo; con `--freestanding` lo hace `nasm`, sin aviso |

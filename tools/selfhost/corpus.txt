@@ -53,6 +53,7 @@ tests/lang/addr_elem.lap
 tests/lang/addr_of_ptr.lap
 tests/lang/align_fn.lap
 tests/lang/align64.lap
+tests/lang/arr_init_text.lap
 tests/lang/arr_lit_narrow.lap
 tests/lang/arr_ret_rewrite.lap
 tests/lang/arr2_flat_oob.lap
@@ -92,6 +93,7 @@ tests/lang/field_arr_oob_nested.lap
 tests/lang/field_arr_oob_ptr.lap
 tests/lang/field_arr_oob_store.lap
 tests/lang/field_atomic.lap
+tests/lang/field_ptr_array.lap
 tests/lang/field_ptr_call.lap
 tests/lang/field_ptr_chain.lap
 tests/lang/fn_pointer.lap
@@ -109,6 +111,7 @@ tests/lang/global_init.lap
 tests/lang/global_ptr_array.lap
 tests/lang/global_shadow_store.lap
 tests/lang/global_struct_fields.lap
+tests/lang/lit_arith_narrow.lap
 tests/lang/local_arr_bound_ok.lap
 tests/lang/local_arr_const_ok.lap
 tests/lang/local_arr_oob_addr.lap
