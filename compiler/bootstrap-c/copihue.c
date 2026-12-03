@@ -23249,17 +23249,32 @@ typedef struct {
 } FrameVar;
 
 typedef struct { int dst, src; } FrameCopy;         // `r = q`: r holds what q holds
-typedef struct { AstNode* at; int var; } FrameReturn;  // `return q`
+// Where a value goes that outlives the frame (0.45.17): out of the function by
+// `return`, into a global (g = q), into a part of a global or through a
+// pointer it holds (g.f = q, g[i] = q, g.next = q), or through a pointer that
+// a parameter gave (out.next = q, *out = q, out[i] = q).
+typedef enum { EXIT_RETURN, EXIT_GLOBAL, EXIT_THROUGH_GLOBAL, EXIT_PARAM } FrameExitKind;
+
+// `return q`, or a store of q into a place that outlives the frame: reported
+// once the whole function is read, since q may be set later in it.
+typedef struct {
+    AstNode* at;
+    int var;
+    FrameExitKind kind;
+    const char* root;  // the global or the parameter, for a store
+} FrameExit;
 
 typedef struct {
     Codegen* cg;
     AstNode* fn;
     FrameVar* vars;
     int nvars;
+    int nparams;       // vars[0 .. nparams-1] are the parameters
+    int lasts;         // frame_lasts_program: a store of a frame address is allowed
     FrameCopy* copies;
     int ncopies;
-    FrameReturn* rets;
-    int nrets;
+    FrameExit* exits;
+    int nexits;
 } FrameScan;
 
 // What `let v = e` or `v = e` gives v: a frame address, or the variable whose
@@ -23441,6 +23456,21 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, AstNode* addr, const c
                what, shown, addr->line, owner, hint);
 }
 
+// The variable of this function that e names (also under `as`), or -1.
+static int held_var(FrameScan* fs, AstNode* e) {
+    e = strip_casts(e);
+    return (e && e->type == AST_IDENT && e->name && !e->qual) ? frame_var(fs, e->name) : -1;
+}
+
+static void add_frame_exit(FrameScan* fs, AstNode* at, int var, FrameExitKind kind, const char* root) {
+    fs->exits = safe_realloc(fs->exits, sizeof(FrameExit) * (size_t)(fs->nexits + 1));
+    fs->exits[fs->nexits].at = at;
+    fs->exits[fs->nexits].var = var;
+    fs->exits[fs->nexits].kind = kind;
+    fs->exits[fs->nexits].root = root;
+    fs->nexits++;
+}
+
 // `return e`: a frame address is refused here. A variable is checked when the
 // whole function has been read, since it may be set to one after this line.
 // A slice return has its own check (gen_slice_return), and a naked function
@@ -23455,13 +23485,132 @@ static int check_frame_return(FrameScan* fs, AstNode* e) {
         return 1;
     }
     if (literal_only) return 0;
-    e = strip_casts(e);
-    v = (e && e->type == AST_IDENT && e->name && !e->qual) ? frame_var(fs, e->name) : -1;
-    if (v < 0) return 0;
-    fs->rets = safe_realloc(fs->rets, sizeof(FrameReturn) * (size_t)(fs->nrets + 1));
-    fs->rets[fs->nrets].at = e;
-    fs->rets[fs->nrets].var = v;
-    fs->nrets++;
+    v = held_var(fs, e);
+    if (v >= 0) add_frame_exit(fs, strip_casts(e), v, EXIT_RETURN, NULL);
+    return 0;
+}
+
+// A global of the program by that name, in the function's module or flat.
+static int frame_global(FrameScan* fs, const char* name) {
+    GlobalSymbolTable* gst = fs->cg->global_symtab;
+    return global_exact(gst, name) || (fs->fn->mod && global_exact(gst, link_sym(fs->fn->mod, name)));
+}
+
+// The variable a place starts from: `out` in out.next, out[i], *out, *(out + 8).
+static AstNode* place_root(AstNode* n) {
+    for (n = strip_casts(n); n; n = strip_casts(n->children[0])) {
+        if (n->type == AST_IDENT) return n;
+        if (n->child_count < 1 || (n->type != AST_FIELD_ACCESS && n->type != AST_INDEX &&
+                                   n->type != AST_DEREF && n->type != AST_BINOP)) return NULL;
+    }
+    return NULL;
+}
+
+// A store into a place that outlives the frame: the kind and the root name,
+// else EXIT_RETURN (meaning: not such a place). obj is the place itself for
+// `g = v`, or what a field or an element is taken from; in_frame when it is
+// storage of this frame (frame_object), whose fields and elements are too. A
+// place reached through a local pointer is not followed: it may point into
+// the frame as well.
+static FrameExitKind store_place(FrameScan* fs, AstNode* obj, int in_frame, const char** root) {
+    AstNode* r = in_frame ? NULL : place_root(obj);
+    int v;
+    if (!r || !r->name) return EXIT_RETURN;
+    *root = r->name;
+    if (r->qual) return EXIT_THROUGH_GLOBAL;
+    v = frame_var(fs, r->name);
+    if (v < 0) return frame_global(fs, r->name) ? EXIT_THROUGH_GLOBAL : EXIT_RETURN;
+    return v < fs->nparams ? EXIT_PARAM : EXIT_RETURN;
+}
+
+// A frame address (addr, or a variable at that holds it) stored where it
+// outlives the frame: in the global root or through the parameter root.
+static void diag_frame_store(AstNode* at, AstNode* addr, FrameExitKind kind, const char* root) {
+    char shown[128], owner[80], what[128], where[160];
+    frame_address_text(addr, shown, sizeof shown);
+    frame_owner_text(addr, owner, sizeof owner);
+    if (kind == EXIT_GLOBAL)
+        snprintf(where, sizeof where, "in the global '%s', which outlives the function", root);
+    else if (kind == EXIT_THROUGH_GLOBAL)
+        snprintf(where, sizeof where, "through the global '%s', which outlives the function", root);
+    else
+        snprintf(where, sizeof where, "through the parameter '%s', whose memory the caller keeps", root);
+    if (at == addr) {
+        diag_error(at->line, at->col, "cannot store %s %s: %s lives in this function's frame, "
+                   "which is gone after the return; store the value itself, or the address of a global "
+                   "or of heap memory", shown, where, owner);
+        return;
+    }
+    place_text(at, what, sizeof what);
+    diag_error(at->line, at->col, "cannot store %s %s: it holds %s (line %d), and %s lives in this function's "
+               "frame, which is gone after the return (this check does not follow which assignment runs last); "
+               "store the value itself, or the address of a global or of heap memory",
+               what, where, shown, addr->line, owner);
+}
+
+// A `break` that leaves the loop whose body n is (not one of an inner loop).
+static int breaks_loop(AstNode* n) {
+    if (!n || n->type == AST_WHILE) return 0;
+    if (n->type == AST_BREAK) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (breaks_loop(n->children[i])) return 1;
+    return 0;
+}
+
+// The frame of fn lives until the program ends: fn is main (the program exits
+// when it returns), or it never returns: a statement of its body is
+// `while (N)`, N a nonzero literal, with no break, and no `return` comes
+// before it (a kernel's kmain ends in `while (1) { hlt(); }`). Its locals may
+// be stored in a global or through a pointer.
+static int frame_lasts_program(AstNode* fn) {
+    AstNode* body = fn->children[fn->child_count - 1];
+    if (!fn->mod && !strcmp(fn->name, "main")) return 1;
+    for (int i = 0; body && body->type == AST_BLOCK && i < body->child_count; i++) {
+        AstNode* s = body->children[i];
+        AstNode* c = (s && s->type == AST_WHILE && s->child_count == 2) ? s->children[0] : NULL;
+        if (c && c->type == AST_NUMBER && c->value && strcmp(c->value, "0") && !breaks_loop(s->children[1]))
+            return 1;
+        if (node_has_return(s)) return 0;
+    }
+    return 0;
+}
+
+// `g = e`, `x.f = e`, `x[i] = e`, `*x = e` (0.45.17): e must not be a frame
+// address if the place outlives the frame (store_place) and the frame does not
+// last as long as the program (frame_lasts_program). A variable is checked at
+// the end, as in `return`. A naked function has no frame: only `&P { ... }`.
+// 1 if refused.
+static int check_frame_store(FrameScan* fs, AstNode* n) {
+    const char* rec;
+    const char* elem;
+    const char* root = NULL;
+    FrameExitKind kind;
+    AstNode* e;
+    AstNode* addr;
+    int v;
+    if (fs->lasts) return 0;
+    if (n->type == AST_ASSIGN && n->name && n->child_count == 1) {
+        kind = n->qual ? EXIT_GLOBAL : frame_var(fs, n->name) >= 0 ? EXIT_RETURN
+             : frame_global(fs, n->name) ? EXIT_GLOBAL : EXIT_RETURN;
+        root = n->name;
+    } else if (n->type == AST_FIELD_ASSIGN && n->child_count == 2) {
+        kind = store_place(fs, n->children[0], frame_object(fs, n->children[0], &rec, &elem) && rec, &root);
+    } else if (n->type == AST_ARRAY_ASSIGN && n->child_count == 3) {
+        kind = store_place(fs, n->children[0], frame_object(fs, n->children[0], &rec, &elem) && elem, &root);
+    } else if (n->type == AST_MEM_STORE && n->child_count == 2) {
+        kind = store_place(fs, n->children[0], 0, &root);
+    } else {
+        return 0;
+    }
+    if (kind == EXIT_RETURN) return 0;
+    e = n->children[n->child_count - 1];
+    addr = frame_address(fs, e);
+    if (addr && (!(fs->fn->flags & AF_NAKED) || addressed_struct_literal(addr))) {
+        diag_frame_store(addr, addr, kind, root);
+        return 1;
+    }
+    v = (fs->fn->flags & AF_NAKED) ? -1 : held_var(fs, e);
+    if (v >= 0) add_frame_exit(fs, strip_casts(e), v, kind, root);
     return 0;
 }
 
@@ -23487,6 +23636,8 @@ static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
     } else if (in_loop && addressed_struct_literal(n)) {
         diag_literal_in_loop(n);
         return;
+    } else if (check_frame_store(fs, n)) {
+        return;
     }
     if ((n->type == AST_LET || n->type == AST_ASSIGN) && n->child_count > 0)
         flow = frame_flow(fs, n->children[0]);
@@ -23502,8 +23653,9 @@ static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
     }
 }
 
-// `return q` where q holds a frame address, directly or through `r = q`.
-static void report_frame_returns(FrameScan* fs) {
+// `return q`, or a store of q that outlives the frame, where q holds a frame
+// address, directly or through `r = q`.
+static void report_frame_exits(FrameScan* fs) {
     int changed = 1;
     int i;
     while (changed) {
@@ -23518,19 +23670,24 @@ static void report_frame_returns(FrameScan* fs) {
             }
         }
     }
-    for (i = 0; i < fs->nrets; i++) {
-        FrameVar* r = &fs->vars[fs->rets[i].var];
-        if (r->holds) diag_frame_return(fs, fs->rets[i].at, r->holds, r->holds_type);
+    for (i = 0; i < fs->nexits; i++) {
+        FrameExit* x = &fs->exits[i];
+        FrameVar* r = &fs->vars[x->var];
+        if (!r->holds) continue;
+        if (x->kind == EXIT_RETURN) diag_frame_return(fs, x->at, r->holds, r->holds_type);
+        else diag_frame_store(x->at, r->holds, x->kind, x->root);
     }
 }
 
 // A pointer into this function's frame must not outlive it (0.45.5; the
-// literal since 0.45.3). One walk over the body, before any code is
-// generated, finds the frame addresses (frame_address) and refuses `return`
-// of one, also of a variable set to one anywhere in the function, through
-// `let r = q` too, and `&P { ... }` in a loop. Not followed: a store of one
-// in a global, a field or through a pointer, a call that keeps or returns it,
-// arithmetic on it, and a slice of a local array.
+// literal since 0.45.3; stores since 0.45.17). One walk over the body, before
+// any code is generated, finds the frame addresses (frame_address) and
+// refuses `return` of one, and a store of one in a global (or a field or an
+// element of one) or through a pointer a parameter or a global gives
+// (check_frame_store), also of a variable set to one anywhere in the
+// function, through `let r = q` too, and `&P { ... }` in a loop. Not
+// followed: a store through a local pointer, a call that keeps or returns
+// it, arithmetic on it, and a slice of a local array.
 static void check_frame_escapes(Codegen* cg, AstNode* fn) {
     FrameScan fs;
     int i;
@@ -23541,11 +23698,13 @@ static void check_frame_escapes(Codegen* cg, AstNode* fn) {
     fs.fn = fn;
     for (i = 0; i < params; i++)
         if (fn->children[i] && fn->children[i]->name) add_frame_var(&fs, fn->children[i]);
+    fs.nparams = fs.nvars;
+    fs.lasts = frame_lasts_program(fn);
     scan_frame(&fs, fn->children[params], 0);
-    report_frame_returns(&fs);
+    report_frame_exits(&fs);
     free(fs.vars);
     free(fs.copies);
-    free(fs.rets);
+    free(fs.exits);
 }
 
 void gen_func(Codegen* cg, AstNode* n) {

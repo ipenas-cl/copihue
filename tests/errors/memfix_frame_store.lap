@@ -1,0 +1,71 @@
+// A frame address stored where it outlives the function is refused (0.45.17): in a global, in a
+// part of one or through a pointer it holds, and through a pointer a parameter gives (out.next,
+// *out, out[i], a field array). 0.45.16 compiled every one of these; the caller then read the
+// dead frame. One function per form; main comes last (its own frame lasts as long as the program).
+struct Node { v: i64, next: *Node }
+struct Box { p: *i64, ps: [*i64; 2] }
+
+let gp: *i64 = 0;
+let gn: *Node = 0;
+let gb: Box;
+let garr: [*i64; 4];
+
+fn link_out(out: *Node) {
+    let t: Node;
+    out.next = &t;
+}
+
+fn link_lit(out: *Node) {
+    out.next = &Node { v: 1, next: 0 };
+}
+
+fn fill(out: **i64) {
+    let t: i64 = 1;
+    *out = &t;
+}
+
+fn fill_index(out: **i64, i: i64) {
+    let a: [i64; 4];
+    out[i] = &a[2];
+}
+
+fn fill_field(b: *Box) {
+    let t: i64 = 1;
+    b.ps[1] = &t;
+}
+
+fn keep() {
+    let t: i64 = 1;
+    gp = &t;
+}
+
+fn keep_part() {
+    let t: i64 = 1;
+    let n: Node;
+    gb.p = &t;
+    garr[2] = &t;
+    gn.next = &n;
+}
+
+fn keep_loop() -> i64 {
+    let t: i64 = 1;
+    while (1) {
+        gp = &t;
+        if (t > 0) { break; }
+    }
+    return t;
+}
+
+fn keep_then_spin() -> i64 {
+    let t: i64 = 1;
+    gp = &t;
+    if (t > 5) { return 0; }
+    while (1) { t = t + 1; }
+    return t;
+}
+
+fn main() -> i32 {
+    let n: Node;
+    link_out(&n);
+    return 0;
+}
