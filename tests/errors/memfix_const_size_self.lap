@@ -1,0 +1,8 @@
+// The length of a field of a struct that takes the size of that struct (0.45.11): the size would
+// depend on itself. One error, at the sizeof. With 0.45.10 every sizeof in a length was refused
+// ("known only after the constants").
+struct Node { pad: [u8; sizeof(Node)], next: *Node, }
+
+fn main() -> i32 {
+    return 0;
+}

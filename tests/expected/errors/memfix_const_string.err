@@ -1,4 +1,4 @@
-tests/errors/memfix_const_string.lap:2:14: error: the value of a constant uses a string literal; a constant's value can use only integer literals and other consts
+tests/errors/memfix_const_string.lap:2:14: error: the value of a constant uses a string literal; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
       2 | const NAME = "abc";
         |              ^
 1 error, compilation failed

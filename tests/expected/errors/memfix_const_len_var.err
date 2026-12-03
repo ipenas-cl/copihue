@@ -1,4 +1,4 @@
-tests/errors/memfix_const_len_var.lap:4:18: error: an array length uses 'n', which is a variable, not a const; an array length can use only integer literals and other consts: declare it as const n = 3
+tests/errors/memfix_const_len_var.lap:4:18: error: an array length uses 'n', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const n = 3
       4 |     let a: [i64; n];
         |                  ^
 1 error, compilation failed

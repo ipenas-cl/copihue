@@ -1,0 +1,4 @@
+tests/errors/memfix_const_type_cycle2.lap:4:7: error: constant 'ROWS' depends on itself through the size of 'Table': ROWS -> WORDS -> sizeof(Table) -> ROWS; a length of a field of 'Table' uses 'ROWS', so 'WORDS' cannot use sizeof(Table): write that length or the value of 'WORDS' as a number
+      4 | const ROWS = WORDS / 8;
+        |       ^
+1 error, compilation failed

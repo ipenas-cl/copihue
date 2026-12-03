@@ -40,6 +40,8 @@
 # 4m. Silent memory corruption (0.45.1): tests/errors/memfix_*.lap are refused in every way the compiler builds;
 #    the programs of tests/memfix/progs.txt build in every mode; QEMU runs tests/memfix/kernel.lap and
 #    kernel_addr.lap. All of it in tests/memfix/run.sh.
+# 4o. Constant expressions (0.45.11): every const of tests/lang/const_global_eq.lap and the global with the
+#    same expression hold the same number in the assembly (-O0 and -O2).
 # 5. Boot sectors: tests/boot/*.lap, and QEMU must print COPIHUE.
 # 6. User mode: tests/usermode, and QEMU must print USER.
 # 7. Context switch: tests/ctx, and QEMU must print COPIHUE.
@@ -1282,6 +1284,25 @@ if kernel_disk k8193 tests/usermode/boot.lap "$WORK/kboot.bin" "$WORK/k8193.bin"
    [ "$KERNEL_IMAGE_ERROR" != "$want" ]; then
   fail=$((fail+1)); failed+=("kernel_disk 8193"); echo "FAIL kernel_disk: 8193 bytes should be refused with '$want', got '$KERNEL_IMAGE_ERROR'"
 else pass=$((pass+1)); fi
+
+# 4o. One evaluator of constant expressions (0.45.11): in tests/lang/const_global_eq.lap each expression
+# is a const CK (stored in global cK) and the initializer of global gK. In the assembly, at -O0 and -O2,
+# every cK and gK of .data must hold the same number, and there must be as many pairs as there are gK.
+# Before 0.45.11 a const took no cast and no sizeof, and the file did not compile.
+const_global_pairs() {  # $1 = assembly -> "N mismatches" and the pairs that differ
+  awk '/^[cg][0-9]+: dq / { k = substr($1, 2, length($1) - 2); v[substr($1, 1, 1) k] = $3; n[k] = 1 }
+       END { bad = 0; total = 0
+             for (k in n) { total++; if (!(("c" k) in v) || !(("g" k) in v) || v["c" k] != v["g" k]) { bad++; print "pair " k ": const " v["c" k] ", global " v["g" k] } }
+             print total " pairs, " bad " differ" }' "$1"
+}
+for opt in -O0 -O2; do
+  if ! "$CC" $opt -S -o "$WORK/cge.asm" "$ROOT/tests/lang/const_global_eq.lap" >/dev/null 2>"$WORK/cge.err"; then
+    fail=$((fail+1)); failed+=("const_global_eq $opt"); echo "FAIL const_global_eq $opt: $(head -3 "$WORK/cge.err")"; continue
+  fi
+  res=$(const_global_pairs "$WORK/cge.asm")
+  if [ "$(echo "$res" | tail -1)" = "32 pairs, 0 differ" ]; then pass=$((pass+1))
+  else fail=$((fail+1)); failed+=("const_global_eq $opt"); echo "FAIL const_global_eq $opt: $res"; fi
+done
 
 rm -f "$CC"
 echo

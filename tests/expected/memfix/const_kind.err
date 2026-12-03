@@ -1,10 +1,10 @@
-tests/memfix/const_kind_a.lap:6:15: error: the value of a constant uses 'limit', which is a variable, not a const; a constant's value can use only integer literals and other consts: declare it as const limit = 40
+tests/memfix/const_kind_a.lap:6:15: error: the value of a constant uses 'limit', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const limit = 40
       6 | const LIMIT = limit + 1;
         |               ^
-tests/memfix/const_kind_a.lap:7:14: error: the value of a constant uses 'seed', which is a function, not a const; a constant's value can use only integer literals and other consts
+tests/memfix/const_kind_a.lap:7:14: error: the value of a constant uses 'seed', which is a function, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
       7 | const SEED = seed;
         |              ^
-tests/memfix/const_kind_a.lap:8:14: error: the value of a constant uses 'Cell', which is a type, not a value; a constant's value can use only integer literals and other consts
+tests/memfix/const_kind_a.lap:8:14: error: the value of a constant uses 'Cell', which is a type, not a value; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: for its size write sizeof(Cell)
       8 | const CELL = Cell;
         |              ^
 3 errors, compilation failed

@@ -1,0 +1,11 @@
+// The same cycle with the constants above the struct and one more step (0.45.11): ROWS uses WORDS,
+// WORDS takes the size of Table, and a field of Table has ROWS elements. One error, on ROWS, with
+// the whole path. With 0.45.10: "uses sizeof, which is known only after the constants".
+const ROWS = WORDS / 8;
+const WORDS = sizeof(Table);
+
+struct Table { rows: [i64; ROWS], }
+
+fn main() -> i32 {
+    return 0;
+}

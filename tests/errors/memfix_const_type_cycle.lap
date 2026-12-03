@@ -1,0 +1,11 @@
+// A constant that depends on itself through the size of a struct (0.45.11): the length of a field
+// of P uses N, and N is the size of P. One error, on N, naming the path; the field and the uses of
+// N say nothing more. With 0.45.10: "uses sizeof, which is known only after the constants".
+struct P { a: [i64; N], b: i64, }
+
+const N = sizeof(P);
+
+fn main() -> i32 {
+    let copy: [u8; N];
+    return N;
+}

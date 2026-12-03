@@ -4,7 +4,7 @@ tests/errors/const_bad.lap:2:7: error: constant 'A' is already declared
 tests/errors/const_bad.lap:3:11: error: the value of a constant divides by zero
       3 | const B = A / 0;
         |           ^
-tests/errors/const_bad.lap:5:11: error: the value of a constant uses 'runtime', which is a variable, not a const; a constant's value can use only integer literals and other consts: declare it as const runtime = 3
+tests/errors/const_bad.lap:5:11: error: the value of a constant uses 'runtime', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const runtime = 3
       5 | const C = runtime + 1;
         |           ^
 tests/errors/const_bad.lap:7:5: error: 'D' is a constant; a variable cannot reuse its name
@@ -25,7 +25,7 @@ tests/errors/const_bad.lap:17:11: error: constant 'E' is already declared
 tests/errors/const_bad.lap:18:11: error: constant 'A' is already declared
      18 |     const A = 9;
         |           ^
-tests/errors/const_bad.lap:19:20: error: an array length uses 'runtime', which is a variable, not a const; an array length can use only integer literals and other consts: declare it as const runtime = 3
+tests/errors/const_bad.lap:19:20: error: an array length uses 'runtime', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const runtime = 3
      19 |     let arr: [i64; runtime];
         |                    ^
 tests/errors/const_bad.lap:20:20: error: an array length must be from 1 to 2147483647

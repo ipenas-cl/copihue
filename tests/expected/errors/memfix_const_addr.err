@@ -1,4 +1,4 @@
-tests/errors/memfix_const_addr.lap:3:12: error: the value of a constant uses an address (&x); a constant's value can use only integer literals and other consts
+tests/errors/memfix_const_addr.lap:3:12: error: the value of a constant uses an address (&x); a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
       3 | const AT = &g;
         |            ^
 1 error, compilation failed

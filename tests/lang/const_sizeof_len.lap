@@ -1,0 +1,43 @@
+// A const with sizeof and offsetof used as the length of arrays (0.45.11). HDR is declared above
+// the struct it measures and used below it: a module-level const waits until the size is known.
+// SLOTS uses HDR, and RAW is a cast. The arrays have the lengths the consts say: sizeof of each
+// array, the last element written and read, a field of a struct with such an array. Each value on
+// its line. Before 0.45.11 a const took no sizeof and no cast: this file did not compile.
+const HDR = sizeof(Hdr);
+const SLOTS = HDR / 4;
+const ID_AT = offsetof(Hdr, id);
+const RAW = 260 as u8;
+
+struct Hdr { tag: u8, len: u32, id: i64, }
+struct Frame { head: [u8; HDR], body: [i64; SLOTS], }
+
+let g_buf: [u8; HDR + RAW];
+
+fn main() -> i64 {
+    let buf: [u8; HDR];
+    let words: [i64; SLOTS];
+    let f: Frame;
+    buf[HDR - 1] = 7;
+    words[SLOTS - 1] = 40;
+    f.body[SLOTS - 1] = 2;
+    g_buf[HDR + RAW - 1] = 9;
+    print_int(HDR);
+    println("");
+    print_int(SLOTS);
+    println("");
+    print_int(ID_AT);
+    println("");
+    print_int(RAW);
+    println("");
+    print_int(sizeof(buf));
+    println("");
+    print_int(sizeof(words));
+    println("");
+    print_int(sizeof(Frame));
+    println("");
+    print_int(sizeof(g_buf));
+    println("");
+    print_int(buf[HDR - 1] + words[SLOTS - 1] + f.body[SLOTS - 1] + g_buf[HDR + RAW - 1]);
+    println("");
+    return 0;
+}

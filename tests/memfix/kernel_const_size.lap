@@ -1,0 +1,135 @@
+// Flat kernel at 0x8000 for QEMU (0.45.11), with and without --checked: constants with casts,
+// sizeof and offsetof. Each cast folded in a const must be the value the same cast gives when the
+// program runs (on a variable that holds the same number), and the same as the initializer of a
+// global with the same expression. HDR, declared above the struct it measures, is the length of a
+// local, a global and a field array. COM1 says MEMOK, or FAIL and the number of the first check
+// that failed. Before 0.45.11 the constants did not compile ("uses a cast", "uses sizeof").
+
+const HDR = sizeof(Hdr);
+const ID_AT = offsetof(Hdr, id);
+const C_U8 = 300 as u8;
+const C_I8 = 200 as i8;
+const C_U16 = 70000 as u16;
+const C_I32 = 3000000000 as i32;
+const C_U32 = -1 as u32;
+const C_I16 = 65535 as i16;
+
+struct Hdr { tag: u8, len: u32, id: i64, }
+struct Frame { head: [u8; HDR], tail: i64, }
+
+let g_u8: i64 = 300 as u8;
+let g_i8: i64 = 200 as i8;
+let g_u16: i64 = 70000 as u16;
+let g_i32: i64 = 3000000000 as i32;
+let g_u32: i64 = -1 as u32;
+let g_i16: i64 = 65535 as i16;
+let g_hdr: i64 = sizeof(Hdr);
+let g_buf: [u8; HDR];
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+// The number n, from a call, so the cast below is made when the program runs.
+fn num(n: i64) -> i64 { return n; }
+
+fn kmain() -> i64 {
+    let buf: [u8; HDR];
+    let f: Frame;
+    let r_u8: i64 = num(300) as u8;
+    let r_i8: i64 = num(200) as i8;
+    let r_u16: i64 = num(70000) as u16;
+    let r_i32: i64 = num(3000000000) as i32;
+    let r_u32: i64 = num(-1) as u32;
+    let r_i16: i64 = num(65535) as i16;
+    check(1, C_U8 == 44 && C_U8 == r_u8 && C_U8 == g_u8);
+    check(2, C_I8 == -56 && C_I8 == r_i8 && C_I8 == g_i8);
+    check(3, C_U16 == 4464 && C_U16 == r_u16 && C_U16 == g_u16);
+    check(4, C_I32 == -1294967296 && C_I32 == r_i32 && C_I32 == g_i32);
+    check(5, C_U32 == 4294967295 && C_U32 == r_u32 && C_U32 == g_u32);
+    check(6, C_I16 == -1 && C_I16 == r_i16 && C_I16 == g_i16);
+    check(7, HDR == 16 && HDR == sizeof(Hdr) && HDR == g_hdr && ID_AT == 8);
+    buf[HDR - 1] = 5;
+    g_buf[HDR - 1] = 6;
+    f.head[HDR - 1] = 7;
+    f.tail = 8;
+    check(8, sizeof(buf) == 16 && sizeof(g_buf) == 16 && sizeof(Frame) == 24 &&
+             buf[15] + g_buf[15] + f.head[15] + f.tail == 26);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

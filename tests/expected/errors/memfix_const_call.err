@@ -1,4 +1,4 @@
-tests/errors/memfix_const_call.lap:6:15: error: the value of a constant calls 'four', which runs only when the program runs; a constant's value can use only integer literals and other consts: write the value as a number or as another const
+tests/errors/memfix_const_call.lap:6:15: error: the value of a constant calls 'four', which runs only when the program runs; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write the value as a number or as another const
       6 | const SLOTS = four() + 1;
         |               ^
 1 error, compilation failed
