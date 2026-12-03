@@ -48,7 +48,11 @@
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
 #    (tests/memfix/const_part_a.lap, const_part_b.lap), and a module's constant used above its import
 #    (tests/memfix/const_import.lap): each builds in every mode with the constant folded in the assembly.
-#    Without qemu-system-x86_64 and perl it is skipped; CMP_REQUIRE=1 (the CI) makes that a failure.
+# 2c. (0.45.11) Two files on one command whose constants use a variable, a function and a type
+#    of the second file (tests/memfix/const_kind_a.lap, const_kind_b.lap): refused in every mode
+#    with exactly the messages of tests/expected/memfix/const_kind.err, which name each one.
+#    The QEMU part (3) without qemu-system-x86_64 and perl is skipped; CMP_REQUIRE=1 (the CI) makes
+#    that a failure.
 # The hosted executables are Linux ELF files and are not run here; tests/run_tests.sh runs them on
 # Linux and compares them with tests/expected/tests/lang.
 set -u
@@ -132,6 +136,18 @@ for case in "11 tests/memfix/const_part_a.lap tests/memfix/const_part_b.lap" "7 
     # shellcheck disable=SC2086
     "$CC" -S $mode -o "$WORK/two.asm" $srcs 2>"$WORK/err.txt" || { bad "$srcs [$mode]: $(head -3 "$WORK/err.txt")"; continue; }
     grep -qE "mov rax, $want\$" "$WORK/two.asm" || bad "$srcs [$mode]: the constant $want is not in the assembly"
+    ok
+  done
+done
+
+# 2c. refusals of two files on one command: every message of the golden, in every mode
+for case in "const_kind tests/memfix/const_kind_a.lap tests/memfix/const_kind_b.lap"; do
+  name=${case%% *}; srcs=${case#* }
+  for mode in -O0 -O2 "-c -O2" --freestanding; do
+    # shellcheck disable=SC2086
+    "$CC" -S $mode -o "$WORK/two.asm" $srcs 2>"$WORK/err.txt" && { bad "$srcs [$mode] compiled but should have failed"; continue; }
+    cmp -s "$WORK/err.txt" "tests/expected/memfix/$name.err" ||
+      bad "$srcs [$mode]: messages differ from tests/expected/memfix/$name.err: $(diff "tests/expected/memfix/$name.err" "$WORK/err.txt" | head -4)"
     ok
   done
 done

@@ -2059,39 +2059,62 @@ static int tok_word(Tok t, const char* s) {
     return t.t == T_IDENT && t.len == n && !memcmp(t.s, s, n);
 }
 
-// What a name is in the tokens of its file, for the message of a constant
-// expression that uses it. A parameter is a name followed by ':' directly in the
-// parentheses of a fn. *init is the integer of `let name = <integer>;` or
-// `let name: T = <integer>;`, when it is one.
-typedef enum { NAME_UNDECLARED, NAME_VARIABLE, NAME_FUNCTION, NAME_TYPE } NameKind;
+// The tokens of each file of g_loaded (same index), and whether it is parsed.
+typedef struct { Tok* toks; int count; int parsed; } LoadedToks;
+static LoadedToks g_loaded_toks[MAX_LOADED];
 
-static NameKind name_kind_in(const Parser* p, const char* name, const Tok** init) {
-    const Tok* t = p->tokens;
+// What a name is in the tokens of a file, for the message of a constant
+// expression that uses it. A parameter is a name followed by ':' directly in the
+// parentheses of a fn. init is the integer of `let name = <integer>;` or
+// `let name: T = <integer>;`, when it is one; at is the name in its declaration.
+typedef enum { NAME_UNDECLARED, NAME_VARIABLE, NAME_FUNCTION, NAME_TYPE } NameKind;
+typedef struct { NameKind kind; const Tok* init; const Tok* at; const char* file; } NameInfo;
+
+static NameKind name_kind_in(const Tok* t, int count, const char* name, NameInfo* ni) {
     int depth = 0, params = 0;
-    *init = NULL;
-    for (int i = 0; i < p->count; i++) {
+    for (int i = 0; i < count; i++) {
         if (!tok_word(t[i], name) || i == 0) {
             if (t[i].t == T_FN) params = 1;
             else if (t[i].t == T_LPAREN && params) depth++;
             else if (t[i].t == T_RPAREN && params && --depth == 0) params = 0;
             continue;
         }
+        ni->at = &t[i];
         if (t[i - 1].t == T_LET || (tok_word(t[i - 1], "volatile") && i > 1 && t[i - 2].t == T_LET)) {
             int j = i + 1;
-            if (j < p->count && t[j].t == T_COLON)
-                while (j < p->count && t[j].t != T_EQ && t[j].t != T_SEMI) j++;
-            if (j + 2 < p->count && t[j].t == T_EQ && t[j + 1].t == T_NUM && t[j + 2].t == T_SEMI)
-                *init = &t[j + 1];
+            if (j < count && t[j].t == T_COLON)
+                while (j < count && t[j].t != T_EQ && t[j].t != T_SEMI) j++;
+            if (j + 2 < count && t[j].t == T_EQ && t[j + 1].t == T_NUM && t[j + 2].t == T_SEMI)
+                ni->init = &t[j + 1];
             return NAME_VARIABLE;
         }
         if (t[i - 1].t == T_FOR) return NAME_VARIABLE;
-        if (params && depth == 1 && i + 1 < p->count && t[i + 1].t == T_COLON &&
+        if (params && depth == 1 && i + 1 < count && t[i + 1].t == T_COLON &&
             (t[i - 1].t == T_LPAREN || t[i - 1].t == T_COMMA))
             return NAME_VARIABLE;
         if (t[i - 1].t == T_FN) return NAME_FUNCTION;
         if (t[i - 1].t == T_STRUCT || tok_word(t[i - 1], "enum")) return NAME_TYPE;
     }
+    ni->at = NULL;
     return NAME_UNDECLARED;
+}
+
+// What a name is in the files of this compilation: the file of the message
+// first, then the others in the order they were loaded (before 0.45.11 only
+// that file, so a variable of another file was "not declared").
+static NameInfo name_info(const char* name) {
+    NameInfo ni = { NAME_UNDECLARED, NULL, NULL, NULL };
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < g_nloaded; i++) {
+            if ((g_loaded[i].name == g_src_file) != (pass == 0)) continue;
+            ni.kind = name_kind_in(g_loaded_toks[i].toks, g_loaded_toks[i].count, name, &ni);
+            if (ni.kind != NAME_UNDECLARED) {
+                ni.file = g_loaded[i].name;
+                return ni;
+            }
+        }
+    }
+    return ni;
 }
 
 // The first token of an expression, for a message: an operator, a cast, an index
@@ -2129,7 +2152,7 @@ static const char* not_const_phrase(AstNode* n, char* buf, size_t len) {
 // The error of a constant integer (what: "the value of a constant", "an array
 // length"; rule: the same as a subject) whose part `stop` is not one, at that part:
 // what the name is, or that it is a call, and how to write it.
-static void diag_not_const(const Parser* p, const char* what, const char* rule, AstNode* stop) {
+static void diag_not_const(const char* what, const char* rule, AstNode* stop) {
     char buf[200];
     const char* nm = stop->name ? stop->name : "?";
     const char* only = "can use only integer literals and other consts";
@@ -2138,8 +2161,9 @@ static void diag_not_const(const Parser* p, const char* what, const char* rule, 
                    "declare it there with pub const %s = <integer>", what, stop->qual,
                    nm + strlen(stop->qual) + 2, stop->qual, nm + strlen(stop->qual) + 2);
     } else if (stop->type == AST_IDENT) {
-        const Tok* init;
-        switch (name_kind_in(p, nm, &init)) {
+        NameInfo ni = name_info(nm);
+        const Tok* init = ni.init;
+        switch (ni.kind) {
         case NAME_UNDECLARED:
             diag_error(stop->line, stop->col, "%s uses '%s', which is not declared; "
                        "declare it with const %s = <integer>", what, nm, nm);
@@ -2182,7 +2206,7 @@ static int parse_const_int(Parser* p, const char* what, const char* rule, long l
     int r = const_eval(e, v, &stop);
     if (r == 1) return 1;
     if (r == -1) diag_error(at.line, at.col, "%s divides by zero", what);
-    else if (r == 0) diag_not_const(p, what, rule, stop);
+    else if (r == 0) diag_not_const(what, rule, stop);
     return 0;
 }
 
@@ -5092,10 +5116,6 @@ static int import_active(const char* path) {
 }
 
 static void const_prescan(Tok* toks, int count, const char* file, const char* text);
-
-// The tokens of each file of g_loaded (same index), and whether it is parsed.
-typedef struct { Tok* toks; int count; int parsed; } LoadedToks;
-static LoadedToks g_loaded_toks[MAX_LOADED];
 
 // Reads and tokenizes a file once and registers its module-level constants
 // (const_prescan). The files on the command line are all loaded before the

@@ -1,0 +1,6 @@
+// The second of two files on one command (see tests/memfix/const_kind_a.lap).
+let limit: i64 = 40;
+
+fn seed() -> i64 { return 7; }
+
+struct Cell { v: i64, }

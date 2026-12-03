@@ -1,0 +1,12 @@
+// The first of two files on one command (0.45.11): tests/memfix/run.sh builds
+// `const_kind_a.lap const_kind_b.lap`, which must fail with the three errors of
+// tests/expected/memfix/const_kind.err. Each constant uses a name that only the second file
+// declares: a variable, a function and a type, and the message says which. Before 0.45.11 the
+// names were looked up in this file only, and each was "not declared; declare it with const".
+const LIMIT = limit + 1;
+const SEED = seed;
+const CELL = Cell;
+
+fn main() -> i64 {
+    return LIMIT + SEED + CELL;
+}
