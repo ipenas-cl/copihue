@@ -7633,9 +7633,10 @@ static VTy ty_named_int(int bits, int sg) {
 }
 
 // Width is the wider typed operand. Signed only when both are signed.
-// A bare literal adopts the other side when it fits; if it does not, or both
-// sides are literals, the operation stays i64 (folding and literal errors).
-// A shift uses the left operand only. 64-bit results stay i64.
+// A bare literal adopts the other side when it fits; if it does not, the
+// operation stays i64. Two literals are one literal (ty_binop), except a
+// division by zero, which stays i64. A shift uses the left operand only.
+// 64-bit results stay i64.
 static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
     if (shift) {
@@ -14085,7 +14086,8 @@ static char* index_elem_type(Codegen* cg, AstNode* base) {
     if (!et) et = ptr_field_elem(cg, base);
     if (!et) et = (char*)slice_operand_elem(cg, base);
     if (et) return et;
-    if (array_field(cg, base)) return array_field(cg, base)->type_name;
+    StructField* af = array_field(cg, base);
+    if (af) return af->type_name;
     if (base && base->type == AST_FIELD_ACCESS) {
         StructField* f = access_field(cg, base);
         if (!f || !f->type_name) return NULL;
@@ -24823,7 +24825,9 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
     if (!init || is_slice) return 0;
     if (!is_ptr && tn && enum_lookup(tn)) return 0;   // reported on its own
     if (is_array) {
+        int text = init->type == AST_STRING;      // its bytes go in as they are, as before
         if (array_init_refused(&gvar->children[0], gvar->name ? gvar->name : "?", gvar->array_size)) return 1;
+        if (text) return 0;
         init = gvar->children[0];
         for (int j = 0; j < init->child_count; j++) {
             char ew[240];
@@ -25668,7 +25672,8 @@ static const char* work_dir(void) {
     if (g_work_dir[0]) return g_work_dir;
     snprintf(g_work_dir, sizeof g_work_dir, "%s/.copihue-XXXXXX", g_work_base);
     if (!mkdtemp(g_work_dir)) {
-        fprintf(stderr, COMPILER_BIN ": error: cannot make a work directory in '%s': %s\n", g_work_base, strerror(errno));
+        fprintf(stderr, COMPILER_BIN ": error: cannot make a work directory in '%s', the directory of the output: %s; "
+                        "-o must name a file in a directory that exists and can be written\n", g_work_base, strerror(errno));
         exit(1);
     }
     atexit(work_dir_remove);

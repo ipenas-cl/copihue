@@ -4,6 +4,7 @@
 // has 0 in the rest; a local's rest is not set (this test does not read it).
 let gt: [u8; 6] = "abc";
 let gn: [i64; 4] = [7, 8];
+let gi: [i8; 3] = "é";
 let after: i64 = 77;
 
 fn show(v: i64) -> i64 {
@@ -31,5 +32,8 @@ fn main() -> i32 {
     let w: [i64; 2] = "z";
     show(w[0]);                      // 122: one element per byte, at the element's width
     show(w[1]);                      // 0
+    let li: [i8; 3] = "é";
+    show(gi[0] as i64);              // -61: the byte 0xC3 as it is, read as an i8
+    show(li[1] as i64);              // -87: 0xA9
     return 0;
 }
