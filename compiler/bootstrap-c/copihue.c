@@ -13915,13 +13915,18 @@ static AstNode* text_as_array_literal(AstNode* s) {
 // The initializer *slot of the array `name` of n elements, a local or a global let (0.45.16): an
 // array literal of at most n values, or a string, which becomes the literal of its bytes and a 0.
 // Fewer values than n are accepted: the rest of a global is 0, the rest of a local is what an
-// uninitialized local holds. Before, a global took more values than n (and reserved them) and a
-// local dropped a string. 1 when it is refused.
+// uninitialized local holds. Before, a global took more values than n (and reserved them), a local
+// evaluated anything else and dropped it, and a local dropped a string. 1 when it is refused.
 static int array_init_refused(AstNode** slot, const char* name, int n) {
     AstNode* init = *slot;
     int text = init->type == AST_STRING;
     if (text) *slot = init = text_as_array_literal(init);
-    if (init->type != AST_ARRAY_LITERAL) return 0;
+    if (init->type != AST_ARRAY_LITERAL) {
+        const char* example = n == 1 ? "[1]" : n == 2 ? "[1, 2]" : n == 3 ? "[1, 2, 3]" : "[1, 2, ...]";
+        diag_error(init->line, init->col, "'%s' is an array of %d element%s; initialize it with a literal such as %s, or assign its elements",
+                   name, n, n == 1 ? "" : "s", example);
+        return 1;
+    }
     if (n > 0 && init->child_count > n) {
         diag_error(init->line, init->col, "%d values for an array of %d elements%s", init->child_count, n,
                    text ? " (the bytes of the string and its final 0)" : "");
@@ -21396,12 +21401,8 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
 
             emit(cg, "    ; Array local: %s: [%s; %d] (%d bytes total)\n", n->name, n->value ? n->value : "i64", n->array_size, total_size);
 
-            if (n->child_count > 0 && !array_init_refused(&n->children[0], n->name, n->array_size)) {
-                if (n->children[0]->type == AST_ARRAY_LITERAL)
-                    gen_array_literal_into(cg, n->children[0], &cg->symtab->symbols[cg->symtab->count - 1]);
-                else
-                    gen_expr(cg, n->children[0]);
-            }
+            if (n->child_count > 0 && !array_init_refused(&n->children[0], n->name, n->array_size))
+                gen_array_literal_into(cg, n->children[0], &cg->symtab->symbols[cg->symtab->count - 1]);
             return;
         }
 
@@ -24817,11 +24818,6 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
     if (is_array) {
         if (array_init_refused(&gvar->children[0], gvar->name ? gvar->name : "?", gvar->array_size)) return 1;
         init = gvar->children[0];
-        if (init->type != AST_ARRAY_LITERAL) {
-            diag_error(init->line ? init->line : gvar->line, init->line ? init->col : gvar->col,
-                       "the initializer of global '%s' must be an array literal or a string", gvar->name ? gvar->name : "?");
-            return 1;
-        }
         for (int j = 0; j < init->child_count; j++) {
             char ew[240];
             snprintf(ew, sizeof ew, "element %d of the initializer of global '%s'", j,
