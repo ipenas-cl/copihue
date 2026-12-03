@@ -1,9 +1,9 @@
 // Flat kernel at 0x8000 for QEMU (0.45.12), with and without --checked: arrays whose length is the
 // size of Hdr, which is declared at the end of the file: a local, a global and a field, and a const.
 // Pkt holds Frame and Hdr by value, both declared below it. Each array is filled to its last byte,
-// and the value declared after it must be untouched: the length is the real size. COM1 says MEMOK,
-// or FAIL and the number of the first check that failed. Before 0.45.12 the lengths did not compile
-// ("'Hdr' is declared further down").
+// and the value declared after it must be untouched: the length is the real size. sizeof(*u8),
+// sizeof(**Hdr) and sizeof(*Pkt) are 8. COM1 says MEMOK, or FAIL and the number of the first check
+// that failed. Before 0.45.12 the lengths did not compile ("'Hdr' is declared further down").
 
 const HDR = sizeof(Hdr);
 const ID_AT = offsetof(Hdr, id);
@@ -65,6 +65,7 @@ fn kmain() -> i64 {
     check(3, (&buf[15] as i64) - (&buf[0] as i64) == 15 && buf[0] == 255 && buf[15] == 255);
     check(4, g_after == 85 && g_buf[15] == 255);
     check(5, p.f.tail == 1234 && p.h.id == 77 && p.f.head[15] == 255);
+    check(6, sizeof(*u8) == 8 && sizeof(**Hdr) == 8 && sizeof(*Pkt) == 8);
 
     if (bad == 0) {
         serial_putc(77);

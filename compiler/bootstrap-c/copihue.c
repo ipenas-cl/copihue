@@ -2134,50 +2134,61 @@ typedef struct { Tok* toks; int count; int parsed; } LoadedToks;
 static LoadedToks g_loaded_toks[MAX_LOADED];
 
 // What a name is in the tokens of a file, for the message of a constant
-// expression that uses it. A parameter is a name followed by ':' directly in the
-// parentheses of a fn. init is the integer of `let name = <integer>;` or
+// expression that uses it: its first declaration, or its first one of kind
+// `want` (NAME_UNDECLARED: any). A parameter is a name followed by ':' directly
+// in the parentheses of a fn. init is the integer of `let name = <integer>;` or
 // `let name: T = <integer>;`, when it is one; at is the name in its declaration.
 typedef enum { NAME_UNDECLARED, NAME_VARIABLE, NAME_FUNCTION, NAME_TYPE } NameKind;
 typedef struct { NameKind kind; const Tok* init; const Tok* at; const char* file; } NameInfo;
 
-static NameKind name_kind_in(const Tok* t, int count, const char* name, NameInfo* ni) {
+static NameKind name_kind_in(const Tok* t, int count, const char* name, NameKind want, NameInfo* ni) {
     int depth = 0, params = 0;
     for (int i = 0; i < count; i++) {
+        NameKind k = NAME_UNDECLARED;
+        const Tok* init = NULL;
         if (!tok_word(t[i], name) || i == 0) {
             if (t[i].t == T_FN) params = 1;
             else if (t[i].t == T_LPAREN && params) depth++;
             else if (t[i].t == T_RPAREN && params && --depth == 0) params = 0;
             continue;
         }
-        ni->at = &t[i];
         if (t[i - 1].t == T_LET || (tok_word(t[i - 1], "volatile") && i > 1 && t[i - 2].t == T_LET)) {
             int j = i + 1;
             if (j < count && t[j].t == T_COLON)
                 while (j < count && t[j].t != T_EQ && t[j].t != T_SEMI) j++;
             if (j + 2 < count && t[j].t == T_EQ && t[j + 1].t == T_NUM && t[j + 2].t == T_SEMI)
-                ni->init = &t[j + 1];
-            return NAME_VARIABLE;
+                init = &t[j + 1];
+            k = NAME_VARIABLE;
+        } else if (t[i - 1].t == T_FOR) {
+            k = NAME_VARIABLE;
+        } else if (params && depth == 1 && i + 1 < count && t[i + 1].t == T_COLON &&
+                   (t[i - 1].t == T_LPAREN || t[i - 1].t == T_COMMA)) {
+            k = NAME_VARIABLE;
+        } else if (t[i - 1].t == T_FN) {
+            k = NAME_FUNCTION;
+        } else if (t[i - 1].t == T_STRUCT || tok_word(t[i - 1], "enum")) {
+            k = NAME_TYPE;
         }
-        if (t[i - 1].t == T_FOR) return NAME_VARIABLE;
-        if (params && depth == 1 && i + 1 < count && t[i + 1].t == T_COLON &&
-            (t[i - 1].t == T_LPAREN || t[i - 1].t == T_COMMA))
-            return NAME_VARIABLE;
-        if (t[i - 1].t == T_FN) return NAME_FUNCTION;
-        if (t[i - 1].t == T_STRUCT || tok_word(t[i - 1], "enum")) return NAME_TYPE;
+        if (k != NAME_UNDECLARED && (want == NAME_UNDECLARED || k == want)) {
+            ni->at = &t[i];
+            ni->init = init;
+            return k;
+        }
     }
     ni->at = NULL;
     return NAME_UNDECLARED;
 }
 
-// What a name is in the files of this compilation: the file of the message
-// first, then the others in the order they were loaded (before 0.45.11 only
-// that file, so a variable of another file was "not declared").
-static NameInfo name_info(const char* name) {
+// What a name is in the files of this compilation (want: see name_kind_in):
+// the file of the message first, then the others in the order they were loaded
+// (before 0.45.11 only that file, so a variable of another file was "not
+// declared").
+static NameInfo name_info(const char* name, NameKind want) {
     NameInfo ni = { NAME_UNDECLARED, NULL, NULL, NULL };
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < g_nloaded; i++) {
             if ((g_loaded[i].name == g_src_file) != (pass == 0)) continue;
-            ni.kind = name_kind_in(g_loaded_toks[i].toks, g_loaded_toks[i].count, name, &ni);
+            ni.kind = name_kind_in(g_loaded_toks[i].toks, g_loaded_toks[i].count, name, want, &ni);
             if (ni.kind != NAME_UNDECLARED) {
                 ni.file = g_loaded[i].name;
                 return ni;
@@ -2381,7 +2392,7 @@ static int fold_cycle(int k, AstNode* at, const char* closing) {
 // 1 with *size; CONST_USES_BAD when its error is already reported; CONST_NOT_YET
 // while it cannot be laid out yet (type_measure); 0 when it is not a type.
 static int const_type_size(const char* name, long long* size, const char** key, AstNode* at) {
-    int named = name[0] != '[' && !builtin_type_name(name);   // an array is spelled [T; N]
+    int named = name[0] != '[' && name[0] != '*' && !builtin_type_name(name);   // [T; N], *T
     const char* keys[2] = { g_file_mod && named ? link_sym(g_file_mod, name) : NULL, name };
     for (int i = 0; i < 2; i++) {
         int sz, r;
@@ -2603,7 +2614,7 @@ static void diag_size_not_const(const char* what, AstNode* call) {
     else if (key)
         diag_error(call->line, call->col, "%s uses %s, and '%s' is not a struct; offsetof "
                    "takes a struct and one of its fields", what, label, tn);
-    else if ((kind = name_info(ty->name).kind) == NAME_TYPE)
+    else if ((kind = name_info(ty->name, NAME_UNDECLARED).kind) == NAME_TYPE)
         diag_error(call->line, call->col, "%s uses %s, and '%s' has no layout of its own; give a "
                    "generic type its arguments (%s(%s<i64>))", what, label, tn, call->name, tn);
     else
@@ -2629,7 +2640,7 @@ static void diag_not_const(const char* what, AstNode* stop) {
         diag_error(stop->line, stop->col, "%s uses '%s', which is a bool; " CONST_PARTS ": write %d",
                    what, nm, nm[0] == 't');
     } else if (stop->type == AST_IDENT) {
-        NameInfo ni = name_info(nm);
+        NameInfo ni = name_info(nm, NAME_UNDECLARED);
         switch (ni.kind) {
         case NAME_UNDECLARED:
             diag_error(stop->line, stop->col, "%s uses '%s', which is not declared; "
@@ -2805,13 +2816,13 @@ static int is_tparse(const char* s) {
 
 static int pattern_mentions(const char* m, const char* param);
 
-// The type parameter of the generic being read that type `name` uses (T in T,
-// *T, [T; 4], Box$1$T), or NULL.
+// The type parameter of the generic being read whose size type `name` needs
+// (T in T, [T; 4], Box$1$T; not in *T, a pointer), or NULL.
 static const char* tparam_in(const char* name) {
     char inner[256];
     int n;
     if (name[0] == '[' && parse_one_array(name, inner, (int)sizeof inner, &n)) return tparam_in(inner);
-    while (*name == '*') name++;
+    if (name[0] == '*') return NULL;
     for (int i = 0; i < g_ntparse; i++)
         if (g_tparse_names[i] && pattern_mentions(name, g_tparse_names[i])) return g_tparse_names[i];
     return NULL;
@@ -2880,6 +2891,37 @@ static int generic_type_ahead(Parser* p, TokType follow) {
     fake.pos = i;
     fake.split_shr = 0;
     return type_arg_follow(&fake, follow);
+}
+
+static TypeDecl* type_decl_named(const char* key);
+
+// At the `*` of sizeof(*...): 1 when the stars are followed by a type and `)`
+// (sizeof(*u8), sizeof(**i64), sizeof(*Point), sizeof(*Box<i64>)), which is
+// the size of a pointer (0.45.12); 0 when not, so sizeof(*p) of a variable p
+// stays what it was (the value p points to). A name declared as a type and as
+// a variable is refused, with how to write each: 2.
+static int pointer_type_ahead(Parser* p) {
+    int i = p->pos, type, var;
+    Parser at;
+    char* name;
+    while (i < p->count && (p->tokens[i].t == T_STAR || p->tokens[i].t == T_MUT ||
+                            tok_word(p->tokens[i], "volatile")))
+        i++;
+    if (i + 1 >= p->count || p->tokens[i].t != T_IDENT) return 0;
+    at = *p;
+    at.pos = i;
+    if (generic_type_ahead(&at, T_RPAREN)) return 1;
+    if (p->tokens[i + 1].t != T_RPAREN) return 0;
+    name = strndup(p->tokens[i].s, p->tokens[i].len);
+    type = builtin_type_name(name) || is_tparse(name) || type_decl_named(link_sym(g_file_mod, name)) ||
+           type_decl_named(name);
+    var = name_info(name, NAME_VARIABLE).kind == NAME_VARIABLE;
+    if (type && var)
+        diag_error(p->tokens[i].line, p->tokens[i].col, "sizeof(*%s) is ambiguous: '%s' is a type and "
+                   "also a variable; write sizeof(*u8) for the size of a pointer (every pointer is 8 "
+                   "bytes), or sizeof(T) with T the type that the variable points to", name, name);
+    free(name);
+    return type ? 1 + var : 0;
 }
 
 // `p$ty` / `pv$ty` are pointers. `p$1$i32` is the struct `p` with one argument:
@@ -3543,11 +3585,12 @@ AstNode* parse_primary(Parser* p) {
             return struct_lit;
         }
 
-        // Function call. `sizeof(Par<i32>)` and `sizeof([i64; 3])` (0.45.11; before,
-        // "expected ',', found ';'") parse the argument as a type.
+        // Function call. `sizeof(Par<i32>)`, `sizeof([i64; 3])` (0.45.11; before,
+        // "expected ',', found ';'") and `sizeof(*u8)` (0.45.12) parse the argument
+        // as a type.
         if (as_call || check_tok(p, T_LPAREN)) {
             AstNode* call = ast_new(AST_CALL);
-            int sizeof_ty;
+            int sizeof_ty, ptr = 0;
             call->name = strndup(t.s, t.len);
             call->qual = qual;
             if (ngargs) {
@@ -3557,16 +3600,21 @@ AstNode* parse_primary(Parser* p) {
                 ngargs = 0;
             }
             advance_tok(p);
+            if (!qual && call->name && !strcmp(call->name, "sizeof") && check_tok(p, T_STAR))
+                ptr = pointer_type_ahead(p);
             sizeof_ty = !qual && call->name &&
                         (!strcmp(call->name, "sizeof") || !strcmp(call->name, "offsetof")) &&
-                        (generic_type_ahead(p, T_RPAREN) || generic_type_ahead(p, T_COMMA) ||
+                        (generic_type_ahead(p, T_RPAREN) || generic_type_ahead(p, T_COMMA) || ptr ||
                          (!strcmp(call->name, "sizeof") && check_tok(p, T_LBRACKET)));
             if (sizeof_ty) {
                 TypeSpec ts = parse_type(p);
                 AstNode* id = ast_new(AST_IDENT);
-                id->name = ts.is_array ? type_spec_name(ts) : ts.base_type ? ts.base_type : strdup("");
+                id->name = ts.is_array || ts.is_pointer ? type_spec_name(ts)
+                         : ts.base_type ? ts.base_type : strdup("");
                 if (ts.is_slice) id->struct_type = strdup("__slice__");
-                if (ts.bad) call->flags |= AF_BAD;   // [[T; M]; N]: refused once, by parse_type
+                // [[T; M]; N] (parse_type) and sizeof(*Point) of a name that is also a
+                // variable (pointer_type_ahead) are refused once.
+                if (ts.bad || ptr == 2) call->flags |= AF_BAD;
                 ast_add(call, id);
                 if (match_tok(p, T_COMMA)) {
                     while (!check_tok(p, T_RPAREN) && !check_tok(p, T_EOF)) {

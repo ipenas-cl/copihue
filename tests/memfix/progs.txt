@@ -83,3 +83,4 @@ tests/lang/sizeof_array.lap
 tests/lang/size_order.lap
 tests/lang/size_nested.lap
 tests/lang/size_generic.lap
+tests/lang/sizeof_ptr.lap

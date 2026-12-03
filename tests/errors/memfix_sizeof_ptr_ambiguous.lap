@@ -1,0 +1,13 @@
+// sizeof(*Point) where Point is a struct and also a parameter (0.45.12): it could be the size of a
+// pointer to Point (8) or the size of what the parameter points to. Neither is chosen in silence:
+// one error that says how to write each. With 0.45.11 it was read as the value the parameter points
+// to, and that sizeof was "sizeof() has no size for this type".
+struct Point { x: i64, y: i64, }
+
+fn width(Point: *i64) -> i64 {
+    return sizeof(*Point);
+}
+
+fn main() -> i64 {
+    return 0;
+}
