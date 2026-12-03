@@ -1,0 +1,209 @@
+// Flat kernel at 0x8000 for QEMU (0.45.17), with and without --checked: what stays allowed next to
+// the rules of 0.45.17, the checks of tests/lang/frame_store_ok.lap, struct_value_ok.lap and
+// let_discard.lap, which need Linux to run. A struct by value as an argument, a destination and a
+// return; a comparison field by field; &a == &b; `let _ = f();` repeated; a Result by match and
+// `?`; &local given to a function that reads it, a pointer to a global stored and returned, a
+// parameter's pointer stored through another. COM1 says MEMOK, or FAIL and the number of the
+// first check that failed.
+
+enum Result<T, E> { Ok(T), Err(E) }
+struct P { x: i64, y: i64 }
+struct H { p: P, k: i64 }
+struct Node { v: i64, next: *Node }
+
+let bad: i64 = 0;
+let calls: i64 = 0;
+let gint: i64 = 5;
+let gp: *i64 = 0;
+let gpv: P;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn sum(p: P) -> i64 {
+    return p.x + p.y;
+}
+
+fn swapped(p: P) -> P {
+    let r: P = P { x: p.y, y: p.x };
+    return r;
+}
+
+fn same(a: P, b: P) -> i64 {
+    return a.x == b.x && a.y == b.y;
+}
+
+fn result(n: i64) -> Result<i64, i64> {
+    calls = calls + 1;
+    if (n > 3) { return Result<i64, i64>::Err(n); }
+    return Result<i64, i64>::Ok(n * 10);
+}
+
+fn both(n: i64) -> Result<i64, i64> {
+    let a = result(n)?;
+    let b = result(n + 1)?;
+    return Result<i64, i64>::Ok(a + b);
+}
+
+fn value(r: Result<i64, i64>) -> i64 {
+    return match r { Ok(v) => v, Err(e) => 0 - e };
+}
+
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn peek(p: *i64) -> i64 {
+    return *p + 1;
+}
+
+fn global_ptr() -> *i64 {
+    let q: *i64 = &gint;
+    return q;
+}
+
+fn link(out: *Node, other: *Node) {
+    out.next = other;
+}
+
+fn point_global(out: **i64) {
+    *out = &gint;
+    gp = &gint;
+}
+
+fn values() -> i64 {
+    let a: P = P { x: 3, y: 4 };
+    let b: P = a;
+    check(1, sum(a) == 7);
+    check(2, same(a, b) == 1);
+    check(3, (&a == &b) == 0);
+    let c: P = swapped(a);
+    check(4, c.x * 10 + c.y == 43 && same(a, c) == 0);
+    b = c;
+    let h: H;
+    h.p = a;
+    h.k = 5;
+    gpv = h.p;
+    check(5, b.x == 4 && gpv.y + h.k == 9);
+    let arr: [P; 2];
+    arr[1] = c;
+    let q: *P = &arr[1];
+    let d: P = *q;
+    check(6, sum(arr[1]) == 7 && q == &arr[1] && q != 0 && d.x == c.x && d.y == c.y);
+    check(7, sizeof(a) == 16);
+    return 0;
+}
+
+fn discards() -> i64 {
+    let _ = result(5);
+    let _ = result(1);
+    check(8, calls == 2);
+    let x: i64 = 7;
+    let _ = bump(&x);
+    let _ = bump(&x);
+    check(9, x == 9);
+    check(10, value(result(2)) == 20 && value(result(9)) == 0 - 9);
+    check(11, value(both(1)) == 30 && value(both(3)) == 0 - 4);
+    return 0;
+}
+
+fn pointers() -> i64 {
+    let x: i64 = 41;
+    check(12, peek(&x) == 42);
+    let g: *i64 = global_ptr();
+    check(13, *g == 5);
+    let m: Node;
+    let n: Node;
+    m.v = 10;
+    n.v = 20;
+    link(&m, &n);
+    check(14, m.next.v == 20);
+    let p: *i64 = 0;
+    point_global(&p);
+    check(15, *p + *gp == 10);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    values();
+    discards();
+    pointers();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

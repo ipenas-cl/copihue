@@ -1013,6 +1013,15 @@ static Variant* variant_by_name(EnumType* e, const char* name) {
     return NULL;
 }
 
+// An enum with variants Ok(T) and Err(E), one field each: what `?` takes and
+// what a call statement may not drop (R3). The test is the shape, not the
+// name Result (DESIGN_ERRORS).
+static int result_shaped(EnumType* e) {
+    Variant* ok = variant_by_name(e, "Ok");
+    Variant* er = variant_by_name(e, "Err");
+    return ok && er && ok->field_count == 1 && er->field_count == 1;
+}
+
 // Bindings of the match arm currently being typed. expr_ty reads them before
 // the real symbols exist. Cleared before the arm body is generated.
 #define ENUM_BIND_MAX 32
@@ -1222,6 +1231,8 @@ static const char* g_index_dest;
 // store, fence, or pause does not clear rax. A nested call is a different
 // node and still returns its value.
 static AstNode* g_stmt_expr;
+// The call of `let _ = f(...);`, dropped on purpose (gen_discard; R3, 0.45.17).
+static AstNode* g_let_discard;
 static int g_index_hit;
 
 // Cold copies of the hosted bounds trap, emitted after the function's ret
@@ -10488,6 +10499,10 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
             }
             if (fn && (fn->flags & AF_OWN) && g_stmt_expr == n)
                 diag_error(n->line, n->col, "an owning pointer must be moved into 'own *T'");
+            if (g_stmt_expr == n && g_let_discard != n && !(fn->is_pointer & 1) && fn->value &&
+                result_shaped(enum_lookup(fn->value)))
+                diag_error(n->line, n->col, "the result of '%s' is discarded; match it, use '?', "
+                           "or write 'let _ = %s(...);' to drop it on purpose", n->name, n->name);
         }
     }
     if (call_is_ms64(cg, n, indirect)) {
@@ -17065,7 +17080,6 @@ static char* try_show(const char* t) {
 /* `?` is a match on Ok/Err. The Err arm returns the function's Err. The
  * payload types have to be the same string the enum layout stored. */
 static int try_shape_ok(AstNode* n, EnumType* src) {
-    Variant* ok;
     Variant* er;
     Variant* rer;
     EnumType* ret;
@@ -17075,14 +17089,13 @@ static int try_shape_ok(AstNode* n, EnumType* src) {
     char* dd;
     char* name;
     if (!n || !src) return 0;
-    ok = variant_by_name(src, "Ok");
-    er = variant_by_name(src, "Err");
-    if (!ok || !er || ok->field_count != 1 || er->field_count != 1) {
+    if (!result_shaped(src)) {
         name = demangle_disp(src->name);
         diag_error(n->line, n->col, "'?' needs variants Ok(T) and Err(E) on '%s'", name);
         free(name);
         return 0;
     }
+    er = variant_by_name(src, "Err");
     ret = (n->value) ? enum_lookup(n->value) : NULL;
     rer = ret ? variant_by_name(ret, "Err") : NULL;
     st = er->fields[0].type_name ? er->fields[0].type_name : "";
@@ -21445,6 +21458,26 @@ static void emit_acc_plus_rax(Codegen* cg) {
     if (g_tail_bits < 64) emit_width_trunc(cg, g_tail_bits, g_tail_sg);
 }
 
+// `let _ = e;` with no type (0.45.17, DESIGN_SECURITY R3): e is evaluated and
+// its value dropped on purpose. No name is declared, so it can be repeated
+// and `_` is not a variable after it.
+static int let_discards(AstNode* n) {
+    return n->type == AST_LET && n->name && !strcmp(n->name, "_") && n->child_count == 1 &&
+           !n->value && !n->is_pointer && !n->struct_type;
+}
+
+// e of `let _ = e;`: a call is generated as a call statement (an enum or a
+// struct result goes to a temporary, as when it stands alone), and dropping a
+// Result there is not an error (gen_user_call).
+static void gen_discard(Codegen* cg, AstNode* e) {
+    AstNode* prev_stmt = g_stmt_expr;
+    AstNode* prev_discard = g_let_discard;
+    if (e->type == AST_CALL) g_stmt_expr = g_let_discard = e;
+    gen_expr(cg, e);
+    g_stmt_expr = prev_stmt;
+    g_let_discard = prev_discard;
+}
+
 static void gen_stmt_node(Codegen* cg, AstNode* n) {
     if (!n) return;  // Null safety
     lower_stmt(cg, n);
@@ -21608,6 +21641,10 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         else
             emit_hosted_epilogue(cg);
     } else if (n->type == AST_LET) {
+        if (let_discards(n)) {
+            gen_discard(cg, n->children[0]);
+            return;
+        }
         if (n->name && symtab_redeclared(cg->symtab, n->name)) {
             diag_error(n->line, n->col, "redeclaration of '%s' in the same block", n->name);
             return;

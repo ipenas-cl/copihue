@@ -1,0 +1,48 @@
+// `let _ = e;` drops a value on purpose (0.45.17, DESIGN_SECURITY R3): e runs, no name is declared,
+// and it can be repeated in one block. A Result used by match or `?` stays as before. With 0.45.16
+// the second `let _` was "redeclaration of '_' in the same block". Each value on its line.
+enum Result<T, E> { Ok(T), Err(E) }
+
+let calls: i64 = 0;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn check(n: i64) -> Result<i64, i64> {
+    calls = calls + 1;
+    if (n > 3) { return Result<i64, i64>::Err(n); }
+    return Result<i64, i64>::Ok(n * 10);
+}
+
+fn both(n: i64) -> Result<i64, i64> {
+    let a = check(n)?;
+    let b = check(n + 1)?;
+    return Result<i64, i64>::Ok(a + b);
+}
+
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn value(r: Result<i64, i64>) -> i64 {
+    return match r { Ok(v) => v, Err(e) => 0 - e };
+}
+
+fn main() -> i32 {
+    let _ = check(5);
+    let _ = check(1);
+    show(calls);                    // 2: both calls ran
+    let x: i64 = 7;
+    let _ = bump(&x);
+    let _ = bump(&x);
+    show(x);                        // 9
+    show(value(check(2)));          // 20
+    show(value(check(9)));          // -9
+    show(value(both(1)));           // 30
+    show(value(both(3)));           // -4
+    return 0;
+}

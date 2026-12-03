@@ -1,0 +1,27 @@
+// A call whose result is an enum with Ok(T) and Err(E) (the shape `?` takes, whatever its name)
+// cannot be a statement on its own (0.45.17, DESIGN_SECURITY R3): the error would be lost. 0.45.16
+// compiled these. Match it, use '?', or write `let _ = f(...);` to drop it on purpose. Another
+// enum is not under this rule yet (open question 3 of DESIGN_SECURITY).
+enum Result<T, E> { Ok(T), Err(E) }
+enum Status { Ok(i64), Err(i64), Busy }
+
+fn check(n: i64) -> Result<i64, i64> {
+    if (n > 3) { return Result<i64, i64>::Err(n); }
+    return Result<i64, i64>::Ok(n);
+}
+
+fn poll(n: i64) -> Status {
+    if (n > 0) { return Status::Busy; }
+    return Status::Ok(n);
+}
+
+fn twice(n: i64) -> i64 {
+    check(n);
+    poll(n);
+    if (n > 1) { check(n + 1); }
+    return n;
+}
+
+fn main() -> i32 {
+    return 0;
+}
