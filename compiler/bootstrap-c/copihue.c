@@ -21479,6 +21479,21 @@ static void gen_discard(Codegen* cg, AstNode* e) {
     g_let_discard = prev_discard;
 }
 
+// An expression other than a call or an assignment standing as a statement
+// (`bump(&x) + 1;`, `-f();`, `a[f()];`, `x;`). Its value is dropped and its
+// operands are evaluated, as in `let _ = e;` (hallazgo 84: before 0.45.18
+// nothing of it was generated, not even its calls).
+static int drops_value(const AstNode* n) {
+    switch (n->type) {
+    case AST_IDENT: case AST_NUMBER: case AST_STRING: case AST_BINOP: case AST_COMPARE:
+    case AST_LOGICAL: case AST_UNARY: case AST_DEREF: case AST_ADDR_OF: case AST_CAST:
+    case AST_INDEX: case AST_FIELD_ACCESS: case AST_STRUCT_LITERAL: case AST_ARRAY_LITERAL:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static void gen_stmt_node(Codegen* cg, AstNode* n) {
     if (!n) return;  // Null safety
     lower_stmt(cg, n);
@@ -22099,6 +22114,8 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         if (n->type == AST_CALL) g_stmt_expr = n;
         gen_expr(cg, n);
         g_stmt_expr = prev_stmt;
+    } else if (drops_value(n)) {
+        gen_discard(cg, n);
     }
 }
 

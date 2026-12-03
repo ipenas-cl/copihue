@@ -1,0 +1,13 @@
+tests/errors/memfix_expr_stmt.lap:12:5: error: use of undeclared variable 'nope'
+     12 |     nope + 1;
+        |     ^
+tests/errors/memfix_expr_stmt.lap:13:16: error: unknown function 'missing'
+     13 |     bump(&n) + missing(2);
+        |                ^
+tests/errors/memfix_expr_stmt.lap:14:11: error: argument 1 of 'bump': expected *i64, found i64
+     14 |     -bump(n);
+        |           ^
+tests/errors/memfix_expr_stmt.lap:15:5: error: an array literal is a value only in 'let a: [T; N] = [...]'; declare the array first
+     15 |     [bump(&n), 2];
+        |     ^
+4 errors, compilation failed

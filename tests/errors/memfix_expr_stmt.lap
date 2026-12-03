@@ -1,0 +1,17 @@
+// A statement that is an expression is generated since 0.45.18 (hallazgo 84), so what is wrong in
+// it is reported, as in `let _ = e;`. With 0.45.17 nothing of it was generated and each line here
+// compiled without a message.
+
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn main() -> i64 {
+    let n: i64 = 0;
+    nope + 1;
+    bump(&n) + missing(2);
+    -bump(n);
+    [bump(&n), 2];
+    return n;
+}
