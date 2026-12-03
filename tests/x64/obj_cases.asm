@@ -148,3 +148,24 @@ global d1
 d1: dq f1
 align 64
 d2: dq f2
+;---
+; 10. Symbols named like nasm words, written $name (0.45.15): the symbol is the name without the $
+section .text
+extern $byte
+extern $rax
+global $at
+global $struc
+$at:
+    call $byte
+    call $rax
+    call $struc
+    mov rax, [$rel]
+    mov [$rel + 8], rax
+    lea rax, [rel $rel]
+    mov rcx, $at
+    jmp $at
+$struc:
+    ret
+section .data
+$rel: dq 1, $at, $byte
+    dd $struc

@@ -1,0 +1,55 @@
+// Functions, globals and labels named like a nasm word: a macro (at, struc), a
+// size (byte, dword), an operator (rel, abs, seg), a directive (section, global,
+// times, default, org), a register (rax, gs). The assembly writes them $at, which
+// nasm and the built-in assembler read as the symbol `at` (0.45.15). Before,
+// --nasm refused all of them, and the built-in assembler fell back to nasm for
+// byte and dword.
+let rel: i64 = 3;
+let seg: [i64; 4];
+let gs: i64 = 10;
+let default: i64;
+
+fn at(i: i64) -> i64 { return i + 1; }
+fn struc(i: i64) -> i64 { return i + 2; }
+fn byte(i: i64) -> i64 { return i + 3; }
+fn dword(i: i64) -> i64 { return i + 4; }
+fn abs(i: i64) -> i64 {
+    if (i < 0) { return 0 - i; }
+    return i;
+}
+fn section(i: i64) -> i64 { return i * 2; }
+fn global(i: i64) -> i64 { return i * 3; }
+fn times(i: i64) -> i64 { return i * 4; }
+fn org(i: i64) -> i64 { return i * 5; }
+fn rax(i: i64) -> i64 { return i * 6; }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn main() -> i32 {
+    show(at(4));                     // 5
+    show(struc(4));                  // 6
+    show(byte(4));                   // 7
+    show(dword(4));                  // 8
+    show(abs(0 - 9));                // 9
+    show(section(5));                // 10
+    show(global(4));                 // 12
+    show(times(4));                  // 16
+    show(org(4));                    // 20
+    show(rax(4));                    // 24
+    rel = rel + 2;
+    show(rel);                       // 5
+    let i: i64 = 2;
+    seg[i] = 30;
+    seg[3] = seg[i] + 1;
+    show(seg[3]);                    // 31
+    show(gs);                        // 10
+    default = byte(dword(1));
+    show(default);                   // 8
+    let f: i64 = at as i64;
+    if (f != 0) { show(1); }         // 1: the address of at
+    return 0;
+}

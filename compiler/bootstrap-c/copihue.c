@@ -152,6 +152,105 @@ static const char* link_sym(const char* mod, const char* name) {
     return g_link_syms[g_nlink_syms++] = strdup(buf);
 }
 
+// A register name as nasm 3.02 reads it (lowercase): the legacy names, the
+// segment registers, r8-r31 with b/w/d, and the numbered families.
+static int nasm_register(const char* w) {
+    static const char* const fixed[] = {
+        "al", "ah", "ax", "eax", "rax", "bl", "bh", "bx", "ebx", "rbx", "cl", "ch", "cx", "ecx", "rcx",
+        "dl", "dh", "dx", "edx", "rdx", "spl", "sp", "esp", "rsp", "bpl", "bp", "ebp", "rbp",
+        "sil", "si", "esi", "rsi", "dil", "di", "edi", "rdi",
+        "cs", "ds", "es", "fs", "gs", "ss", "segr6", "segr7", NULL };
+    static const struct { const char* pre; int lo, hi; } fam[] = {
+        { "r", 8, 31 }, { "xmm", 0, 31 }, { "ymm", 0, 31 }, { "zmm", 0, 31 }, { "cr", 0, 31 },
+        { "dr", 0, 31 }, { "k", 0, 7 }, { "st", 0, 7 }, { "mm", 0, 7 }, { "tr", 0, 7 },
+        { "tmm", 0, 7 }, { "bnd", 0, 3 } };
+    for (int i = 0; fixed[i]; i++)
+        if (!strcmp(w, fixed[i])) return 1;
+    for (int i = 0; i < (int)(sizeof fam / sizeof fam[0]); i++) {
+        size_t pl = strlen(fam[i].pre);
+        const char* d = w + pl;
+        char* end;
+        long n;
+        if (strncmp(w, fam[i].pre, pl) || !isdigit((unsigned char)d[0]) || (d[0] == '0' && d[1])) continue;
+        n = strtol(d, &end, 10);
+        if (n < fam[i].lo || n > fam[i].hi) continue;
+        if (!*end || (fam[i].pre[0] == 'r' && !fam[i].pre[1] && (!strcmp(end, "b") || !strcmp(end, "w") ||
+                                                                 !strcmp(end, "d"))))
+            return 1;
+    }
+    return 0;
+}
+
+// A name nasm reads as one of its own words wherever a symbol goes, in any
+// case: a directive or standard macro (`at` and `struc` are macros, `org` a
+// directive of flat images), a size, an operator, an instruction prefix, a
+// register, or a predefined macro (`__LINE__`). Measured with nasm 3.02, -f
+// elf64 and -f bin: a function or global of one of these names does not
+// assemble, or warns (`ptr`, `use64`). Other names, mnemonics included
+// (`add`, `call`), assemble as they are.
+static int nasm_word(const char* name) {
+    static const char* const words[] = {
+        "at", "struc", "endstruc", "istruc", "iend", "align", "alignb", "sectalign", "section",
+        "segment", "absolute", "extern", "global", "common", "static", "required", "bits", "use16",
+        "use32", "use64", "default", "cpu", "float", "incbin", "org", "times", "osabi", "equ",
+        "byte", "word", "dword", "qword", "tword", "oword", "yword", "zword",
+        "seg", "wrt", "rel", "abs", "strict", "nosplit", "near", "far", "short", "to", "ptr",
+        "lock", "rep", "repe", "repne", "repz", "repnz", "o16", "o32", "o64", "a16", "a32", "a64",
+        "xacquire", "xrelease", "bnd", "nobnd", "wait", NULL };
+    char w[16];
+    size_t n = name ? strlen(name) : 0;
+    if (n > 4 && !strncmp(name, "__", 2) && !strcmp(name + n - 2, "__")) return 1;
+    if (!n || n >= sizeof w) return 0;
+    for (size_t i = 0; i <= n; i++) w[i] = (char)tolower((unsigned char)name[i]);
+    for (int i = 0; words[i]; i++)
+        if (!strcmp(w, words[i])) return 1;
+    return nasm_register(w);
+}
+
+// The spelling of the symbol `name` in the assembly: `$name` when it is a
+// nasm_word (0.45.15; before, such a function or global did not assemble),
+// else name. nasm and the built-in assembler read `$name` as the symbol
+// `name`, which is what the object and the ELF file hold.
+static const char* nasm_sym(const char* name) {
+    static char** made = NULL;
+    static int nmade = 0;
+    if (!name || !nasm_word(name)) return name;
+    for (int i = 0; i < nmade; i++)
+        if (!strcmp(made[i] + 1, name)) return made[i];
+    made = realloc(made, sizeof(char*) * (size_t)(nmade + 1));
+    made[nmade] = malloc(strlen(name) + 2);
+    made[nmade][0] = '$';
+    strcpy(made[nmade] + 1, name);
+    return made[nmade++];
+}
+
+// The operands of a data item (`dd gdt + 8, at`) with each name that is a
+// nasm_word written $name. Numbers and operators are copied. Freed by the caller.
+static char* nasm_text(const char* s) {
+    char* out = malloc(strlen(s) * 2 + 1);
+    size_t n = 0;
+    const char* p = s;
+    while (*p) {
+        const char* e = p;
+        if (isalpha((unsigned char)*p) || *p == '_') {
+            char* word;
+            while (isalnum((unsigned char)*e) || *e == '_') e++;
+            word = strndup(p, (size_t)(e - p));
+            if (nasm_word(word)) out[n++] = '$';
+            free(word);
+        } else if (isdigit((unsigned char)*p)) {
+            while (isalnum((unsigned char)*e)) e++;
+        } else {
+            e = p + 1;
+        }
+        memcpy(out + n, p, (size_t)(e - p));
+        n += (size_t)(e - p);
+        p = e;
+    }
+    out[n] = '\0';
+    return out;
+}
+
 // `mod__item` when `mod` is a module loaded in this compilation. The item
 // may itself contain underscores; the module name is the longest prefix
 // that is a real module and leaves a non-empty item.
@@ -1452,7 +1551,7 @@ void global_symtab_add_full(GlobalSymbolTable* gst, char* name, char* type_name,
     }
 
     GlobalVar* gv = &gst->vars[gst->count++];
-    gv->name = strdup(name);
+    gv->name = strdup(nasm_sym(name));
     gv->type_name = type_name ? strdup(type_name) : strdup("i64");
     gv->is_initialized = is_initialized;
     gv->init_value = init_value ? strdup(init_value) : NULL;
@@ -1490,8 +1589,10 @@ void global_symtab_add_full(GlobalSymbolTable* gst, char* name, char* type_name,
     }
 }
 
+// The global whose link name is name. Its name is that link name as the assembly spells it.
 static GlobalVar* global_exact(GlobalSymbolTable* gst, const char* name) {
     if (!gst || !name) return NULL;
+    name = nasm_sym(name);
     for (int i = 0; i < gst->count; i++) {
         if (gst->vars[i].name && !strcmp(gst->vars[i].name, name))
             return &gst->vars[i];
@@ -7074,19 +7175,27 @@ static AstNode* find_func(Codegen* cg, const char* name) {
     return hit;
 }
 
-static const char* func_nasm(AstNode* fn) {
+// The link name of a function (mod__item in a module), and its spelling in the assembly.
+static const char* func_link(AstNode* fn) {
     if (!fn || !fn->name) return "";
     if (!fn->mod) return fn->name;
     return link_sym(fn->mod, fn->name);
 }
 
+static const char* func_nasm(AstNode* fn) {
+    return nasm_sym(func_link(fn));
+}
+
+// A call, a jmp or an address of a name: a function, else a code label.
 static const char* call_nasm(Codegen* cg, AstNode* n) {
     AstNode* fn;
     if (!n || !n->name) return "";
     fn = find_func(cg, n->name);
     if (fn) return func_nasm(fn);
-    return n->name;
+    return nasm_sym(n->name);
 }
+
+static const char* target_nasm(Codegen* cg, AstNode* id);
 
 // ==== TYPES (0.31.0) ====
 // Assignments, call arguments, and `return` distinguish integers from pointers.
@@ -7649,7 +7758,7 @@ static int rests_on_bad(Codegen* cg, AstNode* e) {
             for (int i = 0; e->name && cg->program && i < cg->program->child_count; i++) {
                 AstNode* fn = cg->program->children[i];
                 if (fn->type == AST_FUNCTION && (fn->flags & AF_BAD) && fn->name &&
-                    (!strcmp(fn->name, e->name) || !strcmp(func_nasm(fn), e->name)))
+                    (!strcmp(fn->name, e->name) || !strcmp(func_link(fn), e->name)))
                     return 1;
             }
             return 0;
@@ -10523,7 +10632,7 @@ static int emit_ctx_r11(Codegen* cg, AstNode* e) {
         return 0;
     }
     if (take_addr && is_data_name(cg, id->name)) {
-        emit(cg, "    lea r11, [%s]\n", id->name);
+        emit(cg, "    lea r11, [%s]\n", target_nasm(cg, id));
         return 1;
     }
     return 0;
@@ -10604,7 +10713,7 @@ static int gen_label_addr(Codegen* cg, AstNode* n) {
     const char* name = n->children[0]->name;
     if (!is_code_label(cg, name) && !find_func(cg, name) && !is_data_name(cg, name))
         diag_error(n->line, n->col, "unknown label '%s'", name);
-    emit(cg, "    lea rax, [%s]\n", name);
+    emit(cg, "    lea rax, [%s]\n", target_nasm(cg, n->children[0]));
     return 1;
 }
 
@@ -11120,7 +11229,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             diag_error(n->line, n->col, "ljmp(selector, label) takes an integer selector and a label name");
             return 1;
         }
-        emit(cg, "    jmp %s:%s\n", n->children[0]->value, n->children[1]->name);
+        emit(cg, "    jmp %s:%s\n", n->children[0]->value, nasm_sym(n->children[1]->name));
         return 1;
     }
     if (!strcmp(f, "far_jump")) {
@@ -11757,9 +11866,14 @@ static int data_is(AstNode* d, const char* name) {
     return !strcmp(d->name, name) && !d->mod;
 }
 
-static const char* data_sym_of(AstNode* d) {
+// The link name of a data block (mod__item in a module), and its spelling in the assembly.
+static const char* data_link(AstNode* d) {
     if (!d || !d->name) return NULL;
     return d->mod ? link_sym(d->mod, d->name) : d->name;
+}
+
+static const char* data_sym_of(AstNode* d) {
+    return nasm_sym(data_link(d));
 }
 
 static const char* data_sym(Codegen* cg, const char* name) {
@@ -11788,18 +11902,21 @@ static int is_data_name(Codegen* cg, const char* name) {
     return 0;
 }
 
+// The symbol of a name used as an address: a data block, a function, or else
+// the name itself (a code label, a label inside a data block).
+static const char* target_nasm(Codegen* cg, AstNode* id) {
+    const char* ds = data_sym(cg, id->name);
+    return ds ? ds : call_nasm(cg, id);
+}
+
 // `&gdtr` or a bare `gdtr` when that name is a data label. NULL otherwise.
 static const char* addr_data_label(Codegen* cg, AstNode* e) {
     if (!e) return NULL;
-    if (e->type == AST_IDENT && is_data_name(cg, e->name)) {
-        const char* s = data_sym(cg, e->name);
-        return s ? s : e->name;
-    }
+    if (e->type == AST_IDENT && is_data_name(cg, e->name))
+        return target_nasm(cg, e);
     if (e->type == AST_ADDR_OF && e->child_count > 0 && e->children[0] &&
-        e->children[0]->type == AST_IDENT && is_data_name(cg, e->children[0]->name)) {
-        const char* s = data_sym(cg, e->children[0]->name);
-        return s ? s : e->children[0]->name;
-    }
+        e->children[0]->type == AST_IDENT && is_data_name(cg, e->children[0]->name))
+        return target_nasm(cg, e->children[0]);
     return NULL;
 }
 
@@ -13108,11 +13225,11 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
                 emit(cg, "    lea rax, [%s]\n", gvar->name);
             } else if (find_func(cg, var->name)) {
                 // Address of a function, for an IDT gate or a syscall table.
-                emit(cg, "    lea rax, [%s]\n", var->name);
+                emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
             } else if (is_data_name(cg, var->name)) {
                 // `data gdtr` is a label, not a `let`. bits 16/32 cannot `lea rax`.
-                if (legacy_bits()) emit(cg, "    mov eax, %s\n", var->name);
-                else emit(cg, "    lea rax, [%s]\n", var->name);
+                if (legacy_bits()) emit(cg, "    mov eax, %s\n", target_nasm(cg, var));
+                else emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
             } else {
                 diag_error(var->line, var->col, "use of undeclared variable '%s'", var->name);
             }
@@ -15403,8 +15520,7 @@ static void emit_reg_write(Codegen* cg, const char* name, int bits, int seg, Ast
     }
     if (rhs && rhs->type == AST_IDENT && rhs->name &&
         (is_data_name(cg, rhs->name) || find_func(cg, rhs->name))) {
-        const char* ds = data_sym(cg, rhs->name);
-        emit(cg, "    mov %s, %s\n", name, ds ? ds : call_nasm(cg, rhs));
+        emit(cg, "    mov %s, %s\n", name, target_nasm(cg, rhs));
         return;
     }
     if (rhs) gen_expr(cg, rhs);
@@ -16923,9 +17039,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     else if (legacy_bits()) emit(cg, "    xor eax, eax\n");
                     else emit(cg, "    xor rax, rax\n");
                 } else if (is_data_name(cg, n->name) || find_func(cg, n->name)) {
-                    const char* sym = call_nasm(cg, n);
-                    const char* ds = data_sym(cg, n->name);
-                    if (ds) sym = ds;
+                    const char* sym = target_nasm(cg, n);
                     if (legacy_bits()) emit(cg, "    mov eax, %s\n", sym);
                     else emit_sym_addr(cg, "rax", sym);
                 } else if (n->qual && enum_lookup(n->qual)) {
@@ -18485,10 +18599,7 @@ static void gen_jmp(Codegen* cg, AstNode* n) {
         }
         if (!find_func(cg, n->name) && !is_data_name(cg, n->name) && !is_code_label(cg, n->name))
             diag_error(n->line, n->col, "unknown jump target '%s'", n->name);
-        {
-            const char* ds = data_sym(cg, n->name);
-            emit(cg, "    jmp %s\n", ds ? ds : call_nasm(cg, n));
-        }
+        emit(cg, "    jmp %s\n", target_nasm(cg, n));
         return;
     }
     if (n->value) emit(cg, "    jmp %s\n", n->value);
@@ -21008,7 +21119,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
             diag_error(n->line, n->col, "label '%s' is already defined", n->name);
         else if (g_nseen_labels < 128)
             g_seen_labels[g_nseen_labels++] = n->name;
-        emit(cg, "%s:\n", n->name);
+        emit(cg, "%s:\n", nasm_sym(n->name));
         return;
     }
     if (n->type == AST_BLOCK) {
@@ -23474,12 +23585,11 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_naked_slot_n = 0;
     g_naked_slot_seq = 0;
     g_naked_slot_bytes = 0;
-    snprintf(g_fn_name, sizeof(g_fn_name), "%s",
-             n->mod ? link_sym(n->mod, n->name) : n->name);
+    snprintf(g_fn_name, sizeof(g_fn_name), "%s", func_link(n));
     g_cur_mod = n->mod;
     /* Instances are born during codegen, after emit_link_syms. -c still exports them. */
     if (g_reloc && n->inst_disp && !n->is_forward_decl)
-        emit(cg, "global %s\n", g_fn_name);
+        emit(cg, "global %s\n", nasm_sym(g_fn_name));
 
     if (ms64 && !naked && !is_int && !is_sys && (!bits || bits == 64)) {
         // Microsoft x64 entry. The body below is an ordinary function; this thunk
@@ -23488,7 +23598,7 @@ void gen_func(Codegen* cg, AstNode* n) {
         // ([rbp+48] is the 5th) to where that body reads them, and calls it.
         // The symbol the caller sees is the thunk; the body gets a private name.
         int extra = param_count > 6 ? param_count - 6 : 0;
-        emit(cg, "\n%s:\n", g_fn_name);
+        emit(cg, "\n%s:\n", nasm_sym(g_fn_name));
         emit(cg, "    push rbp\n    mov rbp, rsp\n    push rdi\n    push rsi\n    push rbx\n    sub rsp, 8\n");
         if (extra & 1) emit(cg, "    sub rsp, 8\n");
         for (int i = param_count - 1; i >= 6; i--)
@@ -23501,13 +23611,12 @@ void gen_func(Codegen* cg, AstNode* n) {
         if (param_count >= 4) emit(cg, "    mov rcx, r11\n");
         if (param_count >= 5) emit(cg, "    mov r8, [rbp+48]\n");
         if (param_count >= 6) emit(cg, "    mov r9, [rbp+56]\n");
-        snprintf(g_fn_name, sizeof(g_fn_name), "__ms64_%s",
-                 n->mod ? link_sym(n->mod, n->name) : n->name);
+        snprintf(g_fn_name, sizeof(g_fn_name), "__ms64_%s", func_link(n));
         emit(cg, "    call %s\n", g_fn_name);
         emit(cg, "    lea rsp, [rbp-24]\n    pop rbx\n    pop rsi\n    pop rdi\n    pop rbp\n    ret\n");
     }
-    if (bits) emit(cg, "\nbits %d\n%s:\n", bits, g_fn_name);
-    else emit(cg, "\n%s:\n", g_fn_name);
+    if (bits) emit(cg, "\nbits %d\n%s:\n", bits, nasm_sym(g_fn_name));
+    else emit(cg, "\n%s:\n", nasm_sym(g_fn_name));
     if (naked) {
         // No frame. The body is the machine code, in the selected bits mode.
     } else if (is_int) {
@@ -24949,10 +25058,14 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
             for (int j = 0; j < d->child_count; j++) {
                 AstNode* it = d->children[j];
                 if (!it || !it->name) continue;
-                if (!strcmp(it->name, "label")) emit(&cg, "%s:\n", it->value);
+                if (!strcmp(it->name, "label")) emit(&cg, "%s:\n", nasm_sym(it->value));
                 else if (!strcmp(it->name, "align")) emit(&cg, "align %s, db 0\n", it->value);
-                else if (!strcmp(it->name, "times")) emit(&cg, "times %s\n", it->value);
-                else emit(&cg, "    %s %s\n", it->name, it->value ? it->value : "0");
+                else {
+                    char* ops = nasm_text(it->value ? it->value : "0");
+                    if (!strcmp(it->name, "times")) emit(&cg, "times %s\n", ops);
+                    else emit(&cg, "    %s %s\n", it->name, ops);
+                    free(ops);
+                }
                 if (g_pic && strcmp(it->name, "label") && strcmp(it->name, "align") && it->value) {
                     // db/dw/dd/dq and `times N dd ...`: a label that is not cancelled by another label is
                     // an absolute address; label - label does not move with the image.
@@ -24967,7 +25080,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
                         diag_error(it->line, it->col,
                                    "--pic: data block '%s' holds the absolute address of '%s', which depends on the load address "
                                    "and a --pic image has no relocations; store a difference of labels (%s - %s) and add the base at run time",
-                                   d->name, sym, sym, data_sym_of(d));
+                                   d->name, sym, sym, data_link(d));
                     }
                 }
             }
@@ -25212,7 +25325,8 @@ static int pic_set_has(const PicSet* s, const char* t, int n) {
 // Length of the label at the start of `p` ("name:"), 0 if the line defines none.
 static int pic_label_len(const char* p) {
     int n = 0;
-    if (!(isalpha((unsigned char)p[0]) || p[0] == '_' || p[0] == '.')) return 0;
+    const char* s = p[0] == '$' ? p + 1 : p;   // $name: a symbol named like a nasm word (nasm_sym)
+    if (!(isalpha((unsigned char)s[0]) || s[0] == '_' || s[0] == '.')) return 0;
     while (pic_idch((unsigned char)p[n])) n++;
     return p[n] == ':' ? n : 0;
 }

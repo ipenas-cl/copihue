@@ -65,6 +65,8 @@ static char* trim(char* s) {
 
 static int is_ident_start(int c) { return isalpha(c) || c == '_' || c == '.' || c == '$' || c == '@'; }
 
+int x64_escaped(const char* s) { return s[0] == '$' && (isalpha((unsigned char)s[1]) || s[1] == '_'); }
+
 // Parse an unsigned number literal. 0x.., decimal, or 'c'.
 static int parse_number(const char* s, int64_t* v) {
     if (s[0] == '\'' && s[1] && s[2] == '\'' && !s[3]) { *v = (unsigned char)s[1]; return 1; }
@@ -137,12 +139,13 @@ static int parse_expr(const char* text, Expr* x) {
             } else if (parse_number(term, &v)) {
                 x->val += sign * v;
             } else if (is_ident_start((unsigned char)term[0])) {
+                const char* name = term + x64_escaped(term);
                 int64_t cv;
-                if (g_const_fn && g_const_fn(term, &cv, g_const_ctx)) x->val += sign * cv;
+                if (g_const_fn && g_const_fn(name, &cv, g_const_ctx)) x->val += sign * cv;
                 else {
                     if (x->has_sym) return 0;
                     x->has_sym = 1; x->sym_neg = sign < 0;
-                    snprintf(x->sym, sizeof x->sym, "%.95s", term);
+                    snprintf(x->sym, sizeof x->sym, "%.95s", name);
                 }
             } else return 0;
         }

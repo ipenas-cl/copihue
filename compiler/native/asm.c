@@ -274,6 +274,7 @@ static int ident_part(int ch) { return isalnum(ch) || ch == '_' || ch == '.' || 
 static int parse_dval(Ctx* c, int line, const char* parent, const char* dir, int w, char* s, DVal* out) {
     memset(out, 0, sizeof *out);
     int64_t v;
+    s += x64_escaped(s);
     if (ident_start((unsigned char)*s)) {
         char* e = s;
         while (ident_part((unsigned char)*e)) e++;
@@ -467,6 +468,7 @@ static int read_lines(Ctx* c, const char* src) {
                 goto next;
             }
             char* args = dir_args(raw, &x);
+            if (!strcmp(x.dir, "global") || !strcmp(x.dir, "extern")) args += x64_escaped(args);
             if (!strcmp(x.dir, "global")) {
                 if (!*args || strpbrk(args, " \t,")) { rc = fail(c, line, "global takes one name"); goto next; }
                 if (c->nglob == c->capglob) { c->capglob = c->capglob ? c->capglob * 2 : 8; c->glob = realloc(c->glob, (size_t)c->capglob * sizeof *c->glob); }

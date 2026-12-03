@@ -67,6 +67,10 @@ typedef struct {
 typedef int (*XConstFn)(const char* name, int64_t* v, void* ctx);
 void x64_set_consts(XConstFn fn, void* ctx);
 
+// 1 when s starts with nasm's escape for a symbol, `$name`: the symbol is s + 1,
+// even when name is a register or a nasm keyword (`$rax`, `$byte`). 0 otherwise.
+int x64_escaped(const char* s);
+
 // Parse one line of NASM text holding one instruction (no label, no comment
 // needed but a trailing `; comment` is skipped). Returns 0 on success; on
 // failure writes a short reason into err.

@@ -96,3 +96,5 @@ tests/lang/deref_width.lap
 tests/lang/global_ptr_array.lap
 # 0.45.15: &p of a pointer is its address (**T).
 tests/lang/addr_of_ptr.lap
+# 0.45.15: functions and globals named like nasm words (at, byte, rel, gs ...).
+tests/lang/nasm_names.lap
