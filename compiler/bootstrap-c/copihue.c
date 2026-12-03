@@ -7576,50 +7576,87 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
     return ty_from_spelled(cg, ft);
 }
 
+// The built-in functions: a call by one of these names is the builtin's,
+// never a function of the program (declare_builtin_names refuses one), and
+// the type of its result. BR_NONE has no type the checker uses.
+typedef enum { BR_NONE, BR_I64, BR_U64, BR_ADDR, BR_PTR_U8 } BuiltinRet;
+
+static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
+    { "malloc", BR_ADDR },
+    { "read_rflags", BR_U64 }, { "irq_save", BR_U64 }, { "rdtsc", BR_U64 },
+    { "rdrand", BR_U64 }, { "rdseed", BR_U64 },
+    { "bss_start", BR_PTR_U8 }, { "bss_end", BR_PTR_U8 },
+    { "strlen", BR_I64 }, { "strcmp", BR_I64 }, { "strcpy", BR_I64 },
+    { "open", BR_I64 }, { "read", BR_I64 }, { "write", BR_I64 }, { "close", BR_I64 },
+    { "inb", BR_I64 }, { "inw", BR_I64 }, { "inl", BR_I64 },
+    { "outb", BR_I64 }, { "outw", BR_I64 }, { "outl", BR_I64 },
+    { "div_raw", BR_I64 }, { "rem_raw", BR_I64 },
+    { "rdmsr", BR_I64 }, { "wrmsr", BR_I64 }, { "ltr", BR_I64 },
+    { "read_cr0", BR_I64 }, { "read_cr2", BR_I64 }, { "read_cr3", BR_I64 }, { "read_cr4", BR_I64 },
+    { "write_cr0", BR_I64 }, { "write_cr3", BR_I64 }, { "write_cr4", BR_I64 },
+    { "print_int", BR_I64 }, { "print", BR_I64 }, { "println", BR_I64 },
+    { "exit", BR_I64 }, { "free", BR_I64 }, { "vec_push", BR_I64 },
+    { "syscall", BR_I64 }, { "syscall6", BR_I64 },
+    { "lidt", BR_I64 }, { "lgdt", BR_I64 }, { "invlpg", BR_I64 },
+    { "hlt", BR_I64 }, { "cli", BR_I64 }, { "sti", BR_I64 }, { "pause", BR_I64 },
+    { "swapgs", BR_I64 }, { "iretq", BR_I64 }, { "sysretq", BR_I64 },
+    { "set_syscall_stack", BR_I64 }, { "ljmp", BR_I64 }, { "int", BR_I64 }, { "asm", BR_I64 },
+    { "lodsb", BR_I64 }, { "stosb", BR_I64 }, { "stosd", BR_I64 },
+    { "pushfd", BR_I64 }, { "popfd", BR_I64 }, { "push", BR_I64 }, { "pop", BR_I64 },
+    { "stc", BR_I64 }, { "clc", BR_I64 }, { "cld", BR_I64 }, { "std", BR_I64 }, { "ud2", BR_I64 },
+    { "sizeof", BR_I64 }, { "offsetof", BR_I64 },
+    { "atomic_load_acquire", BR_I64 }, { "atomic_load_seq_cst", BR_I64 },
+    { "atomic_store_release", BR_I64 }, { "atomic_store_seq_cst", BR_I64 },
+    { "fetch_add", BR_I64 }, { "atomic_add", BR_I64 },
+    { "swap", BR_I64 }, { "compare_exchange", BR_I64 }, { "fence", BR_I64 },
+    { "cpu_pause", BR_I64 }, { "thread_spawn", BR_I64 }, { "thread_join", BR_I64 },
+    { "sched_setaffinity", BR_I64 },
+    { "rep_stosb", BR_I64 }, { "rep_stosw", BR_I64 }, { "rep_stosd", BR_I64 }, { "rep_stosq", BR_I64 },
+    { "rep_movsb", BR_I64 }, { "rep_movsw", BR_I64 }, { "rep_movsd", BR_I64 }, { "rep_movsq", BR_I64 },
+    { "save_context", BR_I64 }, { "restore_context", BR_I64 }, { "label_addr", BR_I64 },
+    { "section_start", BR_I64 }, { "section_end", BR_I64 },
+    { "__slice_eq", BR_I64 }, { "__slice_ne", BR_I64 },
+    { "cpuid", BR_NONE }, { "cpuid_edx", BR_NONE }, { "far_jump", BR_NONE },
+    { "int_carry", BR_NONE }, { "irq_restore", BR_NONE }, { "retfq", BR_NONE },
+};
+
+// The entry of a built-in function, or -1.
+static int builtin_index(const char* f) {
+    if (!f) return -1;
+    for (int i = 0; i < (int)(sizeof g_builtins / sizeof g_builtins[0]); i++)
+        if (!strcmp(f, g_builtins[i].name)) return i;
+    return -1;
+}
+
+// A function of the program named as a builtin is never called: every call
+// by that name is the builtin's, which with other arguments emits nothing or
+// another error (0.45.17). It is refused where it is declared, in a module
+// too. An impl method is called by its own symbol (name$Trait$Type).
+// The suggested name is the builtin's with the return type, as in 'read_i64'.
+static void refuse_builtin_names(AstNode* program) {
+    static const char word[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    for (int i = 0; program && i < program->child_count; i++) {
+        AstNode* fn = program->children[i];
+        const char* ret;
+        if (!fn || fn->type != AST_FUNCTION || !fn->name || strchr(fn->name, '$')) continue;
+        if (builtin_index(fn->name) < 0) continue;
+        ret = fn->value;
+        if (!ret || !ret[0] || (fn->is_pointer & 1) || ret[strspn(ret, word)]) ret = "fn";
+        if (fn->file) focus_file(fn->file);
+        diag_error(fn->line, fn->col, "'%s' is a built-in function, and a call to '%s' is always the built-in one; "
+                   "rename yours, e.g. '%s_%s'", fn->name, fn->name, fn->name, ret);
+    }
+}
+
 static int builtin_ret_ty(const char* f, VTy* out) {
-    if (!f) return 0;
-    if (!strcmp(f, "malloc")) { *out = ty_addr(); return 1; }
-    if (!strcmp(f, "read_rflags") || !strcmp(f, "irq_save") || !strcmp(f, "rdtsc") ||
-        !strcmp(f, "rdrand") || !strcmp(f, "rdseed")) {
-        *out = ty_from_spelled(NULL, "u64");
-        return 1;
-    }
-    if (!strcmp(f, "bss_start") || !strcmp(f, "bss_end")) {
-        *out = ty_from_spelled(NULL, "*u8");
-        return 1;
-    }
-    if (!strcmp(f, "strlen") || !strcmp(f, "strcmp") || !strcmp(f, "strcpy") ||
-        !strcmp(f, "open") || !strcmp(f, "read") || !strcmp(f, "write") || !strcmp(f, "close") ||
-        !strcmp(f, "inb") || !strcmp(f, "inw") || !strcmp(f, "inl") ||
-        !strcmp(f, "outb") || !strcmp(f, "outw") || !strcmp(f, "outl") ||
-        !strcmp(f, "div_raw") || !strcmp(f, "rem_raw") ||
-        !strcmp(f, "rdmsr") || !strcmp(f, "wrmsr") || !strcmp(f, "ltr") ||
-        !strcmp(f, "read_cr0") || !strcmp(f, "read_cr2") || !strcmp(f, "read_cr3") || !strcmp(f, "read_cr4") ||
-        !strcmp(f, "write_cr0") || !strcmp(f, "write_cr3") || !strcmp(f, "write_cr4") ||
-        !strcmp(f, "print_int") || !strcmp(f, "print") || !strcmp(f, "println") ||
-        !strcmp(f, "exit") || !strcmp(f, "free") || !strcmp(f, "vec_push") ||
-        !strcmp(f, "syscall") || !strcmp(f, "syscall6") ||
-        !strcmp(f, "lidt") || !strcmp(f, "lgdt") || !strcmp(f, "invlpg") ||
-        !strcmp(f, "hlt") || !strcmp(f, "cli") || !strcmp(f, "sti") || !strcmp(f, "pause") ||
-        !strcmp(f, "swapgs") || !strcmp(f, "iretq") || !strcmp(f, "sysretq") ||
-        !strcmp(f, "set_syscall_stack") || !strcmp(f, "ljmp") || !strcmp(f, "int") || !strcmp(f, "asm") ||
-        !strcmp(f, "lodsb") || !strcmp(f, "stosb") || !strcmp(f, "stosd") ||
-        !strcmp(f, "pushfd") || !strcmp(f, "popfd") || !strcmp(f, "push") || !strcmp(f, "pop") ||
-        !strcmp(f, "stc") || !strcmp(f, "clc") || !strcmp(f, "cld") || !strcmp(f, "std") || !strcmp(f, "ud2") ||
-        !strcmp(f, "sizeof") || !strcmp(f, "offsetof") ||
-        !strcmp(f, "atomic_load_acquire") || !strcmp(f, "atomic_load_seq_cst") ||
-        !strcmp(f, "atomic_store_release") || !strcmp(f, "atomic_store_seq_cst") ||
-        !strcmp(f, "fetch_add") || !strcmp(f, "atomic_add") ||
-        !strcmp(f, "swap") || !strcmp(f, "compare_exchange") || !strcmp(f, "fence") ||
-        !strcmp(f, "cpu_pause") || !strcmp(f, "thread_spawn") || !strcmp(f, "thread_join") ||
-        !strcmp(f, "sched_setaffinity") ||
-        !strcmp(f, "rep_stosb") || !strcmp(f, "rep_stosw") || !strcmp(f, "rep_stosd") || !strcmp(f, "rep_stosq") ||
-        !strcmp(f, "rep_movsb") || !strcmp(f, "rep_movsw") || !strcmp(f, "rep_movsd") || !strcmp(f, "rep_movsq") ||
-        !strcmp(f, "save_context") || !strcmp(f, "restore_context") || !strcmp(f, "label_addr") ||
-        !strcmp(f, "section_start") || !strcmp(f, "section_end") ||
-        !strcmp(f, "__slice_eq") || !strcmp(f, "__slice_ne")) {
-        *out = ty_i64();
-        return 1;
+    int i = builtin_index(f);
+    if (i < 0) return 0;
+    switch (g_builtins[i].ret) {
+    case BR_ADDR: *out = ty_addr(); return 1;
+    case BR_U64: *out = ty_from_spelled(NULL, "u64"); return 1;
+    case BR_PTR_U8: *out = ty_from_spelled(NULL, "*u8"); return 1;
+    case BR_I64: *out = ty_i64(); return 1;
+    case BR_NONE: return 0;
     }
     return 0;
 }
@@ -26784,6 +26821,7 @@ int main(int argc, char** argv) {
     build_type_table(ast);
     const_settle();
     check_traits(ast, types);
+    refuse_builtin_names(ast);
 
     // An AXE2 image is text, data and bss in that order. A named section or a
     // load address would move bytes the header does not describe.

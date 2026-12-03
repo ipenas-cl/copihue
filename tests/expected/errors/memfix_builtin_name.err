@@ -1,0 +1,13 @@
+tests/errors/memfix_builtin_name.lap:10:4: error: 'read' is a built-in function, and a call to 'read' is always the built-in one; rename yours, e.g. 'read_i64'
+     10 | fn read(p: *i64) -> i64 {
+        |    ^
+tests/errors/memfix_builtin_name.lap:14:4: error: 'free' is a built-in function, and a call to 'free' is always the built-in one; rename yours, e.g. 'free_i64'
+     14 | fn free(p: *i64) {
+        |    ^
+tests/errors/memfix_builtin_name.lap:18:4: error: 'strcmp' is a built-in function, and a call to 'strcmp' is always the built-in one; rename yours, e.g. 'strcmp_fn'
+     18 | fn strcmp(a: *u8, b: *u8) -> *u8 {
+        |    ^
+tests/errors/memfix_builtin_name.lap:22:4: error: 'cpuid' is a built-in function, and a call to 'cpuid' is always the built-in one; rename yours, e.g. 'cpuid_i64'
+     22 | fn cpuid(n: i64) -> i64 {
+        |    ^
+4 errors, compilation failed

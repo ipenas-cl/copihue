@@ -1,0 +1,34 @@
+// A function of the program named as a built-in function is refused where it is declared
+// (0.45.17). With 0.45.16 this compiled and every call was the built-in's: read(&x) with one
+// argument emitted nothing, so print_int printed what was left in rax; free, strcmp and cpuid
+// took the call too. A trait method by that name is called through its impl and stays allowed.
+trait Rd { fn write(a: Self) -> i64 }
+impl Rd for i64 {
+    fn write(a: Self) -> i64 { return a + 1; }
+}
+
+fn read(p: *i64) -> i64 {
+    return *p + 1;
+}
+
+fn free(p: *i64) {
+    *p = 0;
+}
+
+fn strcmp(a: *u8, b: *u8) -> *u8 {
+    return a;
+}
+
+fn cpuid(n: i64) -> i64 {
+    return n;
+}
+
+fn main() -> i32 {
+    let x: i64 = 41;
+    print_int(read(&x));
+    println("");
+    free(&x);
+    print_int(cpuid(write(x)));
+    println("");
+    return 0;
+}
