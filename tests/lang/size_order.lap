@@ -1,0 +1,47 @@
+// The size of a struct declared further down (0.45.12): sizeof and offsetof of Rec, declared at the
+// end of the file, as the length of a local, a global and a field array and in two consts; and the
+// size of Pair, which holds Rec and Wide by value, both declared below it. The last element of each
+// array is written and read. Each value on its line. Before 0.45.12 every length here was an error
+// ("the size of 'Rec' is not known at this line: 'Rec' is declared further down").
+const REC = sizeof(Rec);
+const AT_B = offsetof(Rec, b);
+
+let g_buf: [u8; sizeof(Rec)];
+
+struct Frame { head: [u8; sizeof(Rec)], tail: [i32; AT_B], }
+
+fn main() -> i64 {
+    let local: [i64; sizeof(Rec)];
+    let by_const: [u8; REC + AT_B];
+    let pair: [u8; sizeof(Pair)];
+    let f: Frame;
+    local[sizeof(Rec) - 1] = 30;
+    by_const[REC + AT_B - 1] = 4;
+    g_buf[sizeof(Rec) - 1] = 5;
+    f.head[REC - 1] = 6;
+    f.tail[AT_B - 1] = 7;
+    pair[sizeof(Pair) - 1] = 8;
+    print_int(REC);
+    println("");
+    print_int(AT_B);
+    println("");
+    print_int(sizeof(local));
+    println("");
+    print_int(sizeof(by_const));
+    println("");
+    print_int(sizeof(g_buf));
+    println("");
+    print_int(sizeof(Frame));
+    println("");
+    print_int(sizeof(pair));
+    println("");
+    print_int(offsetof(Pair, w));
+    println("");
+    print_int(local[15] + by_const[23] + g_buf[15] + f.head[15] + f.tail[7] + pair[47]);
+    println("");
+    return 0;
+}
+
+struct Pair { r: Rec, w: Wide, }
+struct Wide { a: i64, rec: Rec, c: u8, }
+struct Rec { a: i64, b: i32, c: u16, }

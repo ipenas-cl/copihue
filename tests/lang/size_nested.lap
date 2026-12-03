@@ -1,0 +1,31 @@
+// A struct that holds others by value declared below it (0.45.12): Outer holds Inner and Mid, Mid
+// holds Inner, and both are declared after Outer. Each is laid out before the struct that holds it,
+// whatever the order of the file. Each value on its line. Before 0.45.12: "cannot lay out field
+// 'mid' of type 'Mid'".
+struct Outer { tag: u8, mid: Mid, last: Inner, }
+
+fn main() -> i64 {
+    let o: Outer;
+    o.tag = 1;
+    o.mid.n = 20;
+    o.mid.inner.a = 300;
+    o.mid.inner.b = 4000;
+    o.last.a = 50000;
+    o.last.b = 600000;
+    print_int(sizeof(Inner));
+    println("");
+    print_int(sizeof(Mid));
+    println("");
+    print_int(sizeof(Outer));
+    println("");
+    print_int(offsetof(Outer, mid));
+    println("");
+    print_int(offsetof(Outer, last));
+    println("");
+    print_int(o.tag + o.mid.n + o.mid.inner.a + o.mid.inner.b + o.last.a + o.last.b);
+    println("");
+    return 0;
+}
+
+struct Mid { n: i64, inner: Inner, }
+struct Inner { a: i32, b: i32, }

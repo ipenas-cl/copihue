@@ -1,0 +1,4 @@
+tests/errors/memfix_size_cycle_value.lap:5:21: error: the size of 'Box' depends on itself: Box -> sizeof(Shelf) -> Shelf -> Box; write one of the lengths as a number
+      5 | struct Shelf { box: Box, }
+        |                     ^
+1 error, compilation failed

@@ -1,4 +1,4 @@
-tests/errors/memfix_const_type_cycle.lap:6:7: error: constant 'N' depends on itself through the size of 'P': N -> sizeof(P) -> N; a length of a field of 'P' uses 'N', so 'N' cannot use sizeof(P): write that length or the value of 'N' as a number
+tests/errors/memfix_const_type_cycle.lap:6:7: error: constant 'N' depends on itself through the size of 'P': N -> sizeof(P) -> P -> N; write the value of one of the constants or one of the lengths as a number
       6 | const N = sizeof(P);
         |       ^
 1 error, compilation failed

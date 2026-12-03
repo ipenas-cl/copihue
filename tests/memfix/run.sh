@@ -9,7 +9,9 @@
 # constant index out of range of a local array that is read or whose address is taken; (0.45.9) a
 # constant used above its declaration, and constants that use each other; and (0.45.10) an array of
 # arrays, a pointer to or a cast to an array, an array return type, and a constant whose value uses
-# something that is not a constant (each refused with what it is and how to write it). Called by
+# something that is not a constant (each refused with what it is and how to write it); and (0.45.12)
+# the size of a struct declared further down, cycles through sizes, and a struct that holds itself
+# by value after another field. Called by
 # tests/run_tests.sh with the compiler path; also runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -49,11 +51,16 @@
 #    tests/memfix/kernel_const_size.lap (0.45.11, with and without --checked) compares constants with
 #    casts, sizeof and offsetof with the same casts made at run time and with globals of the same
 #    expression, and uses a const sizeof as the length of a local, a global and a field array.
+#    tests/memfix/kernel_size_order.lap (0.45.12, with and without --checked) fills arrays whose length
+#    is the size of a struct declared at the end of the file (local, global, field) and checks that
+#    what is declared after each array is untouched.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
 #    (tests/memfix/const_part_a.lap, const_part_b.lap), and a module's constant used above its import
 #    (tests/memfix/const_import.lap): each builds in every mode with the constant folded in the assembly.
+#    (0.45.12) The same with the size of a struct: of the second file (tests/memfix/size_part_a.lap,
+#    size_part_b.lap), and of a module imported below the use (tests/memfix/size_import.lap).
 # 2c. (0.45.11) Two files on one command whose constants use a variable, a function and a type
 #    of the second file (tests/memfix/const_kind_a.lap, const_kind_b.lap): refused in every mode
 #    with exactly the messages of tests/expected/memfix/const_kind.err, which name each one.
@@ -133,7 +140,7 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_struct_copy.lap tests/memfix/kernel_field_bound.lap tests/memfix/kernel_frame_ok.lap \
          tests/memfix/kernel_global_bound.lap tests/memfix/kernel_local_bound.lap tests/memfix/kernel_local_const.lap \
          tests/memfix/kernel_const_late.lap tests/memfix/kernel_ud.lap tests/memfix/trap_ud2.lap \
-         tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap; do
+         tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap tests/memfix/kernel_size_order.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -146,7 +153,8 @@ done
 done
 
 # 2b. a constant of a later file, and of a module imported below the use
-for case in "11 tests/memfix/const_part_a.lap tests/memfix/const_part_b.lap" "7 tests/memfix/const_import.lap"; do
+for case in "11 tests/memfix/const_part_a.lap tests/memfix/const_part_b.lap" "7 tests/memfix/const_import.lap" \
+            "40 tests/memfix/size_part_a.lap tests/memfix/size_part_b.lap" "48 tests/memfix/size_import.lap"; do
   want=${case%% *}; srcs=${case#* }
   for mode in -O0 -O2 "-c -O2" --freestanding; do
     # shellcheck disable=SC2086
@@ -190,7 +198,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_ud.lap -O0 --checked" "kernel_ud.lap -O2 --checked" \
               "kernel_arr2.lap -O0 --checked" "kernel_arr2.lap -O2 --checked" \
               "kernel_const_size.lap -O0" "kernel_const_size.lap -O2" \
-              "kernel_const_size.lap -O0 --checked" "kernel_const_size.lap -O2 --checked"; do
+              "kernel_const_size.lap -O0 --checked" "kernel_const_size.lap -O2 --checked" \
+              "kernel_size_order.lap -O0" "kernel_size_order.lap -O2" \
+              "kernel_size_order.lap -O0 --checked" "kernel_size_order.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

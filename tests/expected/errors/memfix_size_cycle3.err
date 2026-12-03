@@ -1,0 +1,4 @@
+tests/errors/memfix_size_cycle3.lap:7:24: error: the size of 'Ring1' depends on itself: Ring1 -> sizeof(Ring2) -> Ring2 -> offsetof(Ring3, z) -> Ring3 -> sizeof(Ring1) -> Ring1; write one of the lengths as a number
+      7 | struct Ring3 { c: [u8; sizeof(Ring1)], z: i64, }
+        |                        ^
+1 error, compilation failed

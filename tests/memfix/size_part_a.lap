@@ -1,0 +1,11 @@
+// The first of two files on one command (0.45.12): tests/memfix/run.sh builds
+// `size_part_a.lap size_part_b.lap`. The lengths here take the size of Msg, which only the second
+// file declares; main returns 40. Before 0.45.12: "the size of 'Msg' is not known at this line:
+// 'Msg' is declared in tests/memfix/size_part_b.lap, which is read after this file".
+const MSG = sizeof(Msg);
+
+fn main() -> i64 {
+    let buf: [u8; MSG + offsetof(Msg, len)];
+    buf[MSG + offsetof(Msg, len) - 1] = 1;
+    return sizeof(buf);
+}

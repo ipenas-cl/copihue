@@ -1,0 +1,12 @@
+// Three structs in a cycle through their lengths (0.45.12), one of them an offsetof: Ring1 has
+// sizeof(Ring2) bytes, Ring2 offsetof(Ring3, z), and Ring3 sizeof(Ring1). One error, at the sizeof
+// that closes the cycle, naming each step; nothing else is reported. With 0.45.11: "the size of
+// 'Ring2' is not known at this line: 'Ring2' is declared further down".
+struct Ring1 { a: [u8; sizeof(Ring2)], }
+struct Ring2 { b: [u8; offsetof(Ring3, z)], z: i64, }
+struct Ring3 { c: [u8; sizeof(Ring1)], z: i64, }
+
+fn main() -> i32 {
+    let r: [u8; sizeof(Ring3)];
+    return 0;
+}

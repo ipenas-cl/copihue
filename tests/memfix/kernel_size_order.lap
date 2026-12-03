@@ -1,0 +1,118 @@
+// Flat kernel at 0x8000 for QEMU (0.45.12), with and without --checked: arrays whose length is the
+// size of Hdr, which is declared at the end of the file: a local, a global and a field, and a const.
+// Pkt holds Frame and Hdr by value, both declared below it. Each array is filled to its last byte,
+// and the value declared after it must be untouched: the length is the real size. COM1 says MEMOK,
+// or FAIL and the number of the first check that failed. Before 0.45.12 the lengths did not compile
+// ("'Hdr' is declared further down").
+
+const HDR = sizeof(Hdr);
+const ID_AT = offsetof(Hdr, id);
+
+let g_buf: [u8; sizeof(Hdr)];
+let g_after: i64;
+let bad: i64 = 0;
+
+struct Pkt { f: Frame, h: Hdr, }
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn kmain() -> i64 {
+    let buf: [u8; HDR];
+    let p: Pkt;
+    let i = 0;
+    p.f.tail = 1234;
+    p.h.id = 77;
+    g_after = 85;
+    while (i < sizeof(Hdr)) {
+        buf[i] = 255;
+        g_buf[i] = 255;
+        p.f.head[i] = 255;
+        i = i + 1;
+    }
+    check(1, HDR == 16 && ID_AT == 8 && sizeof(buf) == 16 && sizeof(g_buf) == 16);
+    check(2, sizeof(Frame) == 24 && sizeof(Pkt) == 40 && offsetof(Pkt, h) == 24);
+    check(3, (&buf[15] as i64) - (&buf[0] as i64) == 15 && buf[0] == 255 && buf[15] == 255);
+    check(4, g_after == 85 && g_buf[15] == 255);
+    check(5, p.f.tail == 1234 && p.h.id == 77 && p.f.head[15] == 255);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
+
+struct Frame { head: [u8; sizeof(Hdr)], tail: i64, }
+struct Hdr { tag: u8, len: u32, id: i64, }

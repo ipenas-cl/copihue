@@ -1,0 +1,15 @@
+// A struct with a field that cannot be laid out, used further up in lengths (0.45.12): a local, a
+// global, a field of another struct and a const. One error, on the field of Bad; each length that
+// uses its size says nothing more. With 0.45.11: one error per length ("'Bad' is declared further
+// down"), then the field: five.
+const BAD = sizeof(Bad);
+let g: [u8; sizeof(Bad)];
+struct Holder { b: [u8; offsetof(Bad, y)], }
+
+fn main() -> i32 {
+    let a: [u8; sizeof(Bad)];
+    let c: [u8; BAD];
+    return 0;
+}
+
+struct Bad { x: Missing, y: i64, }

@@ -1,0 +1,4 @@
+tests/errors/memfix_size_bad_use.lap:15:17: error: cannot lay out field 'x' of type 'Missing'
+     15 | struct Bad { x: Missing, y: i64, }
+        |                 ^
+1 error, compilation failed
