@@ -1,0 +1,69 @@
+// What stays allowed next to the rule of 0.45.17 (a frame address must not be stored where it
+// outlives the function): &local given to a function that only reads it, a pointer to a global
+// returned and stored, a parameter's pointer stored through another parameter, &local in a field
+// of a local struct, and main storing &local in a global (main's frame lasts as long as the
+// program). Each value on its line.
+struct Node { v: i64, next: *Node }
+
+let gint: i64 = 5;
+let gp: *i64 = 0;
+let gnode: Node;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn peek(p: *i64) -> i64 {
+    return *p + 1;
+}
+
+fn sum_two(a: *Node) -> i64 {
+    return a.v + a.next.v;
+}
+
+fn global_ptr() -> *i64 {
+    let q: *i64 = &gint;
+    return q;
+}
+
+fn link(out: *Node, other: *Node) {
+    out.next = other;
+}
+
+fn point_global(out: **i64) {
+    *out = &gint;
+    gp = &gint;
+}
+
+fn local_chain() -> i64 {
+    let a: Node;
+    let b: Node;
+    a.v = 3;
+    b.v = 4;
+    a.next = &b;
+    return sum_two(&a);
+}
+
+fn main() -> i32 {
+    let x: i64 = 41;
+    show(peek(&x));                 // 42
+    let g: *i64 = global_ptr();
+    show(*g);                       // 5
+    let m: Node;
+    let n: Node;
+    m.v = 10;
+    n.v = 20;
+    link(&m, &n);
+    show(m.next.v);                 // 20
+    let p: *i64 = 0;
+    point_global(&p);
+    show(*p + *gp);                 // 10
+    show(local_chain());            // 7
+    gp = &x;
+    gnode.next = &n;
+    show(*gp);                      // 41
+    show(gnode.next.v);             // 20
+    return 0;
+}

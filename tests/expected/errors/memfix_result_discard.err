@@ -1,0 +1,10 @@
+tests/errors/memfix_result_discard.lap:19:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
+     19 |     check(n);
+        |     ^
+tests/errors/memfix_result_discard.lap:20:5: error: the result of 'poll' is discarded; match it, use '?', or write 'let _ = poll(...);' to drop it on purpose
+     20 |     poll(n);
+        |     ^
+tests/errors/memfix_result_discard.lap:21:18: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
+     21 |     if (n > 1) { check(n + 1); }
+        |                  ^
+3 errors, compilation failed

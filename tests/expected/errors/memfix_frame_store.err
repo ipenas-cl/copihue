@@ -1,0 +1,34 @@
+tests/errors/memfix_frame_store.lap:15:16: error: cannot store &t through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     15 |     out.next = &t;
+        |                ^
+tests/errors/memfix_frame_store.lap:19:16: error: cannot store &Node { ... } through the parameter 'out', whose memory the caller keeps: the literal lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     19 |     out.next = &Node { v: 1, next: 0 };
+        |                ^
+tests/errors/memfix_frame_store.lap:24:12: error: cannot store &t through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     24 |     *out = &t;
+        |            ^
+tests/errors/memfix_frame_store.lap:29:14: error: cannot store &a[2] through the parameter 'out', whose memory the caller keeps: 'a' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     29 |     out[i] = &a[2];
+        |              ^
+tests/errors/memfix_frame_store.lap:34:15: error: cannot store &t through the parameter 'b', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     34 |     b.ps[1] = &t;
+        |               ^
+tests/errors/memfix_frame_store.lap:39:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     39 |     gp = &t;
+        |          ^
+tests/errors/memfix_frame_store.lap:45:12: error: cannot store &t through the global 'gb', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     45 |     gb.p = &t;
+        |            ^
+tests/errors/memfix_frame_store.lap:46:15: error: cannot store &t through the global 'garr', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     46 |     garr[2] = &t;
+        |               ^
+tests/errors/memfix_frame_store.lap:47:15: error: cannot store &n through the global 'gn', which outlives the function: 'n' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     47 |     gn.next = &n;
+        |               ^
+tests/errors/memfix_frame_store.lap:53:14: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     53 |         gp = &t;
+        |              ^
+tests/errors/memfix_frame_store.lap:61:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     61 |     gp = &t;
+        |          ^
+11 errors, compilation failed

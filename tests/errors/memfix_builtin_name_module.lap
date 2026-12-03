@@ -1,0 +1,12 @@
+// A function of a module named as a built-in function is refused too (0.45.17): io::read(p) calls
+// it, but a call by the bare name inside the module was the built-in's, which with one argument
+// emitted nothing (0.45.16 compiled this).
+module io;
+
+pub fn read(p: *i64) -> i64 {
+    return *p + 1;
+}
+
+pub fn get(p: *i64) -> i64 {
+    return read(p) + 100;
+}

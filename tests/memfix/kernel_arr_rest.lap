@@ -1,0 +1,127 @@
+// Flat kernel at 0x8000 for QEMU (0.45.17), with and without --checked: the values after the last one
+// of a local array literal are 0, as in a global. dirty() first fills the frame bytes that rest()
+// uses with -1; with 0.45.16 the elements rest() does not name kept those bytes (FAIL). The [u8; 200]
+// is the long form (a loop over the qwords). COM1 says MEMOK, or FAIL and the number of the first
+// check that failed.
+
+struct P { x: i64, y: i64 }
+
+let bad: i64 = 0;
+let gn: [i64; 4] = [4];
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn dirty() -> i64 {
+    let a: [i64; 400];
+    let i: i64 = 0;
+    while (i < 400) {
+        a[i] = 0 - 1;
+        i = i + 1;
+    }
+    return a[399];
+}
+
+fn rest() -> i64 {
+    let n: [i64; 4] = [4];
+    let b: [u8; 200] = [1, 2];
+    let ps: [P; 3] = [P { x: 5, y: 6 }];
+    let t: [u8; 6] = "ab";
+    let h: [i16; 5] = [7, 8, 9];
+    check(1, n[0] == 4 && n[1] == 0 && n[2] == 0 && n[3] == 0);
+    check(2, b[0] == 1 && b[1] == 2 && b[2] == 0 && b[199] == 0);
+    let sum: i64 = 0;
+    let i: i64 = 0;
+    while (i < 200) {
+        sum = sum + b[i];
+        i = i + 1;
+    }
+    check(3, sum == 3);
+    check(4, ps[0].x == 5 && ps[0].y == 6 && ps[1].x == 0 && ps[1].y == 0 && ps[2].y == 0);
+    check(5, t[0] == 97 && t[1] == 98 && t[2] == 0 && t[3] == 0 && t[5] == 0);
+    check(6, h[0] == 7 && h[2] == 9 && h[3] == 0 && h[4] == 0);
+    check(7, n[3] == gn[3]);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    check(8, dirty() == 0 - 1);
+    rest();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

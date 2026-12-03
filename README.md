@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.16** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.17** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Values that were wrong in silence (0.45.17): a function named like a built-in (`fn read`) is an error where it is declared (the built-in took every call); the rest of a local array with fewer values than `N` is 0, as in a global; a frame address stored in a global or through a parameter's pointer is an error; a struct used as a number (`let x: i64 = p`, `p + 1`, `if (p)`) and `==` between two structs are errors (they used the struct's address); a call that drops a `Result` is an error, and `let _ = f();` drops it on purpose (below).
 - Array fields and array initializers (0.45.16): an element of a `[*T; N]` field is a `*T` (`s.ps[i]`), and the field alone (`s.ps`) is an error that says to write `s.ps[0]` or `&s.ps[0]`. A local and a global array take the same initializers: an array literal of at most `N` values or a string (its bytes and a 0); anything else is an error. Arithmetic of two literals (`0 - 3`) is typed the same at `-O0` and `-O2`. Builds with nasm at once in one directory no longer mix their files (below).
 - Pointers to pointers and arrays of pointers (0.45.15): `&p` of a pointer `p: *T` is its address, a `**T`, for a local, a parameter and a global; an element of a global array of pointers or bools is 8 bytes, as in a local array. A function, global or label may be named like a word of nasm (`at`, `byte`, `rel`, `gs`): the assembly writes it `$at` (below).
 - Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle; a value that uses something that is not a constant is an error that names it (0.45.10). A `const`, an array length and the initializer of a global are folded by one evaluator and take the same expressions: casts (`300 as u8` is 44), `sizeof` and `offsetof` included (0.45.11), of a struct declared anywhere (further down or in another file), of a generic instance and of a pointer type (`sizeof(*u8)` is 8) (0.45.12); a size that depends on itself is one error with its path ([REFERENCE](docs/REFERENCE.md), Constants, and below).
@@ -488,7 +489,7 @@ Refused, in `return e` (also `return e as T`), when `e` is:
 - a local array used as a value (`return arr` in a `-> *T` function: the array is its address);
 - a local or a parameter `q` that is set to one of those anywhere in the function (`let q = ...` or `q = ...`), or that copies one that is (`let r = q; return r`).
 
-The check does not follow the order of the statements: `q = &t; ...; q = &origin; return q` is refused although `q` points to the global at the return (`frame_order.lap`, the message ends the same as above: `cannot return q: it holds &t (line 7), ...`). Use a second variable for the address of the local, or `return &origin`. Not detected: the address stored in a global, in a field (`out.next = &t`) or through a pointer (`*pp = &t`); a call that keeps it or gives it back (`return keep(&t)`); arithmetic on it (`return q + 8`); and `&q[i]` or `&q.f` where `q` holds a frame address. A slice that views the frame (`return s` with `let s: []i64 = a` of a local array) has its own check since 0.45.0, which this one leaves alone. In a `naked` function (no frame) only `&Point { ... }` is refused. Before 0.45.5 every form above compiled, and the caller read whatever the stack held by then. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.5. Details: [reference, Returning a pointer into the frame](docs/REFERENCE.md#returning-a-pointer-into-the-frame).
+The check does not follow the order of the statements: `q = &t; ...; q = &origin; return q` is refused although `q` points to the global at the return (`frame_order.lap`, the message ends the same as above: `cannot return q: it holds &t (line 7), ...`). Use a second variable for the address of the local, or `return &origin`. Not detected: the address stored through a local pointer (a store into a global or through a parameter is an error since 0.45.17, below); a call that keeps it or gives it back (`return keep(&t)`); arithmetic on it (`return q + 8`); and `&q[i]` or `&q.f` where `q` holds a frame address. A slice that views the frame (`return s` with `let s: []i64 = a` of a local array) has its own check since 0.45.0, which this one leaves alone. In a `naked` function (no frame) only `&Point { ... }` is refused. Before 0.45.5 every form above compiled, and the caller read whatever the stack held by then. This can break code that compiled before; see [CHANGELOG.md](CHANGELOG.md) 0.45.5. Details: [reference, Returning a pointer into the frame](docs/REFERENCE.md#returning-a-pointer-into-the-frame).
 
 The hint names the type to return by value. In a function that returns a pointer it is the pointee, as above. In one that does not (an address returned as an integer), since 0.45.6 it is the type of what lives in the frame, and the hint does not ask to change the return type (`frame_int_bad.lap`, `fn level() -> i64 { let n: i64 = 5; return &n as i64; }`; 0.45.5 said `declare the function '-> T'` and `fn level(out: *T)`):
 
@@ -902,6 +903,182 @@ sorted.lap:2:25: error: the size of 'Node' depends on itself: Node -> sizeof(Sor
 
 Fix: write the length as a number (`pad: [u8; 16]`). Before 0.45.14 the same error came once per field of the template (`1:24` and `1:31`, on `struct Sorted<T> { lo: T, hi: T, }`).
 
+### A function cannot be named like a built-in (0.45.17)
+
+A call by the name of a built-in (`read`, `write`, `free`, `strcmp`, `push`, `cpuid`, ... 103 names) is always the built-in's, so a function of the program, also of a module, named like one is an error where it is declared. `bname_ok.lap` prints `42`:
+
+```
+fn read_i64(p: *i64) -> i64 {
+    return *p + 1;
+}
+
+fn main() -> i64 {
+    let x: i64 = 41;
+    print_int(read_i64(&x));
+    println("");
+    return 0;
+}
+```
+
+With the function named `read` (`bname.lap`):
+
+```
+bname.lap:1:4: error: 'read' is a built-in function, and a call to 'read' is always the built-in one; rename yours, e.g. 'read_i64'
+      1 | fn read(p: *i64) -> i64 {
+        |    ^
+1 error, compilation failed
+```
+
+Before 0.45.17 it compiled and `read(&x)` called nothing: the built-in `read` took the call and with one argument emitted no code, so `print_int` printed what was left in `rax` (21 built-ins took the call like that; the others gave an error about their own arguments). Fix: another name. A method of an `impl` may have such a name. No program of this repository changed ([REFERENCE](docs/REFERENCE.md), Built-in names).
+
+### The rest of a local array is 0 (0.45.17)
+
+A local array literal with fewer values than `N` sets the rest to 0, as a global does. `arest.lap` prints `4`, `0`, `98` and `0`, each on its line:
+
+```
+fn show(v: i64) {
+    print_int(v);
+    println("");
+}
+
+fn main() -> i64 {
+    let n: [i64; 4] = [4];
+    let t: [u8; 6] = "ab";
+    show(n[0]);                  // 4
+    show(n[3]);                  // 0
+    show(t[1] as i64);           // 98
+    show(t[5] as i64);           // 0
+    return 0;
+}
+```
+
+Before 0.45.17 `n[3]` and `t[5]` held what the frame held there, a value left by an earlier call (under QEMU, with the frame filled with -1 first, `tests/memfix/kernel_arr_rest.lap` gives `FAIL01` with 0.45.16 and `MEMOK` now). Nothing to change in a program; only `tests/lang/arr_init_text.lap` has such a literal, and its output is the same.
+
+### A pointer into the frame is not stored where it outlives the function (0.45.17)
+
+`&t` of a local (also `&a[i]`, `&t.f`, `&P { ... }`, a local array), or a variable that holds one, cannot be stored in a global, in a part of one, or through a pointer that a parameter or a global gives (`out.next = ...`, `*out = ...`, `out[i] = ...`). `fstore_ok.lap` prints `42`, `20`, `5` and `41`, each on its line:
+
+```
+struct Node { v: i64, next: *Node }
+
+let gint: i64 = 5;
+let gp: *i64 = 0;
+
+fn peek(p: *i64) -> i64 {
+    return *p + 1;
+}
+
+fn link(out: *Node, other: *Node) {
+    out.next = other;
+}
+
+fn main() -> i64 {
+    let x: i64 = 41;
+    print_int(peek(&x));         // 42: the callee only reads it
+    println("");
+    let m: Node;
+    let n: Node;
+    n.v = 20;
+    link(&m, &n);
+    print_int(m.next.v);         // 20
+    println("");
+    gp = &gint;
+    print_int(*gp);              // 5: a global's address
+    println("");
+    gp = &x;
+    print_int(*gp);              // 41: main's frame lasts as long as the program
+    println("");
+    return 0;
+}
+```
+
+`main`, `_start` (the entry of `--freestanding` and `--flat`) and a function that never returns (a `while (1)` with no `break` and no `return` before it, as a kernel's `kmain`) keep their frame until the program ends, so they may store `&x`. `fstore.lap` has `fn keep() { let t: i64 = 1; gp = &t; }` and `fn link(out: *Node) { let t: Node; let q: *Node = &t; out.next = q; }`:
+
+```
+fstore.lap:7:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+      7 |     gp = &t;
+        |          ^
+fstore.lap:13:16: error: cannot store q through the parameter 'out', whose memory the caller keeps: it holds &t (line 12), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     13 |     out.next = q;
+        |                ^
+2 errors, compilation failed
+```
+
+Before 0.45.17 both compiled, and a later read of `gp` or `out.next` read a dead frame. Fix: store the value, the address of a global, or memory from `malloc`. Not followed: a store through a local pointer, a call that keeps the address, arithmetic on it ([REFERENCE](docs/REFERENCE.md), Storing a pointer into the frame). No program of this repository changed.
+
+### A struct is not a number; structs are not compared with `==` (0.45.17)
+
+A struct is a value as an argument, a struct destination, a `return` of its type, `&p` and `p.f`. Where a number goes (`let x: i64 = p`, `x = p`, `p + 1`, `if (p)`, `p as i64`, `print_int(p)`, an `i64` parameter) it is an error, and so is `==`, `!=` or `<` between two structs, also with a `str` field. `sscalar_ok.lap` prints `1`, `0` and `3`, each on its line:
+
+```
+struct P { x: i64, y: i64 }
+
+fn same(a: P, b: P) -> i64 {
+    return a.x == b.x && a.y == b.y;
+}
+
+fn main() -> i64 {
+    let a: P = P { x: 1, y: 2 };
+    let b: P = a;
+    print_int(same(a, b));       // 1
+    println("");
+    print_int(&a == &b);         // 0: two locals, two addresses
+    println("");
+    let n: i64 = a.x + a.y;
+    print_int(n);                // 3
+    println("");
+    return 0;
+}
+```
+
+`sscalar.lap` writes `let n: i64 = a;` and `if (a == b) { return 1; }`:
+
+```
+sscalar.lap:6:18: error: 'a' is a struct P, not a number; write a field (a.x), &a for its address, or compare field by field
+      6 |     let n: i64 = a;
+        |                  ^
+sscalar.lap:7:14: error: cannot compare structs with '=='; compare the fields (a.x == b.x && ...), or use a comparison function
+      7 |     if (a == b) { return 1; }
+        |              ^
+2 errors, compilation failed
+```
+
+Before 0.45.17 both compiled: `n` was the address of `a` (a global struct gave its first 8 bytes), and `a == b` compared addresses, so it was false for two locals with the same fields. Fix: a field, `&a` for the address, a function that compares the fields. No program of this repository changed ([REFERENCE](docs/REFERENCE.md), A struct is not a number; rule R2 of [DESIGN_SECURITY](docs/DESIGN_SECURITY.md)).
+
+### A dropped Result is an error; `let _` drops a value on purpose (0.45.17)
+
+A call that returns an enum with `Ok(T)` and `Err(E)` cannot be a statement on its own. `let _ = f(...);` drops it on purpose; it declares no name and can be repeated. `rdisc_ok.lap` prints `20`:
+
+```
+enum Result<T, E> { Ok(T), Err(E) }
+
+fn check(n: i64) -> Result<i64, i64> {
+    if (n > 3) { return Result<i64, i64>::Err(n); }
+    return Result<i64, i64>::Ok(n * 10);
+}
+
+fn main() -> i64 {
+    let _ = check(5);
+    let _ = check(1);
+    let r = check(2);
+    let v = match r { Ok(a) => a, Err(e) => 0 - e };
+    print_int(v);                // 20
+    println("");
+    return 0;
+}
+```
+
+With `check(5);` alone (`rdisc.lap`):
+
+```
+rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
+      9 |     check(5);
+        |     ^
+1 error, compilation failed
+```
+
+Before 0.45.17 it compiled, and a second `let _` was `redeclaration of '_' in the same block`. Fix: `match`, `?` or `let _ =`. Another enum dropped by a call (`look(5);` with `enum Look { Hit(i64), Miss }`) still compiles: whether the rule covers every enum is an open question of the design (rule R3 of [DESIGN_SECURITY](docs/DESIGN_SECURITY.md)). No program of this repository changed.
+
 ### An element of an array field is an element (0.45.16)
 
 An element of a `[T; N]` field has the type of the element, as an element of a named array does: for `ps: [*i64; 3]`, `s.ps[i]` is a `*i64` and `&s.ps[i]` is a `**i64`, in a local and in a global struct. `fieldp.lap` prints `7`, `42`, `42`, `42` and `24`, each on its line:
@@ -958,7 +1135,7 @@ Before 0.45.16 both compiled: a read gave the address of the array with the type
 
 ### Array initializers (0.45.16)
 
-A local and a global array take the same initializers, checked in one place: an array literal of at most `N` values, or a string, which is the literal of its bytes and a 0 (`"abc"` is 4 values). With fewer values than `N` the rest of a global is 0 and the rest of a local is not set, as before. `atext.lap` prints `104`, `0`, `111`, `8` and `0`, each on its line:
+A local and a global array take the same initializers, checked in one place: an array literal of at most `N` values, or a string, which is the literal of its bytes and a 0 (`"abc"` is 4 values). With fewer values than `N` the rest is 0, in a global and, since 0.45.17, in a local (below). `atext.lap` prints `104`, `0`, `111`, `8` and `0`, each on its line:
 
 ```
 let gname: [u8; 8] = "copihue";
@@ -1413,7 +1590,7 @@ Copihue is slower on recursive code (`fib`), on the matching engine, and on a gr
 - `examples/`: example programs; `examples/lowlat/` has the low-latency cases
 - `bench/`: benchmarks outside `make test`
 - `docs/REFERENCE.md`: language reference; `docs/DESIGN_*.md`: one note per feature
-- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); mostly a proposal: of R2, the struct argument rule is implemented (0.45.2), `==` between structs is not: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
+- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17), and of R3 the discarded `Ok`/`Err` enum and `let _` (0.45.17): [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
 - `docs/STATUS.md`, `docs/KERNELS.md`: detailed limits, test inventory and kernel modes
 - `compiler/native/x64.c`: x86-64 instruction encoder, the first piece of writing the ELF without `nasm` and `ld`; `make native-test` compares it with `nasm`. Inventory and design: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)
 - `compiler/native/asm.c`: assembler for the NASM text the compiler emits (labels, jump relaxation, `call`, `.data`/`.rodata`/`.bss`, `extern` in `-c` objects); `make native-test` checks the bytes, the `.bss` size and the relocations against `nasm -f elf64` on all the corpus programs. Used by `copihue`: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)

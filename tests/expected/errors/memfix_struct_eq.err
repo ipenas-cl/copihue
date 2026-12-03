@@ -1,0 +1,19 @@
+tests/errors/memfix_struct_eq.lap:17:14: error: cannot compare structs with '=='; compare the fields (a.x == b.x && ...), or use a comparison function
+     17 |     if (a == b) { return 1; }
+        |              ^
+tests/errors/memfix_struct_eq.lap:22:17: error: cannot compare structs with '!='; compare the fields (a.x != b.x || ...), or use a comparison function
+     22 |     return a != b;
+        |                 ^
+tests/errors/memfix_struct_eq.lap:26:17: error: cannot compare structs with '=='; compare the fields (a.name == b.name && ...), or use a comparison function
+     26 |     return a == b;
+        |                 ^
+tests/errors/memfix_struct_eq.lap:30:20: error: cannot compare structs with '=='; compare the fields (h.p.x == q.x && ...), or use a comparison function
+     30 |     return h.p == *q || gp == mk();
+        |                    ^
+tests/errors/memfix_struct_eq.lap:30:34: error: cannot compare structs with '=='; compare the fields (gp.x == mk(...).x && ...), or use a comparison function
+     30 |     return h.p == *q || gp == mk();
+        |                                  ^
+tests/errors/memfix_struct_eq.lap:34:16: error: cannot compare structs with '<'; compare the fields, or use a comparison function
+     34 |     return a < b;
+        |                ^
+6 errors, compilation failed

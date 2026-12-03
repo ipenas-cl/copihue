@@ -1,0 +1,4 @@
+io:tests/errors/memfix_builtin_name_module.lap:6:8: error: 'read' is a built-in function, and a call to 'read' is always the built-in one; rename yours, e.g. 'read_i64'
+      6 | pub fn read(p: *i64) -> i64 {
+        |        ^
+1 error, compilation failed

@@ -18,7 +18,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.16"
+#define LANG_VERSION  "0.45.17"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -518,6 +518,7 @@ typedef struct AstNode {
                            // a use of a constant whose value is an error, or a declaration
                            // (let, global, field, parameter, function, cast) whose type was refused
 #define AF_WIDTH   4194304 // a comparison whose arithmetic width is decided (widen_compare)
+#define AF_SCALARS 8388608 // a statement refuse_struct_scalars has checked (lower_stmt)
 
 // Symbol table
 typedef struct {
@@ -1012,6 +1013,15 @@ static Variant* variant_by_name(EnumType* e, const char* name) {
     return NULL;
 }
 
+// An enum with variants Ok(T) and Err(E), one field each: what `?` takes and
+// what a call statement may not drop (R3). The test is the shape, not the
+// name Result (DESIGN_ERRORS).
+static int result_shaped(EnumType* e) {
+    Variant* ok = variant_by_name(e, "Ok");
+    Variant* er = variant_by_name(e, "Err");
+    return ok && er && ok->field_count == 1 && er->field_count == 1;
+}
+
 // Bindings of the match arm currently being typed. expr_ty reads them before
 // the real symbols exist. Cleared before the arm body is generated.
 #define ENUM_BIND_MAX 32
@@ -1221,6 +1231,8 @@ static const char* g_index_dest;
 // store, fence, or pause does not clear rax. A nested call is a different
 // node and still returns its value.
 static AstNode* g_stmt_expr;
+// The call of `let _ = f(...);`, dropped on purpose (gen_discard; R3, 0.45.17).
+static AstNode* g_let_discard;
 static int g_index_hit;
 
 // Cold copies of the hosted bounds trap, emitted after the function's ret
@@ -7576,50 +7588,87 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
     return ty_from_spelled(cg, ft);
 }
 
+// The built-in functions: a call by one of these names is the builtin's,
+// never a function of the program (refuse_builtin_names refuses one), and
+// the type of its result. BR_NONE has no type the checker uses.
+typedef enum { BR_NONE, BR_I64, BR_U64, BR_ADDR, BR_PTR_U8 } BuiltinRet;
+
+static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
+    { "malloc", BR_ADDR },
+    { "read_rflags", BR_U64 }, { "irq_save", BR_U64 }, { "rdtsc", BR_U64 },
+    { "rdrand", BR_U64 }, { "rdseed", BR_U64 },
+    { "bss_start", BR_PTR_U8 }, { "bss_end", BR_PTR_U8 },
+    { "strlen", BR_I64 }, { "strcmp", BR_I64 }, { "strcpy", BR_I64 },
+    { "open", BR_I64 }, { "read", BR_I64 }, { "write", BR_I64 }, { "close", BR_I64 },
+    { "inb", BR_I64 }, { "inw", BR_I64 }, { "inl", BR_I64 },
+    { "outb", BR_I64 }, { "outw", BR_I64 }, { "outl", BR_I64 },
+    { "div_raw", BR_I64 }, { "rem_raw", BR_I64 },
+    { "rdmsr", BR_I64 }, { "wrmsr", BR_I64 }, { "ltr", BR_I64 },
+    { "read_cr0", BR_I64 }, { "read_cr2", BR_I64 }, { "read_cr3", BR_I64 }, { "read_cr4", BR_I64 },
+    { "write_cr0", BR_I64 }, { "write_cr3", BR_I64 }, { "write_cr4", BR_I64 },
+    { "print_int", BR_I64 }, { "print", BR_I64 }, { "println", BR_I64 },
+    { "exit", BR_I64 }, { "free", BR_I64 }, { "vec_push", BR_I64 },
+    { "syscall", BR_I64 }, { "syscall6", BR_I64 },
+    { "lidt", BR_I64 }, { "lgdt", BR_I64 }, { "invlpg", BR_I64 },
+    { "hlt", BR_I64 }, { "cli", BR_I64 }, { "sti", BR_I64 }, { "pause", BR_I64 },
+    { "swapgs", BR_I64 }, { "iretq", BR_I64 }, { "sysretq", BR_I64 },
+    { "set_syscall_stack", BR_I64 }, { "ljmp", BR_I64 }, { "int", BR_I64 }, { "asm", BR_I64 },
+    { "lodsb", BR_I64 }, { "stosb", BR_I64 }, { "stosd", BR_I64 },
+    { "pushfd", BR_I64 }, { "popfd", BR_I64 }, { "push", BR_I64 }, { "pop", BR_I64 },
+    { "stc", BR_I64 }, { "clc", BR_I64 }, { "cld", BR_I64 }, { "std", BR_I64 }, { "ud2", BR_I64 },
+    { "sizeof", BR_I64 }, { "offsetof", BR_I64 },
+    { "atomic_load_acquire", BR_I64 }, { "atomic_load_seq_cst", BR_I64 },
+    { "atomic_store_release", BR_I64 }, { "atomic_store_seq_cst", BR_I64 },
+    { "fetch_add", BR_I64 }, { "atomic_add", BR_I64 },
+    { "swap", BR_I64 }, { "compare_exchange", BR_I64 }, { "fence", BR_I64 },
+    { "cpu_pause", BR_I64 }, { "thread_spawn", BR_I64 }, { "thread_join", BR_I64 },
+    { "sched_setaffinity", BR_I64 },
+    { "rep_stosb", BR_I64 }, { "rep_stosw", BR_I64 }, { "rep_stosd", BR_I64 }, { "rep_stosq", BR_I64 },
+    { "rep_movsb", BR_I64 }, { "rep_movsw", BR_I64 }, { "rep_movsd", BR_I64 }, { "rep_movsq", BR_I64 },
+    { "save_context", BR_I64 }, { "restore_context", BR_I64 }, { "label_addr", BR_I64 },
+    { "section_start", BR_I64 }, { "section_end", BR_I64 },
+    { "__slice_eq", BR_I64 }, { "__slice_ne", BR_I64 },
+    { "cpuid", BR_NONE }, { "cpuid_edx", BR_NONE }, { "far_jump", BR_NONE },
+    { "int_carry", BR_NONE }, { "irq_restore", BR_NONE }, { "retfq", BR_NONE },
+};
+
+// The entry of a built-in function, or -1.
+static int builtin_index(const char* f) {
+    if (!f) return -1;
+    for (int i = 0; i < (int)(sizeof g_builtins / sizeof g_builtins[0]); i++)
+        if (!strcmp(f, g_builtins[i].name)) return i;
+    return -1;
+}
+
+// A function of the program named as a builtin is never called: every call
+// by that name is the builtin's, which with other arguments emits nothing or
+// another error (0.45.17). It is refused where it is declared, in a module
+// too. An impl method is called by its own symbol (name$Trait$Type).
+// The suggested name is the builtin's with the return type, as in 'read_i64'.
+static void refuse_builtin_names(AstNode* program) {
+    static const char word[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    for (int i = 0; program && i < program->child_count; i++) {
+        AstNode* fn = program->children[i];
+        const char* ret;
+        if (!fn || fn->type != AST_FUNCTION || !fn->name || strchr(fn->name, '$')) continue;
+        if (builtin_index(fn->name) < 0) continue;
+        ret = fn->value;
+        if (!ret || !ret[0] || (fn->is_pointer & 1) || ret[strspn(ret, word)]) ret = "fn";
+        if (fn->file) focus_file(fn->file);
+        diag_error(fn->line, fn->col, "'%s' is a built-in function, and a call to '%s' is always the built-in one; "
+                   "rename yours, e.g. '%s_%s'", fn->name, fn->name, fn->name, ret);
+    }
+}
+
 static int builtin_ret_ty(const char* f, VTy* out) {
-    if (!f) return 0;
-    if (!strcmp(f, "malloc")) { *out = ty_addr(); return 1; }
-    if (!strcmp(f, "read_rflags") || !strcmp(f, "irq_save") || !strcmp(f, "rdtsc") ||
-        !strcmp(f, "rdrand") || !strcmp(f, "rdseed")) {
-        *out = ty_from_spelled(NULL, "u64");
-        return 1;
-    }
-    if (!strcmp(f, "bss_start") || !strcmp(f, "bss_end")) {
-        *out = ty_from_spelled(NULL, "*u8");
-        return 1;
-    }
-    if (!strcmp(f, "strlen") || !strcmp(f, "strcmp") || !strcmp(f, "strcpy") ||
-        !strcmp(f, "open") || !strcmp(f, "read") || !strcmp(f, "write") || !strcmp(f, "close") ||
-        !strcmp(f, "inb") || !strcmp(f, "inw") || !strcmp(f, "inl") ||
-        !strcmp(f, "outb") || !strcmp(f, "outw") || !strcmp(f, "outl") ||
-        !strcmp(f, "div_raw") || !strcmp(f, "rem_raw") ||
-        !strcmp(f, "rdmsr") || !strcmp(f, "wrmsr") || !strcmp(f, "ltr") ||
-        !strcmp(f, "read_cr0") || !strcmp(f, "read_cr2") || !strcmp(f, "read_cr3") || !strcmp(f, "read_cr4") ||
-        !strcmp(f, "write_cr0") || !strcmp(f, "write_cr3") || !strcmp(f, "write_cr4") ||
-        !strcmp(f, "print_int") || !strcmp(f, "print") || !strcmp(f, "println") ||
-        !strcmp(f, "exit") || !strcmp(f, "free") || !strcmp(f, "vec_push") ||
-        !strcmp(f, "syscall") || !strcmp(f, "syscall6") ||
-        !strcmp(f, "lidt") || !strcmp(f, "lgdt") || !strcmp(f, "invlpg") ||
-        !strcmp(f, "hlt") || !strcmp(f, "cli") || !strcmp(f, "sti") || !strcmp(f, "pause") ||
-        !strcmp(f, "swapgs") || !strcmp(f, "iretq") || !strcmp(f, "sysretq") ||
-        !strcmp(f, "set_syscall_stack") || !strcmp(f, "ljmp") || !strcmp(f, "int") || !strcmp(f, "asm") ||
-        !strcmp(f, "lodsb") || !strcmp(f, "stosb") || !strcmp(f, "stosd") ||
-        !strcmp(f, "pushfd") || !strcmp(f, "popfd") || !strcmp(f, "push") || !strcmp(f, "pop") ||
-        !strcmp(f, "stc") || !strcmp(f, "clc") || !strcmp(f, "cld") || !strcmp(f, "std") || !strcmp(f, "ud2") ||
-        !strcmp(f, "sizeof") || !strcmp(f, "offsetof") ||
-        !strcmp(f, "atomic_load_acquire") || !strcmp(f, "atomic_load_seq_cst") ||
-        !strcmp(f, "atomic_store_release") || !strcmp(f, "atomic_store_seq_cst") ||
-        !strcmp(f, "fetch_add") || !strcmp(f, "atomic_add") ||
-        !strcmp(f, "swap") || !strcmp(f, "compare_exchange") || !strcmp(f, "fence") ||
-        !strcmp(f, "cpu_pause") || !strcmp(f, "thread_spawn") || !strcmp(f, "thread_join") ||
-        !strcmp(f, "sched_setaffinity") ||
-        !strcmp(f, "rep_stosb") || !strcmp(f, "rep_stosw") || !strcmp(f, "rep_stosd") || !strcmp(f, "rep_stosq") ||
-        !strcmp(f, "rep_movsb") || !strcmp(f, "rep_movsw") || !strcmp(f, "rep_movsd") || !strcmp(f, "rep_movsq") ||
-        !strcmp(f, "save_context") || !strcmp(f, "restore_context") || !strcmp(f, "label_addr") ||
-        !strcmp(f, "section_start") || !strcmp(f, "section_end") ||
-        !strcmp(f, "__slice_eq") || !strcmp(f, "__slice_ne")) {
-        *out = ty_i64();
-        return 1;
+    int i = builtin_index(f);
+    if (i < 0) return 0;
+    switch (g_builtins[i].ret) {
+    case BR_ADDR: *out = ty_addr(); return 1;
+    case BR_U64: *out = ty_from_spelled(NULL, "u64"); return 1;
+    case BR_PTR_U8: *out = ty_from_spelled(NULL, "*u8"); return 1;
+    case BR_I64: *out = ty_i64(); return 1;
+    case BR_NONE: return 0;
     }
     return 0;
 }
@@ -10450,6 +10499,10 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
             }
             if (fn && (fn->flags & AF_OWN) && g_stmt_expr == n)
                 diag_error(n->line, n->col, "an owning pointer must be moved into 'own *T'");
+            if (g_stmt_expr == n && g_let_discard != n && !(fn->is_pointer & 1) && fn->value &&
+                result_shaped(enum_lookup(fn->value)))
+                diag_error(n->line, n->col, "the result of '%s' is discarded; match it, use '?', "
+                           "or write 'let _ = %s(...);' to drop it on purpose", n->name, n->name);
         }
     }
     if (call_is_ms64(cg, n, indirect)) {
@@ -11494,10 +11547,17 @@ static void lower_slice_eq(Codegen* cg, AstNode* n) {
     for (i = 0; i < n->child_count; i++) lower_slice_eq(cg, n->children[i]);
 }
 
+static void refuse_struct_scalars(Codegen* cg, AstNode* s);
+
 // What statement n's expressions need before any of its code is generated.
+// It may run more than once on a statement; its checks report once.
 static void lower_stmt(Codegen* cg, AstNode* n) {
     lower_slice_eq(cg, n);
     widen_compares(cg, n);
+    if (n && !(n->flags & AF_SCALARS)) {
+        n->flags |= AF_SCALARS;
+        refuse_struct_scalars(cg, n);
+    }
 }
 
 static void gen_slice_eq_call(Codegen* cg, AstNode* n) {
@@ -13773,6 +13833,18 @@ void gen_array_index(Codegen* cg, AstNode* n) {
 static void emit_zero_frame(Codegen* cg, int off, int size) {
     int b = 0;
     emit(cg, "    xor rax, rax\n");
+    if (size >= 128) {
+        // A loop over the qwords (rcx and rbx are scratch, as in emit_copy_mem).
+        int top = new_label(cg);
+        b = size & ~7;
+        emit(cg, "    lea rcx, [rbp%+d]\n", off);
+        emit(cg, "    lea rbx, [rbp%+d]\n", off + b);
+        emit(cg, ".L%d:\n", top);
+        emit(cg, "    mov [rcx], rax\n");
+        emit(cg, "    add rcx, 8\n");
+        emit(cg, "    cmp rcx, rbx\n");
+        emit(cg, "    jb .L%d\n", top);
+    }
     for (; b + 8 <= size; b += 8) emit(cg, "    mov [rbp%+d], rax\n", off + b);
     if (b + 4 <= size) { emit(cg, "    mov dword [rbp%+d], eax\n", off + b); b += 4; }
     if (b + 2 <= size) { emit(cg, "    mov word [rbp%+d], ax\n", off + b); b += 2; }
@@ -13922,9 +13994,10 @@ static AstNode* text_as_array_literal(AstNode* s) {
 
 // The initializer *slot of the array `name` of n elements, a local or a global let (0.45.16): an
 // array literal of at most n values, or a string, which becomes the literal of its bytes and a 0.
-// Fewer values than n are accepted: the rest of a global is 0, the rest of a local is what an
-// uninitialized local holds. Before, a global took more values than n (and reserved them), a local
-// evaluated anything else and dropped it, and a local dropped a string. 1 when it is refused.
+// Fewer values than n are accepted: the rest is 0, in a global and in a local (gen_array_literal_into;
+// before 0.45.17 the rest of a local kept what the frame held). Before, a global took more values
+// than n (and reserved them), a local evaluated anything else and dropped it, and a local dropped a
+// string. 1 when it is refused.
 static int array_init_refused(AstNode** slot, const char* name, int n) {
     AstNode* init = *slot;
     int text = init->type == AST_STRING;
@@ -13947,7 +14020,8 @@ static int array_init_refused(AstNode** slot, const char* name, int n) {
 // element is stored at the stride a[i] reads with and at its own width. Before,
 // every element was a qword at i*8: b[1] of a [u8; 3] read a byte of the first
 // one. A struct element is built (literal) or copied, exactly its size. An
-// array of 8-byte elements keeps the instruction text it had.
+// array of 8-byte elements keeps the instruction text it had. The elements
+// after the last value are 0, as in a global (0.45.17).
 static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
     const char* et = sym->type_name;
     int is_st = 0;
@@ -13987,6 +14061,8 @@ static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
             emit_sized_store_mark(cg, mem, el, 0, 0);
         }
     }
+    if (lit->child_count < sym->array_len)
+        emit_zero_frame(cg, sym->offset + lit->child_count * el, (sym->array_len - lit->child_count) * el);
     emit(cg, "    lea rax, [rbp%d]\n", sym->offset);
 }
 
@@ -14702,7 +14778,8 @@ static void diag_struct_source(Codegen* cg, AstNode* dst, const char* dt, AstNod
 // those programs mean, so the type is asked for. A call that returns P and a
 // literal already make u a P and are built before this (gen_stmt). The
 // element `for x in s` reads (AF_NOCHECK) has its own error where it is read.
-// u is then declared a P so that its uses do not report again. 1 if refused.
+// u is then declared a P, and bad (AF_BAD), so that its uses do not report
+// again. 1 if refused.
 static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     char shown[64];
     const char* t;
@@ -14716,6 +14793,7 @@ static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     diag_error(n->line, n->col, "'%s' needs a type: the value is a struct %s; write 'let %s: %s = %s;'",
                n->name, st->name, n->name, st->name, shown);
     symtab_add_struct(cg->symtab, n->name, st->name, st->size);
+    n->flags |= AF_BAD;
     return 1;
 }
 
@@ -14763,6 +14841,211 @@ static int refuse_built_struct_let(Codegen* cg, AstNode* n) {
     bare.child_count = 0;
     gen_stmt(cg, &bare);
     return 1;
+}
+
+// How a struct value is spelled to read its field f: `p.f`, and `q.f` for `*q`
+// (a field reads through the pointer). addr, if not NULL, gets how its
+// address is spelled: `&p`, and `q` for `*q`.
+static void struct_field_text(AstNode* e, const char* f, char* field, int flen, char* addr, int alen) {
+    char base[96];
+    int deref = e->type == AST_DEREF && e->child_count == 1;
+    short_place_text(deref ? e->children[0] : e, base, sizeof base);
+    snprintf(field, flen, "%s.%s", base, f);
+    if (addr) snprintf(addr, alen, "%s%s", deref ? "" : "&", base);
+}
+
+// The first field of the struct st, for an example; "f" if it has none.
+static const char* first_field(Codegen* cg, const char* st) {
+    StructType* t = typetab_lookup(cg->types, (char*)st);
+    return (t && t->field_count > 0 && t->fields[0].name) ? t->fields[0].name : "f";
+}
+
+// A struct read where a number goes (0.45.17; before, its address, or for a
+// global its first 8 bytes, with no message).
+static void diag_struct_scalar(Codegen* cg, AstNode* e, const char* st) {
+    char what[96], field[160], addr[128];
+    short_place_text(e, what, sizeof what);
+    struct_field_text(e, first_field(cg, st), field, sizeof field, addr, sizeof addr);
+    diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), %s for its address, "
+               "or compare field by field", what, st, field, addr);
+}
+
+// `a == b` of two structs compared their addresses before 0.45.17.
+static void diag_struct_compare(Codegen* cg, AstNode* n, const char* st) {
+    char a[160], b[160], how[400];
+    const char* f = first_field(cg, st);
+    int eq = !strcmp(n->op, "=="), ne = !strcmp(n->op, "!=");
+    struct_field_text(n->children[0], f, a, sizeof a, NULL, 0);
+    struct_field_text(n->children[1], f, b, sizeof b, NULL, 0);
+    if (eq || ne)
+        snprintf(how, sizeof how, " (%s %s %s %s ...)", a, n->op, b, eq ? "&&" : "||");
+    else
+        how[0] = 0;
+    diag_error(n->line, n->col, "cannot compare structs with '%s'; compare the fields%s, or use a comparison function",
+               n->op, how);
+}
+
+// Where a part of a statement is (refuse_struct_scalar): where a number goes,
+// where a struct is a value (its own check tells a wrong one), or where a
+// struct destination takes the whole value, an operator on structs included
+// (diag_struct_source and diag_struct_return name the operator).
+typedef enum { SV_SCALAR, SV_VALUE, SV_WHOLE } StructPlace;
+
+// Where argument i of the call c is: a parameter of a struct takes it whole
+// (check_struct_arg); one of a pointer (it asks for '&'), of a type parameter
+// or of a callee not known here, and the struct of sizeof and of vec_push,
+// take a struct value. Another builtin and a parameter of an integer type
+// take a number.
+static StructPlace struct_arg_place(Codegen* cg, AstNode* c, int i) {
+    AstNode* fn;
+    AstNode* par;
+    if (!c->name) return SV_VALUE;
+    if (builtin_index(c->name) >= 0)
+        return (!strcmp(c->name, "sizeof") || !strcmp(c->name, "vec_push")) ? SV_VALUE : SV_SCALAR;
+    fn = find_func(cg, c->name);
+    if (!fn || i >= fn->child_count - 1 || !(par = fn->children[i])) return SV_VALUE;
+    if (par->is_pointer & 1) return SV_VALUE;
+    if (par->value && is_record(cg, par->value)) return SV_WHOLE;
+    return (!par->struct_type && prim_width(par->value)) ? SV_SCALAR : SV_VALUE;
+}
+
+// The one test of "a struct is used as a number" (0.45.17): e, a part of a
+// statement at place, is a struct (struct_value_type) where a number goes.
+// Before, it was its address (a global: its first 8 bytes), with no message.
+// A struct is a value in an argument (struct_arg_place), a struct
+// destination, a `return` (gen_struct_return checks it), `&p`, `p.f`, the
+// base of `a[i]` and a struct field of a literal; anywhere else (an operand, a
+// condition, a cast, an integer destination or parameter) it is refused, and
+// `a == b` of two structs has its own message. A use of a declaration already
+// refused (rests_on_bad) is not reported again.
+static void refuse_struct_scalar(Codegen* cg, AstNode* e, StructPlace place) {
+    const char* st;
+    int i;
+    if (!e) return;
+    if (place == SV_WHOLE) {
+        if (e->type == AST_BINOP || e->type == AST_UNARY) return;
+        place = SV_VALUE;
+    }
+    if (place == SV_SCALAR && (st = struct_value_type(cg, e)) != NULL) {
+        if (!rests_on_bad(cg, e)) diag_struct_scalar(cg, e, st);
+        return;
+    }
+    switch (e->type) {
+    case AST_ADDR_OF:
+    case AST_FIELD_ACCESS:
+        for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], SV_VALUE);
+        return;
+    case AST_STRUCT_LITERAL:
+        // Each child is `name: value`; a struct field takes a struct (store_literal_fields).
+        for (i = 0; i < e->child_count; i++) {
+            AstNode* fv = e->children[i];
+            char* ft = (fv && fv->name) ? typetab_field_type(cg->types, e->struct_type, fv->name) : NULL;
+            if (fv && fv->child_count > 0)
+                refuse_struct_scalar(cg, fv->children[0],
+                                     (ft && ft[0] != '*' && is_record(cg, ft)) ? SV_VALUE : SV_SCALAR);
+        }
+        return;
+    case AST_INDEX:
+        for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], i == 0 ? SV_VALUE : SV_SCALAR);
+        return;
+    case AST_CALL:
+        for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], struct_arg_place(cg, e, i));
+        return;
+    case AST_MATCH:
+        if (e->child_count > 0) refuse_struct_scalar(cg, e->children[0], SV_VALUE);
+        return;
+    case AST_COMPARE:
+        if (e->child_count == 2 && e->op && (st = struct_value_type(cg, e->children[0])) &&
+            struct_value_type(cg, e->children[1])) {
+            if (!rests_on_bad(cg, e->children[0]) && !rests_on_bad(cg, e->children[1]))
+                diag_struct_compare(cg, e, st);
+            return;
+        }
+        break;
+    default:
+        break;
+    }
+    for (i = 0; i < e->child_count; i++) refuse_struct_scalar(cg, e->children[i], SV_SCALAR);
+}
+
+// Where the value of `dst = v` (or `let dst: T = v`) goes: a struct
+// destination takes it whole (struct) and an array field is
+// whole_array_field's (array); a literal or a call of a struct given to
+// another type is refuse_built_struct's. Else a number.
+static StructPlace store_struct_place(Codegen* cg, AstNode* v, int to_struct, int to_array) {
+    if (to_struct) return SV_WHOLE;
+    if (to_array || v->type == AST_STRUCT_LITERAL || call_return_struct(cg, v)) return SV_VALUE;
+    return SV_SCALAR;
+}
+
+// refuse_struct_scalar over the expressions of the statement s, not the
+// statements inside it (each block's are checked as it is generated).
+static void refuse_struct_scalars(Codegen* cg, AstNode* s) {
+    AstNode dst;
+    AstNode* kids[2];
+    AstNode* v;
+    int i;
+    if (!s) return;
+    switch (s->type) {
+    case AST_LET:
+        if (s->child_count < 1) return;
+        v = s->children[0];
+        if (s->struct_type && !strcmp(s->struct_type, "__array__") && v->type == AST_ARRAY_LITERAL) {
+            StructPlace ep = (s->value && is_record(cg, s->value)) ? SV_WHOLE : SV_SCALAR;
+            for (i = 0; i < v->child_count; i++) refuse_struct_scalar(cg, v->children[i], ep);
+            return;
+        }
+        if (!s->value && !s->is_pointer && !s->struct_type) {
+            refuse_struct_scalar(cg, v, SV_VALUE);   // untyped: refuse_untyped_struct_let
+            return;
+        }
+        refuse_struct_scalar(cg, v, store_struct_place(cg, v, s->struct_type && is_record(cg, s->struct_type), 0));
+        return;
+    case AST_ASSIGN:
+        if (s->child_count < 1) return;
+        dst = assigned_name(s);
+        refuse_struct_scalar(cg, s->children[0], store_struct_place(cg, s->children[0], struct_value_type(cg, &dst) != NULL, 0));
+        return;
+    case AST_FIELD_ASSIGN:
+    case AST_ARRAY_ASSIGN:
+        if (s->child_count < 2) return;
+        // The place as the source spells it: obj.f, or base[index].
+        memset(&dst, 0, sizeof dst);
+        dst.type = s->type == AST_FIELD_ASSIGN ? AST_FIELD_ACCESS : AST_INDEX;
+        dst.name = s->type == AST_FIELD_ASSIGN ? s->name : NULL;
+        dst.child_count = s->child_count - 1;
+        for (i = 0; i < dst.child_count; i++) kids[i] = s->children[i];
+        dst.children = kids;
+        refuse_struct_scalar(cg, &dst, SV_VALUE);
+        v = s->children[s->child_count - 1];
+        refuse_struct_scalar(cg, v, store_struct_place(cg, v, struct_value_type(cg, &dst) != NULL,
+                                                         array_field(cg, &dst) != NULL));
+        return;
+    case AST_MEM_STORE:
+        if (s->child_count < 2) return;
+        refuse_struct_scalar(cg, s->children[0]->children[0], SV_SCALAR);
+        refuse_struct_scalar(cg, s->children[1], store_struct_place(cg, s->children[1], struct_value_type(cg, s->children[0]) != NULL, 0));
+        return;
+    case AST_RETURN:
+        if (s->child_count > 0)
+            refuse_struct_scalar(cg, s->children[0], (g_cur_fn && fn_ret_struct(g_cur_fn)) ? SV_WHOLE : SV_VALUE);
+        return;
+    case AST_IF:
+    case AST_WHILE:
+        // The condition; `if carry { }` has none. An `else if` is a block of its own.
+        if (s->child_count > 0 && !(s->flags & AF_CARRY)) refuse_struct_scalar(cg, s->children[0], SV_SCALAR);
+        return;
+    case AST_BLOCK:
+    case AST_LABEL:
+    case AST_BREAK:
+    case AST_CONTINUE:
+    case AST_JMP:
+    case AST_DATA:
+        return;
+    default:
+        refuse_struct_scalar(cg, s, SV_VALUE);   // a statement of its own, such as a call
+        return;
+    }
 }
 
 // `let dst: P = src` (init) or `dst = src`, where dst is a struct: a local, a
@@ -16798,7 +17081,6 @@ static char* try_show(const char* t) {
 /* `?` is a match on Ok/Err. The Err arm returns the function's Err. The
  * payload types have to be the same string the enum layout stored. */
 static int try_shape_ok(AstNode* n, EnumType* src) {
-    Variant* ok;
     Variant* er;
     Variant* rer;
     EnumType* ret;
@@ -16808,14 +17090,13 @@ static int try_shape_ok(AstNode* n, EnumType* src) {
     char* dd;
     char* name;
     if (!n || !src) return 0;
-    ok = variant_by_name(src, "Ok");
-    er = variant_by_name(src, "Err");
-    if (!ok || !er || ok->field_count != 1 || er->field_count != 1) {
+    if (!result_shaped(src)) {
         name = demangle_disp(src->name);
         diag_error(n->line, n->col, "'?' needs variants Ok(T) and Err(E) on '%s'", name);
         free(name);
         return 0;
     }
+    er = variant_by_name(src, "Err");
     ret = (n->value) ? enum_lookup(n->value) : NULL;
     rer = ret ? variant_by_name(ret, "Err") : NULL;
     st = er->fields[0].type_name ? er->fields[0].type_name : "";
@@ -21178,6 +21459,26 @@ static void emit_acc_plus_rax(Codegen* cg) {
     if (g_tail_bits < 64) emit_width_trunc(cg, g_tail_bits, g_tail_sg);
 }
 
+// `let _ = e;` with no type (0.45.17, DESIGN_SECURITY R3): e is evaluated and
+// its value dropped on purpose. No name is declared, so it can be repeated
+// and `_` is not a variable after it.
+static int let_discards(AstNode* n) {
+    return n->type == AST_LET && n->name && !strcmp(n->name, "_") && n->child_count == 1 &&
+           !n->value && !n->is_pointer && !n->struct_type;
+}
+
+// e of `let _ = e;`: a call is generated as a call statement (an enum or a
+// struct result goes to a temporary, as when it stands alone), and dropping a
+// Result there is not an error (gen_user_call).
+static void gen_discard(Codegen* cg, AstNode* e) {
+    AstNode* prev_stmt = g_stmt_expr;
+    AstNode* prev_discard = g_let_discard;
+    if (e->type == AST_CALL) g_stmt_expr = g_let_discard = e;
+    gen_expr(cg, e);
+    g_stmt_expr = prev_stmt;
+    g_let_discard = prev_discard;
+}
+
 static void gen_stmt_node(Codegen* cg, AstNode* n) {
     if (!n) return;  // Null safety
     lower_stmt(cg, n);
@@ -21341,6 +21642,10 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         else
             emit_hosted_epilogue(cg);
     } else if (n->type == AST_LET) {
+        if (let_discards(n)) {
+            gen_discard(cg, n->children[0]);
+            return;
+        }
         if (n->name && symtab_redeclared(cg->symtab, n->name)) {
             diag_error(n->line, n->col, "redeclaration of '%s' in the same block", n->name);
             return;
@@ -23196,17 +23501,32 @@ typedef struct {
 } FrameVar;
 
 typedef struct { int dst, src; } FrameCopy;         // `r = q`: r holds what q holds
-typedef struct { AstNode* at; int var; } FrameReturn;  // `return q`
+// Where a value goes that outlives the frame (0.45.17): out of the function by
+// `return`, into a global (g = q), into a part of a global or through a
+// pointer it holds (g.f = q, g[i] = q, g.next = q), or through a pointer that
+// a parameter gave (out.next = q, *out = q, out[i] = q).
+typedef enum { EXIT_RETURN, EXIT_GLOBAL, EXIT_THROUGH_GLOBAL, EXIT_PARAM } FrameExitKind;
+
+// `return q`, or a store of q into a place that outlives the frame: reported
+// once the whole function is read, since q may be set later in it.
+typedef struct {
+    AstNode* at;
+    int var;
+    FrameExitKind kind;
+    const char* root;  // the global or the parameter, for a store
+} FrameExit;
 
 typedef struct {
     Codegen* cg;
     AstNode* fn;
     FrameVar* vars;
     int nvars;
+    int nparams;       // vars[0 .. nparams-1] are the parameters
+    int lasts;         // frame_lasts_program: a store of a frame address is allowed
     FrameCopy* copies;
     int ncopies;
-    FrameReturn* rets;
-    int nrets;
+    FrameExit* exits;
+    int nexits;
 } FrameScan;
 
 // What `let v = e` or `v = e` gives v: a frame address, or the variable whose
@@ -23388,6 +23708,21 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, AstNode* addr, const c
                what, shown, addr->line, owner, hint);
 }
 
+// The variable of this function that e names (also under `as`), or -1.
+static int held_var(FrameScan* fs, AstNode* e) {
+    e = strip_casts(e);
+    return (e && e->type == AST_IDENT && e->name && !e->qual) ? frame_var(fs, e->name) : -1;
+}
+
+static void add_frame_exit(FrameScan* fs, AstNode* at, int var, FrameExitKind kind, const char* root) {
+    fs->exits = safe_realloc(fs->exits, sizeof(FrameExit) * (size_t)(fs->nexits + 1));
+    fs->exits[fs->nexits].at = at;
+    fs->exits[fs->nexits].var = var;
+    fs->exits[fs->nexits].kind = kind;
+    fs->exits[fs->nexits].root = root;
+    fs->nexits++;
+}
+
 // `return e`: a frame address is refused here. A variable is checked when the
 // whole function has been read, since it may be set to one after this line.
 // A slice return has its own check (gen_slice_return), and a naked function
@@ -23402,13 +23737,135 @@ static int check_frame_return(FrameScan* fs, AstNode* e) {
         return 1;
     }
     if (literal_only) return 0;
-    e = strip_casts(e);
-    v = (e && e->type == AST_IDENT && e->name && !e->qual) ? frame_var(fs, e->name) : -1;
-    if (v < 0) return 0;
-    fs->rets = safe_realloc(fs->rets, sizeof(FrameReturn) * (size_t)(fs->nrets + 1));
-    fs->rets[fs->nrets].at = e;
-    fs->rets[fs->nrets].var = v;
-    fs->nrets++;
+    v = held_var(fs, e);
+    if (v >= 0) add_frame_exit(fs, strip_casts(e), v, EXIT_RETURN, NULL);
+    return 0;
+}
+
+// A global of the program by that name, in the function's module or flat.
+static int frame_global(FrameScan* fs, const char* name) {
+    GlobalSymbolTable* gst = fs->cg->global_symtab;
+    return global_exact(gst, name) || (fs->fn->mod && global_exact(gst, link_sym(fs->fn->mod, name)));
+}
+
+// The variable a place starts from: `out` in out.next, out[i], *out, *(out + 8).
+static AstNode* place_root(AstNode* n) {
+    for (n = strip_casts(n); n; n = strip_casts(n->children[0])) {
+        if (n->type == AST_IDENT) return n;
+        if (n->child_count < 1 || (n->type != AST_FIELD_ACCESS && n->type != AST_INDEX &&
+                                   n->type != AST_DEREF && n->type != AST_BINOP)) return NULL;
+    }
+    return NULL;
+}
+
+// A store into a place that outlives the frame: the kind and the root name,
+// else EXIT_RETURN (meaning: not such a place). obj is the place itself for
+// `g = v`, or what a field or an element is taken from; in_frame when it is
+// storage of this frame (frame_object), whose fields and elements are too. A
+// place reached through a local pointer is not followed: it may point into
+// the frame as well.
+static FrameExitKind store_place(FrameScan* fs, AstNode* obj, int in_frame, const char** root) {
+    AstNode* r = in_frame ? NULL : place_root(obj);
+    int v;
+    if (!r || !r->name) return EXIT_RETURN;
+    *root = r->name;
+    if (r->qual) return EXIT_THROUGH_GLOBAL;
+    v = frame_var(fs, r->name);
+    if (v < 0) return frame_global(fs, r->name) ? EXIT_THROUGH_GLOBAL : EXIT_RETURN;
+    return v < fs->nparams ? EXIT_PARAM : EXIT_RETURN;
+}
+
+// A frame address (addr, or a variable at that holds it) stored where it
+// outlives the frame: in the global root or through the parameter root.
+static void diag_frame_store(AstNode* at, AstNode* addr, FrameExitKind kind, const char* root) {
+    char shown[128], owner[80], what[128], where[160];
+    frame_address_text(addr, shown, sizeof shown);
+    frame_owner_text(addr, owner, sizeof owner);
+    if (kind == EXIT_GLOBAL)
+        snprintf(where, sizeof where, "in the global '%s', which outlives the function", root);
+    else if (kind == EXIT_THROUGH_GLOBAL)
+        snprintf(where, sizeof where, "through the global '%s', which outlives the function", root);
+    else
+        snprintf(where, sizeof where, "through the parameter '%s', whose memory the caller keeps", root);
+    if (at == addr) {
+        diag_error(at->line, at->col, "cannot store %s %s: %s lives in this function's frame, "
+                   "which is gone after the return; store the value itself, or the address of a global "
+                   "or of heap memory", shown, where, owner);
+        return;
+    }
+    place_text(at, what, sizeof what);
+    diag_error(at->line, at->col, "cannot store %s %s: it holds %s (line %d), and %s lives in this function's "
+               "frame, which is gone after the return (this check does not follow which assignment runs last); "
+               "store the value itself, or the address of a global or of heap memory",
+               what, where, shown, addr->line, owner);
+}
+
+// A `break` that leaves the loop whose body n is (not one of an inner loop).
+static int breaks_loop(AstNode* n) {
+    if (!n || n->type == AST_WHILE) return 0;
+    if (n->type == AST_BREAK) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (breaks_loop(n->children[i])) return 1;
+    return 0;
+}
+
+// The frame of fn lives until the program ends: fn is main (the program exits
+// when it returns) or _start (the entry of --freestanding and --flat; nothing
+// called it), or it never returns: a statement of its body is
+// `while (N)`, N a nonzero literal, with no break, and no `return` comes
+// before it (a kernel's kmain ends in `while (1) { hlt(); }`). Its locals may
+// be stored in a global or through a pointer.
+static int frame_lasts_program(AstNode* fn) {
+    AstNode* body = fn->children[fn->child_count - 1];
+    if (!fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"))) return 1;
+    for (int i = 0; body && body->type == AST_BLOCK && i < body->child_count; i++) {
+        AstNode* s = body->children[i];
+        AstNode* c = (s && s->type == AST_WHILE && s->child_count == 2) ? s->children[0] : NULL;
+        long long cv;
+        if (c && c->type == AST_NUMBER && c->value && parse_i64(c->value, &cv) && cv != 0 &&
+            !breaks_loop(s->children[1]))
+            return 1;
+        if (node_has_return(s)) return 0;
+    }
+    return 0;
+}
+
+// `g = e`, `x.f = e`, `x[i] = e`, `*x = e` (0.45.17): e must not be a frame
+// address if the place outlives the frame (store_place) and the frame does not
+// last as long as the program (frame_lasts_program). A variable is checked at
+// the end, as in `return`. A naked function has no frame: only `&P { ... }`.
+// 1 if refused.
+static int check_frame_store(FrameScan* fs, AstNode* n) {
+    const char* rec;
+    const char* elem;
+    const char* root = NULL;
+    FrameExitKind kind;
+    AstNode* e;
+    AstNode* addr;
+    int v;
+    if (fs->lasts) return 0;
+    if (n->type == AST_ASSIGN && n->name && n->child_count == 1) {
+        kind = n->qual ? EXIT_GLOBAL : frame_var(fs, n->name) >= 0 ? EXIT_RETURN
+             : frame_global(fs, n->name) ? EXIT_GLOBAL : EXIT_RETURN;
+        root = n->name;
+    } else if (n->type == AST_FIELD_ASSIGN && n->child_count == 2) {
+        kind = store_place(fs, n->children[0], frame_object(fs, n->children[0], &rec, &elem) && rec, &root);
+    } else if (n->type == AST_ARRAY_ASSIGN && n->child_count == 3) {
+        kind = store_place(fs, n->children[0], frame_object(fs, n->children[0], &rec, &elem) && elem, &root);
+    } else if (n->type == AST_MEM_STORE && n->child_count == 2) {
+        kind = store_place(fs, n->children[0], 0, &root);
+    } else {
+        return 0;
+    }
+    if (kind == EXIT_RETURN) return 0;
+    e = n->children[n->child_count - 1];
+    addr = frame_address(fs, e);
+    if (addr && (!(fs->fn->flags & AF_NAKED) || addressed_struct_literal(addr))) {
+        diag_frame_store(addr, addr, kind, root);
+        return 1;
+    }
+    v = (fs->fn->flags & AF_NAKED) ? -1 : held_var(fs, e);
+    if (v >= 0) add_frame_exit(fs, strip_casts(e), v, kind, root);
     return 0;
 }
 
@@ -23434,6 +23891,8 @@ static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
     } else if (in_loop && addressed_struct_literal(n)) {
         diag_literal_in_loop(n);
         return;
+    } else if (check_frame_store(fs, n)) {
+        return;
     }
     if ((n->type == AST_LET || n->type == AST_ASSIGN) && n->child_count > 0)
         flow = frame_flow(fs, n->children[0]);
@@ -23449,8 +23908,9 @@ static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
     }
 }
 
-// `return q` where q holds a frame address, directly or through `r = q`.
-static void report_frame_returns(FrameScan* fs) {
+// `return q`, or a store of q that outlives the frame, where q holds a frame
+// address, directly or through `r = q`.
+static void report_frame_exits(FrameScan* fs) {
     int changed = 1;
     int i;
     while (changed) {
@@ -23465,19 +23925,24 @@ static void report_frame_returns(FrameScan* fs) {
             }
         }
     }
-    for (i = 0; i < fs->nrets; i++) {
-        FrameVar* r = &fs->vars[fs->rets[i].var];
-        if (r->holds) diag_frame_return(fs, fs->rets[i].at, r->holds, r->holds_type);
+    for (i = 0; i < fs->nexits; i++) {
+        FrameExit* x = &fs->exits[i];
+        FrameVar* r = &fs->vars[x->var];
+        if (!r->holds) continue;
+        if (x->kind == EXIT_RETURN) diag_frame_return(fs, x->at, r->holds, r->holds_type);
+        else diag_frame_store(x->at, r->holds, x->kind, x->root);
     }
 }
 
 // A pointer into this function's frame must not outlive it (0.45.5; the
-// literal since 0.45.3). One walk over the body, before any code is
-// generated, finds the frame addresses (frame_address) and refuses `return`
-// of one, also of a variable set to one anywhere in the function, through
-// `let r = q` too, and `&P { ... }` in a loop. Not followed: a store of one
-// in a global, a field or through a pointer, a call that keeps or returns it,
-// arithmetic on it, and a slice of a local array.
+// literal since 0.45.3; stores since 0.45.17). One walk over the body, before
+// any code is generated, finds the frame addresses (frame_address) and
+// refuses `return` of one, and a store of one in a global (or a field or an
+// element of one) or through a pointer a parameter or a global gives
+// (check_frame_store), also of a variable set to one anywhere in the
+// function, through `let r = q` too, and `&P { ... }` in a loop. Not
+// followed: a store through a local pointer, a call that keeps or returns
+// it, arithmetic on it, and a slice of a local array.
 static void check_frame_escapes(Codegen* cg, AstNode* fn) {
     FrameScan fs;
     int i;
@@ -23488,11 +23953,13 @@ static void check_frame_escapes(Codegen* cg, AstNode* fn) {
     fs.fn = fn;
     for (i = 0; i < params; i++)
         if (fn->children[i] && fn->children[i]->name) add_frame_var(&fs, fn->children[i]);
+    fs.nparams = fs.nvars;
+    fs.lasts = frame_lasts_program(fn);
     scan_frame(&fs, fn->children[params], 0);
-    report_frame_returns(&fs);
+    report_frame_exits(&fs);
     free(fs.vars);
     free(fs.copies);
-    free(fs.rets);
+    free(fs.exits);
 }
 
 void gen_func(Codegen* cg, AstNode* n) {
@@ -26784,6 +27251,7 @@ int main(int argc, char** argv) {
     build_type_table(ast);
     const_settle();
     check_traits(ast, types);
+    refuse_builtin_names(ast);
 
     // An AXE2 image is text, data and bss in that order. A named section or a
     // load address would move bytes the header does not describe.

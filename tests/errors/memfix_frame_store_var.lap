@@ -1,0 +1,38 @@
+// A variable that holds a frame address (set anywhere in the function, or copied from one that
+// does) cannot be stored where it outlives the function either (0.45.17). 0.45.16 compiled these.
+struct Node { v: i64, next: *Node }
+
+let gp: *i64 = 0;
+let garr: [*i64; 4];
+
+fn link(out: *Node) {
+    let t: Node;
+    let q: *Node = &t;
+    out.next = q;
+}
+
+fn fill(out: **i64) {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let r: *i64 = q;
+    *out = r;
+}
+
+fn keep(i: i64) {
+    let a: [i64; 4];
+    let q: *i64 = 0;
+    garr[i] = q;
+    q = &a[1];
+}
+
+fn keep_cast() {
+    let t: u8 = 1;
+    let q = &t;
+    gp = q as *i64;
+}
+
+fn main() -> i32 {
+    let n: Node;
+    link(&n);
+    return 0;
+}

@@ -1,0 +1,63 @@
+// A struct used where a number goes is refused (0.45.17). With 0.45.16 every line below compiled:
+// the value was the struct's address (a global struct: its first 8 bytes), with no message.
+// Main comes last; each other function has one form.
+struct P { x: i64, y: i64 }
+struct H { p: P, k: i64 }
+
+let gp: P;
+
+fn take(v: i64) -> i64 {
+    return v;
+}
+
+fn to_int(p: P) -> i64 {
+    let x: i64 = p;
+    return x;
+}
+
+fn to_ptr(p: P) -> i64 {
+    let q: *P = p;
+    return q.y;
+}
+
+fn assign(p: P) -> i64 {
+    let x: i64 = 0;
+    x = p;
+    return x;
+}
+
+fn arith(p: P) -> i64 {
+    return p + 1;
+}
+
+fn cond(p: P) -> i64 {
+    if (p) { return 1; }
+    while (!p) { return 2; }
+    return 0;
+}
+
+fn casts(p: P) -> i64 {
+    return p as i64;
+}
+
+fn args(p: P) -> i64 {
+    print_int(p);
+    return take(p);
+}
+
+fn parts(h: H, q: *P) -> i64 {
+    let a: [P; 2];
+    let x: i64 = h.p + a[0] + *q + gp;
+    return x;
+}
+
+fn fields(p: P, h: *H) -> i64 {
+    let n: [i64; 2] = [p, 1];
+    let r: P = P { x: p, y: 2 };
+    h.k = p;
+    return n[1] + r.y;
+}
+
+fn main() -> i32 {
+    return 0;
+}

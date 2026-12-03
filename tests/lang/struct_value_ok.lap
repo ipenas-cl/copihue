@@ -1,0 +1,55 @@
+// What stays allowed next to the rules of 0.45.17 (a struct is not a number, and two structs are
+// not compared with ==): a struct by value as an argument, a destination (let, =, a field, an
+// element) and a return; a comparison field by field and by a function; &p == &q (addresses, on
+// purpose); a pointer compared with a pointer or 0; sizeof of a struct. Each value on its line.
+struct P { x: i64, y: i64 }
+struct H { p: P, k: i64 }
+
+let gp: P;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn sum(p: P) -> i64 {
+    return p.x + p.y;
+}
+
+fn swapped(p: P) -> P {
+    let r: P = P { x: p.y, y: p.x };
+    return r;
+}
+
+fn same(a: P, b: P) -> i64 {
+    return a.x == b.x && a.y == b.y;
+}
+
+fn main() -> i32 {
+    let a: P = P { x: 3, y: 4 };
+    let b: P = a;
+    show(sum(a));                   // 7
+    show(same(a, b));               // 1
+    show(&a == &b);                 // 0: two locals, two addresses
+    let c: P = swapped(a);
+    show(c.x * 10 + c.y);           // 43
+    show(same(a, c));               // 0
+    b = c;
+    show(b.x);                      // 4
+    let h: H;
+    h.p = a;
+    h.k = 5;
+    gp = h.p;
+    show(gp.y + h.k);               // 9
+    let arr: [P; 2];
+    arr[1] = c;
+    show(sum(arr[1]));              // 7
+    let q: *P = &arr[1];
+    show(q == &arr[1]);             // 1
+    show(q != 0);                   // 1
+    let d: P = *q;
+    show(d.x == c.x && d.y == c.y); // 1
+    show(sizeof(a));                // 16
+    return 0;
+}
