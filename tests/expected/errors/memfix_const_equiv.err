@@ -1,0 +1,91 @@
+tests/errors/memfix_const_equiv.lap:14:12: error: the value of a constant uses 'n', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const n = 5
+     14 | const C1 = n + 1;
+        |            ^
+tests/errors/memfix_const_equiv.lap:15:12: error: the value of a constant calls 'seed', which runs only when the program runs; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write the value as a number or as another const
+     15 | const C2 = seed() * 2;
+        |            ^
+tests/errors/memfix_const_equiv.lap:16:12: error: the value of a constant divides by zero
+     16 | const C3 = 10 / (3 - 3);
+        |            ^
+tests/errors/memfix_const_equiv.lap:17:12: error: the value of a constant uses sizeof(seed), and 'seed' is a function, not a type; in a constant expression sizeof takes a type or a global: sizeof(P), sizeof(i64), sizeof(a global)
+     17 | const C4 = sizeof(seed);
+        |            ^
+tests/errors/memfix_const_equiv.lap:18:12: error: the value of a constant uses offsetof(P, y), and struct 'P' has no field 'y'
+     18 | const C5 = offsetof(P, y);
+        |            ^
+tests/errors/memfix_const_equiv.lap:19:12: error: the value of a constant uses 'true', which is a bool; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write 1
+     19 | const C6 = true;
+        |            ^
+tests/errors/memfix_const_equiv.lap:20:12: error: the value of a constant uses a cast to 'P', which is not an integer or a pointer type; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     20 | const C7 = 4 as P;
+        |            ^
+tests/errors/memfix_const_equiv.lap:21:12: error: the value of a constant uses 'missing', which is not declared; declare it with const missing = <integer>
+     21 | const C8 = missing + 1;
+        |            ^
+tests/errors/memfix_const_equiv.lap:22:12: error: the value of a constant uses an address (&x); a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     22 | const C9 = &n;
+        |            ^
+tests/errors/memfix_const_equiv.lap:23:13: error: the value of a constant uses a field access; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     23 | const C10 = pt.x;
+        |             ^
+tests/errors/memfix_const_equiv.lap:37:18: error: an array length uses 'n', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const n = 5
+     37 |     let a1: [u8; n + 1];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:38:18: error: an array length calls 'seed', which runs only when the program runs; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write the value as a number or as another const
+     38 |     let a2: [u8; seed() * 2];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:39:18: error: an array length divides by zero
+     39 |     let a3: [u8; 10 / (3 - 3)];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:40:18: error: an array length uses sizeof(seed), and 'seed' is a function, not a type; in a constant expression sizeof takes a type or a global: sizeof(P), sizeof(i64), sizeof(a global)
+     40 |     let a4: [u8; sizeof(seed)];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:41:18: error: an array length uses offsetof(P, y), and struct 'P' has no field 'y'
+     41 |     let a5: [u8; offsetof(P, y)];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:42:18: error: an array length uses 'true', which is a bool; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write 1
+     42 |     let a6: [u8; true];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:43:18: error: an array length uses a cast to 'P', which is not an integer or a pointer type; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     43 |     let a7: [u8; 4 as P];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:44:18: error: an array length uses 'missing', which is not declared; declare it with const missing = <integer>
+     44 |     let a8: [u8; missing + 1];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:45:18: error: an array length uses an address (&x); a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     45 |     let a9: [u8; &n];
+        |                  ^
+tests/errors/memfix_const_equiv.lap:46:19: error: an array length uses a field access; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     46 |     let a10: [u8; pt.x];
+        |                   ^
+tests/errors/memfix_const_equiv.lap:25:15: error: the initializer of global 'g1' uses 'n', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const n = 5
+     25 | let g1: i64 = n + 1;
+        |               ^
+tests/errors/memfix_const_equiv.lap:26:15: error: the initializer of global 'g2' calls 'seed', which runs only when the program runs; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write the value as a number or as another const
+     26 | let g2: i64 = seed() * 2;
+        |               ^
+tests/errors/memfix_const_equiv.lap:27:15: error: the initializer of global 'g3' divides by zero
+     27 | let g3: i64 = 10 / (3 - 3);
+        |               ^
+tests/errors/memfix_const_equiv.lap:28:15: error: the initializer of global 'g4' uses sizeof(seed), and 'seed' is a function, not a type; in a constant expression sizeof takes a type or a global: sizeof(P), sizeof(i64), sizeof(a global)
+     28 | let g4: i64 = sizeof(seed);
+        |               ^
+tests/errors/memfix_const_equiv.lap:29:15: error: the initializer of global 'g5' uses offsetof(P, y), and struct 'P' has no field 'y'
+     29 | let g5: i64 = offsetof(P, y);
+        |               ^
+tests/errors/memfix_const_equiv.lap:30:15: error: the initializer of global 'g6' uses 'true', which is a bool; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write 1
+     30 | let g6: i64 = true;
+        |               ^
+tests/errors/memfix_const_equiv.lap:31:15: error: the initializer of global 'g7' uses a cast to 'P', which is not an integer or a pointer type; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     31 | let g7: i64 = 4 as P;
+        |               ^
+tests/errors/memfix_const_equiv.lap:32:15: error: the initializer of global 'g8' uses 'missing', which is not declared; declare it with const missing = <integer>
+     32 | let g8: i64 = missing + 1;
+        |               ^
+tests/errors/memfix_const_equiv.lap:33:15: error: the initializer of global 'g9' uses an address (&x); a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     33 | let g9: i64 = &n;
+        |               ^
+tests/errors/memfix_const_equiv.lap:34:16: error: the initializer of global 'g10' uses a field access; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+     34 | let g10: i64 = pt.x;
+        |                ^
+30 errors, compilation failed

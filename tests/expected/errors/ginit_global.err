@@ -1,4 +1,4 @@
-tests/errors/ginit_global.lap:2:18: error: the initializer of global 'limit' is not a constant expression: the name 'base', which is not a const
+tests/errors/ginit_global.lap:2:18: error: the initializer of global 'limit' uses 'base', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const base = 100
       2 | let limit: i64 = base + 28;
         |                  ^
 1 error, compilation failed

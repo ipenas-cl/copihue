@@ -15,6 +15,9 @@
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
 #    --nasm, -c, --freestanding, --flat) with the first message of its golden file, on its line,
 #    and leaves no output.
+# 1b. (0.45.11) tests/errors/memfix_const_equiv.lap writes ten expressions that are not constant as a const,
+#    an array length and the initializer of a global: with what each message is about taken out, every
+#    message must come exactly three times (one evaluator, one message), in -O0, -O2, -c, --freestanding.
 # 2. The programs of tests/memfix/progs.txt build in each of those ways, and the assembly of each
 #    (-S -O0 and -O2) assembles with nasm. The kernel builds with --freestanding and --flat.
 # 3. QEMU runs tests/memfix/kernel.lap and tests/memfix/kernel_addr.lap at -O0 and -O2 (--flat 0x8000),
@@ -43,12 +46,19 @@
 #    tests/memfix/kernel_arr2.lap (0.45.10, --checked) runs the two rewrites of an array of arrays
 #    (n[i].c[j] and n[i * 3 + j], local and global) and makes the inner index of the first, local and
 #    global, and the index of the second fail: each a ud2 in its function, so COM1 must say UD6OK.
+#    tests/memfix/kernel_const_size.lap (0.45.11, with and without --checked) compares constants with
+#    casts, sizeof and offsetof with the same casts made at run time and with globals of the same
+#    expression, and uses a const sizeof as the length of a local, a global and a field array.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
 #    (tests/memfix/const_part_a.lap, const_part_b.lap), and a module's constant used above its import
 #    (tests/memfix/const_import.lap): each builds in every mode with the constant folded in the assembly.
-#    Without qemu-system-x86_64 and perl it is skipped; CMP_REQUIRE=1 (the CI) makes that a failure.
+# 2c. (0.45.11) Two files on one command whose constants use a variable, a function and a type
+#    of the second file (tests/memfix/const_kind_a.lap, const_kind_b.lap): refused in every mode
+#    with exactly the messages of tests/expected/memfix/const_kind.err, which name each one.
+#    The QEMU part (3) without qemu-system-x86_64 and perl is skipped; CMP_REQUIRE=1 (the CI) makes
+#    that a failure.
 # The hosted executables are Linux ELF files and are not run here; tests/run_tests.sh runs them on
 # Linux and compares them with tests/expected/tests/lang.
 set -u
@@ -89,6 +99,16 @@ for src in tests/errors/memfix_*.lap; do
   done
 done
 
+# 1b. one evaluator: the same expression refused as a const, a length and a global has one message
+for mode in -O0 -O2 -c --freestanding; do
+  # shellcheck disable=SC2086
+  "$CC" -S $mode -o "$WORK/eq.asm" tests/errors/memfix_const_equiv.lap 2>"$WORK/err.txt" && { bad "memfix_const_equiv [$mode] compiled"; continue; }
+  groups=$(grep 'error:' "$WORK/err.txt" | sed -E "s/^[^ ]*: error: //; s/the value of a constant|an array length|the initializer of global 'g[0-9]+'/WHAT/" | sort | uniq -c)
+  [ "$(echo "$groups" | awk '$1 == 3' | wc -l | tr -d ' ')" = 10 ] && [ "$(echo "$groups" | wc -l | tr -d ' ')" = 10 ] ||
+    bad "memfix_const_equiv [$mode]: each message should come 3 times (const, length, global): $groups"
+  ok
+done
+
 # 2. the programs in every mode
 while IFS= read -r src; do
   case $src in ''|'#'*) continue ;; esac
@@ -113,7 +133,7 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_struct_copy.lap tests/memfix/kernel_field_bound.lap tests/memfix/kernel_frame_ok.lap \
          tests/memfix/kernel_global_bound.lap tests/memfix/kernel_local_bound.lap tests/memfix/kernel_local_const.lap \
          tests/memfix/kernel_const_late.lap tests/memfix/kernel_ud.lap tests/memfix/trap_ud2.lap \
-         tests/memfix/kernel_arr2.lap; do
+         tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -132,6 +152,18 @@ for case in "11 tests/memfix/const_part_a.lap tests/memfix/const_part_b.lap" "7 
     # shellcheck disable=SC2086
     "$CC" -S $mode -o "$WORK/two.asm" $srcs 2>"$WORK/err.txt" || { bad "$srcs [$mode]: $(head -3 "$WORK/err.txt")"; continue; }
     grep -qE "mov rax, $want\$" "$WORK/two.asm" || bad "$srcs [$mode]: the constant $want is not in the assembly"
+    ok
+  done
+done
+
+# 2c. refusals of two files on one command: every message of the golden, in every mode
+for case in "const_kind tests/memfix/const_kind_a.lap tests/memfix/const_kind_b.lap"; do
+  name=${case%% *}; srcs=${case#* }
+  for mode in -O0 -O2 "-c -O2" --freestanding; do
+    # shellcheck disable=SC2086
+    "$CC" -S $mode -o "$WORK/two.asm" $srcs 2>"$WORK/err.txt" && { bad "$srcs [$mode] compiled but should have failed"; continue; }
+    cmp -s "$WORK/err.txt" "tests/expected/memfix/$name.err" ||
+      bad "$srcs [$mode]: messages differ from tests/expected/memfix/$name.err: $(diff "tests/expected/memfix/$name.err" "$WORK/err.txt" | head -4)"
     ok
   done
 done
@@ -156,7 +188,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_const_late.lap -O0" "kernel_const_late.lap -O2" \
               "kernel_const_late.lap -O0 --checked" "kernel_const_late.lap -O2 --checked" \
               "kernel_ud.lap -O0 --checked" "kernel_ud.lap -O2 --checked" \
-              "kernel_arr2.lap -O0 --checked" "kernel_arr2.lap -O2 --checked"; do
+              "kernel_arr2.lap -O0 --checked" "kernel_arr2.lap -O2 --checked" \
+              "kernel_const_size.lap -O0" "kernel_const_size.lap -O2" \
+              "kernel_const_size.lap -O0 --checked" "kernel_const_size.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

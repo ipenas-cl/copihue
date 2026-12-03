@@ -1,4 +1,4 @@
-tests/errors/memfix_const_global.lap:4:15: error: the value of a constant uses 'base', which is a variable, not a const; a constant's value can use only integer literals and other consts: declare it as const base = 4
+tests/errors/memfix_const_global.lap:4:15: error: the value of a constant uses 'base', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const base = 4
       4 | const SLOTS = base * 2;
         |               ^
 1 error, compilation failed

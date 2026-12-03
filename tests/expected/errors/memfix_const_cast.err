@@ -1,4 +1,4 @@
-tests/errors/memfix_const_cast.lap:2:15: error: the value of a constant uses a cast to 'u8'; a constant's value can use only integer literals and other consts
-      2 | const SMALL = 300 as u8;
+tests/errors/memfix_const_cast.lap:6:15: error: the value of a constant uses a cast to 'P', which is not an integer or a pointer type; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
+      6 | const SMALL = 300 as P;
         |               ^
 1 error, compilation failed

@@ -1,0 +1,19 @@
+tests/errors/memfix_bad_decl_other.lap:10:13: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+     10 |     let n: [[i64; 3]; 2];
+        |             ^
+tests/errors/memfix_bad_decl_other.lap:11:13: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+     11 |     let m: [[i64; 3]; 2];
+        |             ^
+tests/errors/memfix_bad_decl_other.lap:13:24: error: a pointer to an array (*[u8; 4]) is not supported; use *u8, which points to the first element and indexes the others (p[i]), or a slice ([]u8) to keep the length
+     13 |     let q: i64 = k as *[u8; 4] as i64;
+        |                        ^
+tests/errors/memfix_bad_decl_other.lap:14:15: error: use of undeclared variable 'zz'
+     14 |     n[1][2] = zz;
+        |               ^
+tests/errors/memfix_bad_decl_other.lap:15:15: error: unknown function 'nowhere'
+     15 |     m[0][1] = nowhere() + n[0][0];
+        |               ^
+tests/errors/memfix_bad_decl_other.lap:16:10: error: argument 1 of 'take': expected *i64, found *u8
+     16 |     take(k);
+        |          ^
+6 errors, compilation failed

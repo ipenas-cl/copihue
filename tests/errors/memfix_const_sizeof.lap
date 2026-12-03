@@ -1,9 +1,12 @@
-// The value of a constant with sizeof (0.45.10): it is known only after the constants, so the
-// message says to write the number or use the initializer of a global.
+// The value of a constant with sizeof. sizeof of a type or of a global is constant since 0.45.11
+// (tests/lang/const_sizeof_len.lap, const_global_eq.lap); sizeof of a local variable is not, in a
+// constant expression: refused, saying that sizeof takes a type or a global there (the size of a
+// local is its type's). With 0.45.10 every sizeof in a constant was refused ("known only after
+// the constants").
 struct P { x: i64, y: i64, }
 
-const SIZE = sizeof(P);
-
 fn main() -> i32 {
+    let origin: P;
+    const SIZE = sizeof(origin);
     return 0;
 }

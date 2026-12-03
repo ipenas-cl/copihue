@@ -1,5 +1,9 @@
-// The value of a constant with a cast (0.45.10): a constant's value takes no cast.
-const SMALL = 300 as u8;
+// The value of a constant with a cast. A cast to an integer (300 as u8 is 44) or to a pointer is
+// constant since 0.45.11 (tests/lang/const_global_eq.lap); a cast to a struct is not a number:
+// refused, naming the type. With 0.45.10 every cast was refused ("a cast to 'u8'").
+struct P { x: i64, }
+
+const SMALL = 300 as P;
 
 fn main() -> i32 {
     return 0;

@@ -1,0 +1,29 @@
+// sizeof of a type written with an array (0.45.11): sizeof([i64; 3]) is 24, in an expression, a
+// const, an array length and the initializer of a global, and with an element that is a struct or
+// a pointer. sizeof of a local array (sizeof(a)) was already its size; it is the same number.
+// Each value on its line. Before 0.45.11 sizeof([i64; 3]) was "expected ',', found ';'".
+struct P { a: u8, b: i64, }
+
+const TRIPLE = sizeof([i64; 3]);
+let g_two: i64 = sizeof([P; 2]);
+let g_buf: [u8; sizeof([u16; 5])];
+
+fn main() -> i64 {
+    let a: [i64; 3];
+    let ptrs: [u8; sizeof([*u8; 4])];
+    print_int(sizeof([i64; 3]));
+    println("");
+    print_int(sizeof(a));
+    println("");
+    print_int(TRIPLE);
+    println("");
+    print_int(g_two);
+    println("");
+    print_int(sizeof(g_buf));
+    println("");
+    print_int(sizeof(ptrs));
+    println("");
+    print_int(sizeof([u8; 7]) + sizeof([]i64));
+    println("");
+    return 0;
+}

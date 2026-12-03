@@ -1,0 +1,159 @@
+// A const and the initializer of a global take the same constant expressions and give the same
+// value (0.45.11: one evaluator, const_eval). Each expression is written twice: as const CK and as
+// global gK; cK holds the const, so the assembly has both numbers, and tests/run_tests.sh checks
+// that cK and gK are the same in the -S. main prints the const and then the global, each on its
+// line. Before 0.45.11 a const took no cast and no sizeof: this file did not compile.
+struct P { a: u8, b: i64, }
+struct R { tag: u8, data: [u16; 5], }
+
+const BASE = 300 as u8;
+
+let g_arr: [u16; 7];
+let g_rec: R;
+
+const C1 = -1 as u8;
+const C2 = 255 as i8;
+const C3 = 300 as u8;
+const C4 = 70000 as u16;
+const C5 = 3000000000 as i32;
+const C6 = -1 as u64;
+const C7 = 200 as i8;
+const C8 = -129 as i8;
+const C9 = 65535 as i16;
+const C10 = -1 as u32;
+const C11 = 4294967296 as u32;
+const C12 = -2147483649 as i32;
+const C13 = 127 as i8;
+const C14 = (70000 as u16) as i8;
+const C15 = 1 << 63 >> 63;
+const C16 = 1 as u64 << 63;
+const C17 = -7 / 2;
+const C18 = -7 % 3;
+const C19 = (5 > 3) + (2 == 2) * 2;
+const C20 = (1 && 0) || 7;
+const C21 = ~0 ^ 240;
+const C22 = !5 + !0;
+const C23 = 1000000 * 1000000 * 1000000 * 10;
+const C24 = (4660 as u8) << 8 | 86;
+const C25 = sizeof(i8) + sizeof(u16) + sizeof(i32) + sizeof(u64);
+const C26 = sizeof(P);
+const C27 = sizeof(R);
+const C28 = offsetof(P, b);
+const C29 = offsetof(R, data);
+const C30 = BASE * 3 + sizeof(P);
+const C31 = 5 as *u8;
+const C32 = -(3 as u8);
+const C33 = sizeof(g_arr) + sizeof(g_rec);
+
+let c1: i64 = C1;
+let c2: i64 = C2;
+let c3: i64 = C3;
+let c4: i64 = C4;
+let c5: i64 = C5;
+let c6: i64 = C6;
+let c7: i64 = C7;
+let c8: i64 = C8;
+let c9: i64 = C9;
+let c10: i64 = C10;
+let c11: i64 = C11;
+let c12: i64 = C12;
+let c13: i64 = C13;
+let c14: i64 = C14;
+let c15: i64 = C15;
+let c16: i64 = C16;
+let c17: i64 = C17;
+let c18: i64 = C18;
+let c19: i64 = C19;
+let c20: i64 = C20;
+let c21: i64 = C21;
+let c22: i64 = C22;
+let c23: i64 = C23;
+let c24: i64 = C24;
+let c25: i64 = C25;
+let c26: i64 = C26;
+let c27: i64 = C27;
+let c28: i64 = C28;
+let c29: i64 = C29;
+let c30: i64 = C30;
+let c31: i64 = C31;
+let c32: i64 = C32;
+let c33: i64 = C33;
+
+let g1: i64 = -1 as u8;
+let g2: i64 = 255 as i8;
+let g3: i64 = 300 as u8;
+let g4: i64 = 70000 as u16;
+let g5: i64 = 3000000000 as i32;
+let g6: i64 = -1 as u64;
+let g7: i64 = 200 as i8;
+let g8: i64 = -129 as i8;
+let g9: i64 = 65535 as i16;
+let g10: i64 = -1 as u32;
+let g11: i64 = 4294967296 as u32;
+let g12: i64 = -2147483649 as i32;
+let g13: i64 = 127 as i8;
+let g14: i64 = (70000 as u16) as i8;
+let g15: i64 = 1 << 63 >> 63;
+let g16: i64 = 1 as u64 << 63;
+let g17: i64 = -7 / 2;
+let g18: i64 = -7 % 3;
+let g19: i64 = (5 > 3) + (2 == 2) * 2;
+let g20: i64 = (1 && 0) || 7;
+let g21: i64 = ~0 ^ 240;
+let g22: i64 = !5 + !0;
+let g23: i64 = 1000000 * 1000000 * 1000000 * 10;
+let g24: i64 = (4660 as u8) << 8 | 86;
+let g25: i64 = sizeof(i8) + sizeof(u16) + sizeof(i32) + sizeof(u64);
+let g26: i64 = sizeof(P);
+let g27: i64 = sizeof(R);
+let g28: i64 = offsetof(P, b);
+let g29: i64 = offsetof(R, data);
+let g30: i64 = BASE * 3 + sizeof(P);
+let g31: i64 = 5 as *u8;
+let g32: i64 = -(3 as u8);
+let g33: i64 = sizeof(g_arr) + sizeof(g_rec);
+
+fn show(c: i64, g: i64) -> i64 {
+    print_int(c);
+    println("");
+    print_int(g);
+    println("");
+    return 0;
+}
+
+fn main() -> i64 {
+    show(c1, g1);
+    show(c2, g2);
+    show(c3, g3);
+    show(c4, g4);
+    show(c5, g5);
+    show(c6, g6);
+    show(c7, g7);
+    show(c8, g8);
+    show(c9, g9);
+    show(c10, g10);
+    show(c11, g11);
+    show(c12, g12);
+    show(c13, g13);
+    show(c14, g14);
+    show(c15, g15);
+    show(c16, g16);
+    show(c17, g17);
+    show(c18, g18);
+    show(c19, g19);
+    show(c20, g20);
+    show(c21, g21);
+    show(c22, g22);
+    show(c23, g23);
+    show(c24, g24);
+    show(c25, g25);
+    show(c26, g26);
+    show(c27, g27);
+    show(c28, g28);
+    show(c29, g29);
+    show(c30, g30);
+    show(c31, g31);
+    show(c32, g32);
+    show(c33, g33);
+    return 0;
+}

@@ -1,0 +1,10 @@
+tests/errors/memfix_sizeof_arr2.lap:4:23: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      4 | const CELLS = sizeof([[i64; 3]; 2]);
+        |                       ^
+tests/errors/memfix_sizeof_arr2.lap:7:27: error: an array of arrays ([[u8; 4]; 2]) is not supported; use one array of 8 elements ([u8; 8]) and index it as a[i * 4 + j], or an array of structs (struct Row { c: [u8; 4] } and [Row; 2], then a[i].c[j])
+      7 |     let row: [u8; sizeof([[u8; 4]; 2])];
+        |                           ^
+tests/errors/memfix_sizeof_arr2.lap:8:23: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      8 |     print_int(sizeof([[i64; 3]; 2]) + CELLS);
+        |                       ^
+3 errors, compilation failed

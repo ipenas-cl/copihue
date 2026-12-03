@@ -1,0 +1,4 @@
+tests/errors/memfix_const_size_self.lap:4:25: error: an array length in struct 'Node' uses sizeof(Node), so the size of 'Node' would depend on itself; write the length as a number
+      4 | struct Node { pad: [u8; sizeof(Node)], next: *Node, }
+        |                         ^
+1 error, compilation failed

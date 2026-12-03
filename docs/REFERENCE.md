@@ -744,7 +744,7 @@ let origin: Point = Point { y: 0 };
 ```
 
 ```
-origin.lap:3:27: error: the initializer of global 'origin' is not a constant expression: a struct literal; declare the global without an initializer (every field starts at 0) and set its fields at run time, e.g. at the start of main
+origin.lap:3:27: error: the initializer of global 'origin' uses a struct literal (a global struct needs no initializer: every field starts at 0, and the program sets them when it runs); a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof
       3 | let origin: Point = Point { y: 0 };
         |                           ^
 1 error, compilation failed
@@ -827,7 +827,7 @@ fn main() -> i32 {
 
 prints 3.
 - In a `naked` or `bits 16`/`bits 32` function, which has no frame: `cannot take the address of a struct literal here (a naked or bits 16/32 function has no frame for it); use a global: let g: P; set its fields, then &g`.
-- In the initializer of a global: `the initializer of global 'gp' is not a constant expression: an address (&x)` (unchanged; an address is not folded into `.data`). Declare the struct as a global too (`let g: P;`, `let gp: *P;`) and set `gp = &g;` and the fields at the start of `main`.
+- In the initializer of a global: `the initializer of global 'gp' uses an address (&x); a constant expression can use only ...` (an address is not folded into `.data`; before 0.45.11 `... is not a constant expression: an address (&x)`). Declare the struct as a global too (`let g: P;`, `let gp: *P;`) and set `gp = &g;` and the fields at the start of `main`.
 
 Since 0.45.5 the pointer kept in a variable and returned (`let q = &P { ... }; return q;`) is refused too, with `return &t` of a local `t` and the other forms of the next section. Still not detected: the pointer stored where it outlives the function (`out.next = &P { ... }` through a parameter, a global). Tests: `tests/lang/struct_lit_addr.lap` (several literals alive at once, two in one call, read again in a loop after calls that dirty their frames, one per frame in a recursion, a list of nested literals), `tests/errors/memfix_lit_addr.lap`, `memfix_lit_addr_naked.lap`, and `tests/memfix/kernel_lit_addr.lap` under QEMU (`--flat` at `-O0` and `-O2`).
 
@@ -1244,6 +1244,57 @@ fn main() -> i32 {
 
 `extern fn f() -> [i64; 3];` (with `-c`) and a trait method `fn f(a: Self) -> [i64; 3]` are the same error. Tests: `tests/errors/memfix_arr2_local.lap`, `memfix_arr2_global.lap`, `memfix_arr2_field.lap`, `memfix_arr2_zero.lap`, `memfix_arr2_use.lap`, `memfix_arr2_cast.lap`, `memfix_arr_ptr.lap`, `memfix_arr_cast.lap`, `memfix_ret_arr_i64.lap`, `memfix_ret_arr_u8.lap`, `memfix_ret_arr_ptr.lap` (refused in every way the compiler builds by `tests/memfix/run.sh`), `array_nested_more.lap`, `array_param_nested.lap`, `array_ret_extern.lap`, `array_ret_trait.lap`; the fixes in `tests/lang/arr2_flat.lap`, `arr2_rows.lap`, `arr_ret_rewrite.lap` and the traps in `arr2_rows_oob.lap`, `arr2_rows_oob_global.lap`, `arr2_flat_oob.lap` (golden written by hand, run by the CI); and `tests/memfix/kernel_arr2.lap`, which runs both fixes and both return rewrites under QEMU with `--checked` and makes the inner index of a local and of a global `[Row; 2]`, and the index of a flat array, end in `ud2` (`UD6OK`).
 
+**One error per cause (0.45.11).** A declaration whose type is refused (an array of arrays, a pointer to an array, a cast to one, an array parameter, an array return type) keeps a mark, and what uses it reports nothing more: an index, a store, a field, an argument, a call of that function. The same refused type written twice in one declaration (a statement, an item such as a function with its parameters, a field of a struct) is one error, the first, at its column; two declarations are an error each. An error of a use's own is still reported: `n[1][2] = zz;` with `zz` not declared is `use of undeclared variable 'zz'`, and a call of an unknown function is `unknown function ...`. `once.lap`:
+
+```copihue
+fn main() -> i32 {
+    let n: [[i64; 3]; 2];
+    n[1][2] = 5;
+    print_int(n[1][2]);
+    let a: [i64; 3];
+    let p: *[i64; 3] = &a as *[i64; 3];
+    return 0;
+}
+```
+
+```
+once.lap:2:13: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      2 |     let n: [[i64; 3]; 2];
+        |             ^
+once.lap:6:13: error: a pointer to an array (*[i64; 3]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+      6 |     let p: *[i64; 3] = &a as *[i64; 3];
+        |             ^
+2 errors, compilation failed
+```
+
+Before 0.45.11 the same file gave 5: `the assignment target is not assignable: the expression has type i64, not a pointer` for the store, `cannot index this expression: ...` for the read, and the cast of `p` again. Fix each declaration with one of the spellings its message gives; its uses then compile. Tests: `tests/errors/memfix_bad_decl_uses.lap` (a local, a global, a field, two parameters of one function, a pointer with its cast and a return type, and their uses: 6 errors; 20 before), `memfix_bad_decl_other.lap` (errors of the uses' own and two declarations of the same type: 6), and `memfix_arr2_use.lap` (1; 2 before).
+
+**sizeof of an array type (0.45.11).** `sizeof([i64; 3])` is 24, `sizeof([P; 2])` twice the size of `P`, `sizeof([*u8; 4])` 32 and `sizeof([]i64)` 16, in an expression, a `const`, an array length and the initializer of a global. Before 0.45.11 an array type in `sizeof` was a parse error, `expected ',', found ';'`; `sizeof(a)` of a local array `a` already gave its size, and gives the same number. `sizeof([[i64; 3]; 2])` is the error of an array of arrays, once, and the `sizeof` says nothing more (`arrsize.lap`, `let cells: [u8; sizeof([[i64; 3]; 2])];`):
+
+```
+arrsize.lap:2:29: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      2 |     let cells: [u8; sizeof([[i64; 3]; 2])];
+        |                             ^
+1 error, compilation failed
+```
+
+Fix: `sizeof([i64; 6])`. This prints `24`, `24` and `32`, each on its line:
+
+```copihue
+fn main() -> i64 {
+    let a: [i64; 3];
+    print_int(sizeof([i64; 3]));
+    println("");
+    print_int(sizeof(a));
+    println("");
+    print_int(sizeof([*u8; 4]));
+    println("");
+    return 0;
+}
+```
+
+Tests: `tests/lang/sizeof_array.lap` (golden by hand) and `tests/errors/memfix_sizeof_arr2.lap`.
+
 ### Constants
 
 ```copihue
@@ -1259,7 +1310,63 @@ fn fill() -> i64 {
 }
 ```
 
-`const NAME = expr;` names an integer known at compile time. It is not a variable: it has no address, no storage and no type of its own (it is an untyped integer, like a literal). The parser folds it into a number at every use, so `-S` shows `mov rax, 8`, never the name, and `-O0` and `-O2` agree. The value is an expression of integer literals, character literals, other constants, parentheses, `+ - * / %`, `<< >>`, `& | ^`, unary `- ~ !`, comparisons and `&&` `||` (comparisons and logic give 0 or 1). Arithmetic wraps in 64 bits. Calls, variables, `sizeof` and casts are not constant expressions.
+`const NAME = expr;` names an integer known at compile time. It is not a variable: it has no address, no storage and no type of its own (it is an untyped integer, like a literal). The parser folds it into a number at every use, so `-S` shows `mov rax, 8`, never the name, and `-O0` and `-O2` agree. The value is a constant expression: integer literals, character literals, other constants, parentheses, `+ - * / %`, `<< >>`, `& | ^`, unary `- ~ !`, comparisons and `&&` `||` (comparisons and logic give 0 or 1), casts, `sizeof(T)` and `offsetof(S, f)`. Arithmetic wraps in 64 bits. A cast to an integer type cuts the value to that width and sign-extends a signed one, as the cast does when the program runs (`300 as u8` is 44, `200 as i8` is -56, `70000 as u16` is 4464, `3000000000 as i32` is -1294967296, `-1 as u32` is 4294967295, `-1 as u64` is -1 as an i64); a cast to a pointer keeps the number (`0xB8000 as *u8` is 753664). Calls, variables, `&x`, fields and indexes are not constant expressions; `sizeof` of a global is (its size is fixed by its type), `sizeof` of a local variable or a parameter is not (write its type).
+
+**One evaluator (0.45.11).** The value of a `const`, an array length and the initializer of a global are folded by the same code (`const_eval` in the compiler) and take the same expressions: the same expression gives the same number in the three, and when it is not constant, the same message with only its first words changed (`the value of a constant`, `an array length`, `the initializer of global 'g'`). A division by zero is `... divides by zero` in the three. Before 0.45.11 a `const` and a length took no cast and no `sizeof` or `offsetof` (`the value of a constant uses a cast to 'u8'; ...`, `... uses sizeof, which is known only after the constants; ...: write the number, or compute it in the initializer of a global`), while a global's initializer did, with other messages. `tests/lang/const_global_eq.lap` writes 33 expressions (casts of each width, in and out of range, negative, chains of operators, shifts, comparisons and logic, `sizeof` of integers, of a struct, of a struct with an array and of globals, `offsetof`, other constants inside) as a `const` and as a global and prints both; the suite checks in the assembly that each pair is the same number.
+
+`sizeof(T)` and `offsetof(S, f)` read the layout the rest of the compiler uses. A struct or enum is laid out the first time a constant needs it, once its definition is read; a module-level `const` whose value needs a struct that is declared further down waits until that struct is read, so this compiles and prints `16`, `8`, `44`, `-56` and `32`, each on its line:
+
+```copihue
+const HDR = sizeof(Hdr);          // above the struct: it waits until Hdr is laid out
+const ID_AT = offsetof(Hdr, id);
+const LOW = 300 as u8;            // 44, as `x as u8` gives at run time
+const SIGNED = 200 as i8;         // -56
+
+struct Hdr { tag: u8, len: u32, id: i64, }
+
+let g_hdr: i64 = sizeof(Hdr);     // the same evaluator: 16
+
+fn main() -> i64 {
+    let buf: [u8; HDR];           // a length: 16 bytes
+    print_int(HDR);
+    println("");
+    print_int(ID_AT);
+    println("");
+    print_int(LOW);
+    println("");
+    print_int(SIGNED);
+    println("");
+    print_int(sizeof(buf) + g_hdr);
+    println("");
+    return 0;
+}
+```
+
+A use in an expression or in the initializer of a global may be anywhere. An array length (and the value of a `const` inside a function) needs the number where it is written: one that needs the size of a struct declared further down, directly or through a constant, is an error that says where the struct is, and the constant gives no other error (`later.lap`, with `const BYTES = sizeof(Msg);` on line 1, `let a: [u8; BYTES];` in `main`, and `struct Msg` on line 6):
+
+```
+later.lap:3:17: error: an array length uses 'BYTES', whose value uses sizeof(Msg), and the size of 'Msg' is not known at this line: 'Msg' is declared further down (line 6); declare it above this line, or write the number
+      3 |     let a: [u8; BYTES];
+        |                 ^
+1 error, compilation failed
+```
+
+Fix: declare `struct Msg` above the function. A struct that uses a type declared after it, or a generic one, is laid out only after the whole program is read; a length that needs its size says so (`'P' uses a type that is declared after it, so its size is not known here; ...`, `the size of a generic type is known only after the program is read; write the number`). A length of a field of `P` that uses a constant whose value takes `sizeof(P)` has no value: that is one error, on the first constant of the path, with the path (`selfsize.lap`):
+
+```copihue
+struct P { a: [i64; N], b: i64, }
+const N = sizeof(P);
+fn main() -> i32 { return 0; }
+```
+
+```
+selfsize.lap:2:7: error: constant 'N' depends on itself through the size of 'P': N -> sizeof(P) -> N; a length of a field of 'P' uses 'N', so 'N' cannot use sizeof(P): write that length or the value of 'N' as a number
+      2 | const N = sizeof(P);
+        |       ^
+1 error, compilation failed
+```
+
+Fix: write the length as a number, or give `N` a value without `sizeof(P)`. A longer path names every step (`constant 'ROWS' depends on itself through the size of 'Table': ROWS -> WORDS -> sizeof(Table) -> ROWS; ...`), and `struct Node { pad: [u8; sizeof(Node)], }` is `an array length in struct 'Node' uses sizeof(Node), so the size of 'Node' would depend on itself; write the length as a number`. `sizeof` in a constant expression takes a type or a global (`let table: [u16; 7]; const BYTES = sizeof(table);` is 14, from the global's declaration, as `sizeof(table)` gives when the program runs; before 0.45.11 only a global's initializer took it, for a global declared above). `sizeof(x)` of a local variable or a parameter in a constant expression is `the value of a constant uses sizeof(x), and 'x' is a local variable or a parameter, whose size is its type's; in a constant expression sizeof takes a type or a global: sizeof(P), sizeof(i64), sizeof(a global)` (write its type; in a function, outside a constant expression, `sizeof(x)` still works), and `offsetof(P, y)` with no field `y` is `... uses offsetof(P, y), and struct 'P' has no field 'y'`. `sizeof([i64; 3])` is 24 (see Arrays of arrays).
 
 Where it is accepted: wherever an expression is, and in an array length (`[T; N]`, `[T; N * 2 + 1]`, also `[u8; 0x10]`) in a `let`, a global or a struct field.
 
@@ -1281,15 +1388,16 @@ Fix: `const PAGES = 4;` above or below it; then `print_int(SLOTS); println("");`
 
 | The value uses | The message |
 |---|---|
-| a global, a `let`, a parameter or a `for` variable (`let base: i64 = 4; const SLOTS = base * 2;`) | `c54g.lap:2:15: error: the value of a constant uses 'base', which is a variable, not a const; a constant's value can use only integer literals and other consts: declare it as const base = 4` (the variable's own literal; `<integer>` when it has none) |
-| a call (`fn four() -> i64 { return 4; } const SLOTS = four() + 1;`) | `c54f.lap:2:15: error: the value of a constant calls 'four', which runs only when the program runs; a constant's value can use only integer literals and other consts: write the value as a number or as another const` |
-| a function without a call (`const S = four;`) | `the value of a constant uses 'four', which is a function, not a const; a constant's value can use only integer literals and other consts` |
-| a struct or enum name (`const S = P;`) | `the value of a constant uses 'P', which is a type, not a value; ...` |
-| `sizeof(P)`, `offsetof(P, x)` | `the value of a constant uses sizeof, which is known only after the constants; a constant's value can use only integer literals and other consts: write the number, or compute it in the initializer of a global (let size: i64 = sizeof(...);)` |
-| a string, a cast, `&x`, a field, an index, `*p` | `the value of a constant uses a string literal; ...`, `... uses a cast to 'u8'; ...`, `... uses an address (&x); ...`, `... uses a field access; ...`, `... uses an index expression; ...`, `... uses a pointer dereference; ...` |
+| a global, a `let`, a parameter or a `for` variable (`let base: i64 = 4; const SLOTS = base * 2;`) | `c54g.lap:2:15: error: the value of a constant uses 'base', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const base = 4` (the variable's own literal; `<integer>` when it has none) |
+| a call (`fn four() -> i64 { return 4; } const SLOTS = four() + 1;`) | `c54f.lap:2:15: error: the value of a constant calls 'four', which runs only when the program runs; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write the value as a number or as another const` |
+| a function without a call (`const S = four;`) | `the value of a constant uses 'four', which is a function, not a const; a constant expression can use only ...` |
+| a struct or enum name (`const S = P;`) | `the value of a constant uses 'P', which is a type, not a value; a constant expression can use only ...: for its size write sizeof(P)` |
+| `sizeof(x)` of a local or a parameter, `offsetof(P, y)` of no field | `the value of a constant uses sizeof(x), and 'x' is a local variable or a parameter, whose size is its type's; in a constant expression sizeof takes a type or a global: sizeof(P), sizeof(i64), sizeof(a global)`, `... uses offsetof(P, y), and struct 'P' has no field 'y'` |
+| `true`, `false` | `the value of a constant uses 'true', which is a bool; a constant expression can use only ...: write 1` |
+| a string, a cast to a struct, `&x`, a field, an index, `*p` | `the value of a constant uses a string literal; ...`, `... uses a cast to 'P', which is not an integer or a pointer type; ...`, `... uses an address (&x); ...`, `... uses a field access; ...`, `... uses an index expression; ...`, `... uses a pointer dereference; ...` |
 | `m::K` that is not a constant of module `m` | `the value of a constant uses 'm::K', which is not a const of module 'm'; declare it there with pub const K = <integer>` |
 
-An array length says `an array length uses ...; an array length can use only integer literals and other consts: ...` (`let n: i64 = 3; let a: [i64; n];` is `an array length uses 'n', which is a variable, not a const; an array length can use only integer literals and other consts: declare it as const n = 3`). Whether a name is a variable, a function or a type is read from the declarations in the constant's file (`let`, a parameter, `for`, `fn`, `struct`, `enum`). The value is still folded by the same evaluator as before; only the message changed. Before 0.45.10 each of these was `the value of a constant must be a constant integer expression` (or `an array length must be a constant integer expression`) at the start of the value (finding 54 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7). The initializer of a global keeps its message, with the same words for the same forms (`the initializer of global 'g' is not a constant expression: the name 'BASE', which is not a const`, see Initializers of globals): `sizeof`, `offsetof` and integer casts fold there.
+An array length and the initializer of a global say the same with their own first words (`let n: i64 = 3; let a: [i64; n];` is `an array length uses 'n', which is a variable, not a const; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: declare it as const n = 3`; `let k: i64 = n;` at module level is `the initializer of global 'k' uses 'n', which is a variable, ...`). Whether a name is a variable, a function or a type is read from the declarations (`let`, a parameter, `for`, `fn`, `struct`, `enum`) of every file of the command, the constant's own file first (0.45.11; before, only that file, so a variable of another file was `which is not declared; declare it with const ...`). Before 0.45.10 each of these was `the value of a constant must be a constant integer expression` (or `an array length must be a constant integer expression`) at the start of the value (finding 54 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7); before 0.45.11 the message ended in `a constant's value can use only integer literals and other consts`, and the initializer of a global had its own (`the initializer of global 'g' is not a constant expression: the name 'BASE', which is not a const`).
 
 A module-level constant can be used above its declaration, as a function can (0.45.9): in a function, in an array length (local, global or a struct field), in the initializer of a global, in a constant index, and in the value of another constant, in any order. That holds across the files of one command (`copihue a.lap b.lap`: `a.lap` may use a constant of `b.lap`), for two files concatenated into one, and for a module's `pub const` used above the `import` that brings it in. Before 0.45.9 a use above the declaration was `use of undeclared variable 'MAP_OK'` (in a function) or `... must be a constant integer expression` (a length or another constant's value). This compiles and prints `11`:
 
@@ -1322,7 +1430,7 @@ A parameter, a `let`, a loop variable or a `match` binding inside a function may
 
 A constant at module level lasts to the end of the file; in a file with `module m;` it is `m`'s, and `pub const SIZE = 6;` makes it reachable as `m::SIZE` from other files (without `pub`: `constant 'm::SIZE' is private to its module`). A constant inside a function lasts to the end of its block. A flat file's constants are in the flat namespace, like its functions and globals.
 
-Errors, all at compile time: `the value of a constant uses ...` and `... calls ...` (something that is not a constant, named, above; before 0.45.10, `the value of a constant must be a constant integer expression`), `the value of a constant divides by zero`, `constant 'N' is already declared` (same scope, or a function-level one that would hide a module-level one declared above it; one declared further down is hidden, as by a `let`), `'N' is a constant; a variable cannot reuse its name` (a `let`, global or local, or a parameter with that name), `cannot assign to a constant` (`N = 3;`, `N += 1;`, `N++;`), `an array length uses ...` (before 0.45.10, `an array length must be a constant integer expression`) and `an array length must be from 1 to 2147483647` (0.45.8; before, `from 0 to`, and a length of 0 compiled; now it is `array 'z' of type [i64; 0] has no elements: ...`, see Local arrays), and `align() does not apply to a constant`. `const` is a contextual word: `const NAME =` starts a declaration, and a variable that happens to be called `const` still works. Tests: `tests/lang/const.lap` and `const_mod.lap` (expected output written by hand and **not run**: this Mac does not execute Linux ELF; the assembly was read, and the CI runs them), `tests/errors/const_bad.lap`, `const_private.lap` and `const_align.lap`. A constant used above its declaration (0.45.9): `tests/lang/const_later.lap` (every form above, and the locals that hide one; golden written by hand), `tests/memfix/kernel_const_late.lap` (two files concatenated into one, run under QEMU with and without `--checked`), the two-file command and the use above an `import` in `tests/memfix/run.sh`, and `tests/errors/memfix_const_cycle.lap`, `memfix_const_self.lap`, `memfix_const_cycle3.lap`, `memfix_const_bad_use.lap` and `memfix_const_name.lap`. What is not a constant (0.45.10): `tests/errors/memfix_const_undeclared.lap`, `memfix_const_global.lap`, `memfix_const_call.lap`, `memfix_const_param.lap`, `memfix_const_fn_name.lap`, `memfix_const_type.lap`, `memfix_const_string.lap`, `memfix_const_cast.lap`, `memfix_const_sizeof.lap`, `memfix_const_addr.lap`, `memfix_const_field.lap` and `memfix_const_len_var.lap`, refused in every way the compiler builds by `tests/memfix/run.sh`.
+Errors, all at compile time: `the value of a constant uses ...` and `... calls ...` (something that is not a constant, named, above; before 0.45.10, `the value of a constant must be a constant integer expression`), `the value of a constant divides by zero`, `constant 'N' is already declared` (same scope, or a function-level one that would hide a module-level one declared above it; one declared further down is hidden, as by a `let`), `'N' is a constant; a variable cannot reuse its name` (a `let`, global or local, or a parameter with that name), `cannot assign to a constant` (`N = 3;`, `N += 1;`, `N++;`), `an array length uses ...` (before 0.45.10, `an array length must be a constant integer expression`) and `an array length must be from 1 to 2147483647` (0.45.8; before, `from 0 to`, and a length of 0 compiled; now it is `array 'z' of type [i64; 0] has no elements: ...`, see Local arrays), and `align() does not apply to a constant`. `const` is a contextual word: `const NAME =` starts a declaration, and a variable that happens to be called `const` still works. Tests: `tests/lang/const.lap` and `const_mod.lap` (expected output written by hand and **not run**: this Mac does not execute Linux ELF; the assembly was read, and the CI runs them), `tests/errors/const_bad.lap`, `const_private.lap` and `const_align.lap`. A constant used above its declaration (0.45.9): `tests/lang/const_later.lap` (every form above, and the locals that hide one; golden written by hand), `tests/memfix/kernel_const_late.lap` (two files concatenated into one, run under QEMU with and without `--checked`), the two-file command and the use above an `import` in `tests/memfix/run.sh`, and `tests/errors/memfix_const_cycle.lap`, `memfix_const_self.lap`, `memfix_const_cycle3.lap`, `memfix_const_bad_use.lap` and `memfix_const_name.lap`. What is not a constant (0.45.10): `tests/errors/memfix_const_undeclared.lap`, `memfix_const_global.lap`, `memfix_const_call.lap`, `memfix_const_param.lap`, `memfix_const_fn_name.lap`, `memfix_const_type.lap`, `memfix_const_string.lap`, `memfix_const_cast.lap` (a cast to a struct since 0.45.11), `memfix_const_sizeof.lap` (`sizeof` of a local since 0.45.11), `memfix_const_addr.lap`, `memfix_const_field.lap` and `memfix_const_len_var.lap`, refused in every way the compiler builds by `tests/memfix/run.sh`. One evaluator (0.45.11): `tests/lang/const_global_eq.lap` (with the check of the assembly in `tests/run_tests.sh`, 4o), `tests/lang/const_sizeof_len.lap`, `tests/memfix/kernel_const_size.lap` (run under QEMU: each cast folded in a constant against the same cast made when the program runs), `tests/errors/memfix_const_equiv.lap` (ten expressions that are not constant, each as a `const`, a length and a global: `tests/memfix/run.sh` checks the three messages are the same), `memfix_const_type_cycle.lap`, `memfix_const_type_cycle2.lap`, `memfix_const_size_later.lap`, `memfix_const_size_self.lap`, and the two files `tests/memfix/const_kind_a.lap` and `const_kind_b.lap` (a variable, a function and a type of the second file, named as such). Expected outputs of the programs written by hand and not run on this Mac.
 
 ### Initializers of globals
 
@@ -1338,11 +1446,11 @@ let tbl: [i64; 3] = [N, N * 2, 1 << 40];
 let vga: *u8 = 0xB8000 + 160;
 ```
 
-What folds: integer and character literals, `const` names, parentheses, `+ - * / %`, `& | ^ << >>`, unary `-`, `~` and `!`, the comparisons and `&&`/`||` (0 or 1), `as` between integer types (it wraps to the width of the target, as at run time) and `as *T` on an integer, `sizeof(T)` and `offsetof(S, f)`. The arithmetic is done at 64 bits, wrapping, and the result is then checked against the declared type: `let m: u32 = 1 << 31` is fine (2147483648), `let a: u32 = 0 - 1` is `expected u32, found constant value -1`, `let b: u8 = 200 + 100` is `expected u8, found constant value 300`. A plain literal keeps the rule of a local `let` (`let d: u64 = -1` is `expected u64, found integer literal -1`). An `i64` or `u64` accepts any 64-bit result (`let big: u64 = 1 as u64 << 63`, `let all: u64 = 0 - 1`); a pointer takes an address computed from integers. `x as T` with `T` as wide as the global is a reinterpretation (`let s: i8 = 200 as u8` is -56). A sum of two `u8` values is not cut to 8 bits before the check, so `(200 as u8) + (100 as u8)` is 300 and is refused for a `u8` global; write `as u8` around the whole sum to wrap it. The result is the same at `-O0` and `-O2`.
+What folds is a constant expression, folded by the same evaluator as the value of a `const` and an array length (0.45.11; see Constants): integer and character literals, `const` names, parentheses, `+ - * / %`, `& | ^ << >>`, unary `-`, `~` and `!`, the comparisons and `&&`/`||` (0 or 1), `as` between integer types (it wraps to the width of the target, as at run time) and `as *T` on an integer, `sizeof(T)` and `offsetof(S, f)`. The arithmetic is done at 64 bits, wrapping, and the result is then checked against the declared type: `let m: u32 = 1 << 31` is fine (2147483648), `let a: u32 = 0 - 1` is `expected u32, found constant value -1`, `let b: u8 = 200 + 100` is `expected u8, found constant value 300`. A plain literal keeps the rule of a local `let` (`let d: u64 = -1` is `expected u64, found integer literal -1`). An `i64` or `u64` accepts any 64-bit result (`let big: u64 = 1 as u64 << 63`, `let all: u64 = 0 - 1`); a pointer takes an address computed from integers. `x as T` with `T` as wide as the global is a reinterpretation (`let s: i8 = 200 as u8` is -56). A sum of two `u8` values is not cut to 8 bits before the check, so `(200 as u8) + (100 as u8)` is 300 and is refused for a `u8` global; write `as u8` around the whole sum to wrap it. The result is the same at `-O0` and `-O2`.
 
 An array initializer folds each element the same way, against the element type (`let t: [u8; 3] = [1, 2, 256]` is `expected u8, found integer literal 256` on the element's column). A string initializes a `[u8; N]` array (the bytes and a 0), a `*u8` pointer, or an untyped global (the address of the string).
 
-What does not fold is an error on the `let`, with the file, line and column of the expression, and no output file. The message is `the initializer of global 'x' is not a constant expression: <what>`, where `<what>` is `a call`, `the name 'g', which is not a const` (another global or any variable), `an address (&x)`, `a string literal` (in an integer slot or an array element), `a struct literal; declare the global without an initializer (every field starts at 0) and set its fields at run time, e.g. at the start of main` (the second half since 0.45.3; see Passing a struct, `origin.lap`), `a field access`, `an index expression`, `a pointer dereference`. An array element says `element 1 of the initializer of global 'a' is not a constant expression: a call`. Division or remainder by zero is `the initializer of global 'x' divides by zero`, and an array global initialized with something that is not an array literal or a string is `the initializer of global 'x' must be an array literal or a string`. A global that needs run-time code is set in a function (`fn init() { g = f(); }`). Before 0.44.5 these compiled, left the symbol undefined, and failed in nasm (``symbol `x' not defined``) or, in an array, put a 0 in its place without a word. It holds for every way of building: hosted (native and `--nasm`), `-c`, `--freestanding`, `--flat`, `--axe1`, `--axe2`, `--elf` and `--boot`.
+What does not fold is an error on the `let`, at the column of the part that is not constant, and no output file. The message is the one of a `const` with `the initializer of global 'x'` as its first words (0.45.11): `the initializer of global 'x' calls 'f', which runs only when the program runs; a constant expression can use only integer literals, consts, operators, casts (as u8, as *T), sizeof and offsetof: write the value as a number or as another const`, `... uses 'g', which is a variable, not a const; ...: declare it as const g = 5` (another global or any variable), `... uses an address (&x); ...`, `... uses a string literal; ...` (in an integer slot or an array element), `... uses a struct literal (a global struct needs no initializer: every field starts at 0, and the program sets them when it runs); ...` (see Passing a struct, `origin.lap`), `... uses a field access; ...`, `... uses an index expression; ...`, `... uses a pointer dereference; ...`, `... uses 'true', which is a bool; ...: write 1`. An array element says `element 1 of the initializer of global 'a' calls 'id', ...`. Before 0.45.11 it was `the initializer of global 'x' is not a constant expression: <what>` (`a call`, `the name 'g', which is not a const`, `a struct literal; declare the global without an initializer ...`). Division or remainder by zero is `the initializer of global 'x' divides by zero`, and an array global initialized with something that is not an array literal or a string is `the initializer of global 'x' must be an array literal or a string`. A global that needs run-time code is set in a function (`fn init() { g = f(); }`). Before 0.44.5 these compiled, left the symbol undefined, and failed in nasm (``symbol `x' not defined``) or, in an array, put a 0 in its place without a word. It holds for every way of building: hosted (native and `--nasm`), `-c`, `--freestanding`, `--flat`, `--axe1`, `--axe2`, `--elf` and `--boot`.
 
 Not part of this: a global of an `enum` type cannot be initialized (it "starts at zero"; assign it in a function), a struct global takes no literal (`a struct literal` above; assign its fields in a function), and `[]T` slices keep their own rule (an array, a slice or a string). A global whose name is a NASM keyword (`word` is one) still fails in nasm.
 

@@ -1,0 +1,19 @@
+tests/errors/memfix_bad_decl_uses.lap:8:16: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+      8 | struct S { m: [[i64; 3]; 2], k: i64, }
+        |                ^
+tests/errors/memfix_bad_decl_uses.lap:10:9: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+     10 | let g: [[i64; 3]; 2];
+        |         ^
+tests/errors/memfix_bad_decl_uses.lap:14:13: error: a pointer to an array (*[i64; 3]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     14 | fn pair(a: *[i64; 3], b: *[i64; 3]) -> i64 { return a[0] + b[1] + a[1][2]; }
+        |             ^
+tests/errors/memfix_bad_decl_uses.lap:16:13: error: a function cannot return an array ([i64; 3]); return a struct with an [i64; 3] field (struct R { a: [i64; 3] } and fn g() -> R), or take a pointer from the caller (fn g(out: *i64)) and fill it
+     16 | fn row() -> [i64; 3] { return 0; }
+        |             ^
+tests/errors/memfix_bad_decl_uses.lap:20:13: error: an array of arrays ([[i64; 3]; 2]) is not supported; use one array of 6 elements ([i64; 6]) and index it as a[i * 3 + j], or an array of structs (struct Row { c: [i64; 3] } and [Row; 2], then a[i].c[j])
+     20 |     let n: [[i64; 3]; 2];
+        |             ^
+tests/errors/memfix_bad_decl_uses.lap:22:13: error: a pointer to an array (*[i64; 3]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     22 |     let p: *[i64; 3] = &a as *[i64; 3];
+        |             ^
+6 errors, compilation failed
