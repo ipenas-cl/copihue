@@ -1,0 +1,11 @@
+// The cycle of memfix_size_cycle_two.lap with three fields of the type parameter (0.45.14): still one
+// error, at the sizeof. With 0.45.13: three, one at each field of the template.
+struct Sorted<T> { lo: T, hi: T, mid: T, }
+
+struct Node {
+    pad: [u8; sizeof(Sorted<Node>)],
+}
+
+fn main() -> i32 {
+    return 0;
+}

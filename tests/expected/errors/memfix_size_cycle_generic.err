@@ -1,4 +1,4 @@
-tests/errors/memfix_size_cycle_generic.lap:6:21: error: the size of 'Wrap' depends on itself: Wrap -> sizeof(Cell<Wrap>) -> Cell<Wrap> -> Wrap; write one of the lengths as a number
-      6 | struct Cell<T> { v: T, }
-        |                     ^
+tests/errors/memfix_size_cycle_generic.lap:8:23: error: the size of 'Wrap' depends on itself: Wrap -> sizeof(Cell<Wrap>) -> Cell<Wrap> -> Wrap; write one of the lengths as a number
+      8 | struct Wrap { a: [u8; sizeof(Cell<Wrap>)], }
+        |                       ^
 1 error, compilation failed

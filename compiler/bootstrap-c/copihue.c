@@ -2060,6 +2060,7 @@ typedef struct {
     const char* type;     // a struct: its link name (a generic's: the template's)
     char* shown;          // the struct as the source writes it (P, Node<T>)
     char* via;            // "sizeof(P)" when a sizeof or offsetof asked for it, else NULL
+    AstNode* asked;       // a generic instance: that sizeof or offsetof, where a cycle is reported
     int bad;              // it is in a cycle, whose error is reported
 } FoldStep;
 static FoldStep* g_fold_stack = NULL;
@@ -2343,7 +2344,7 @@ static int type_measure(const char* key, AstNode* at);
 
 // A step of g_fold_stack: constant cd, or struct `type` (shown as the source
 // writes it), asked for by `via` (a sizeof or offsetof) or by name.
-static void fold_push(ConstDef* cd, const char* type, const char* shown, const char* via) {
+static void fold_push(ConstDef* cd, const char* type, const char* shown, const char* via, AstNode* asked) {
     if (g_nfold == g_fold_cap) {
         g_fold_cap = g_fold_cap ? g_fold_cap * 2 : 64;
         g_fold_stack = safe_realloc(g_fold_stack, sizeof *g_fold_stack * (size_t)g_fold_cap);
@@ -2352,6 +2353,7 @@ static void fold_push(ConstDef* cd, const char* type, const char* shown, const c
     g_fold_stack[g_nfold].type = type;
     g_fold_stack[g_nfold].shown = shown ? strdup(shown) : NULL;
     g_fold_stack[g_nfold].via = via ? strdup(via) : NULL;
+    g_fold_stack[g_nfold].asked = asked;
     g_fold_stack[g_nfold].bad = 0;
     g_nfold++;
 }
@@ -2401,19 +2403,29 @@ static char* fold_path(int k, int from, const char* closing) {
 
 // Step k is asked for again, by `at` (a sizeof or offsetof whose label is
 // closing, or a field that holds it by value): a cycle. One error, naming the
-// whole path: on the first constant in it, or else at `at`. Every step in it is
-// then bad, so its other uses say nothing more. 0, and nothing reported, when no
+// whole path: on the first constant in it, or else at `at`; a field of a generic
+// instance is the template's text, so its cycle is reported at the sizeof that
+// made the instance. Every step in it is then bad, so its other uses (a second
+// field of the instance) say nothing more. 0, and nothing reported, when no
 // constant and no sizeof is in it: a struct that holds itself by value, which
 // add_one_struct reports ("cannot lay out field").
 static int fold_cycle(int k, AstNode* at, const char* closing) {
-    int ring = g_nfold - k, from = -1, type = -1, sized = closing != NULL;
+    int ring = g_nfold - k, from = -1, type = -1, sized = closing != NULL, reported = 1;
     char* path;
     SrcFocus was;
     for (int j = k; j < g_nfold; j++) {
         if (g_fold_stack[j].cd && from < 0) from = j;
         if (j > k && g_fold_stack[j].via) sized = 1;
+        if (!g_fold_stack[j].bad) reported = 0;
     }
     if (from < 0 && !sized) return 0;
+    if (from < 0 && reported) return 1;
+    for (int j = g_nfold - 1; !closing && j > k; j--) {
+        if (g_fold_stack[j].asked) {
+            at = g_fold_stack[j].asked;
+            break;
+        }
+    }
     for (int i = 1; from >= 0 && i < ring && type < 0; i++) {
         int j = k + (from - k + i) % ring;
         if (!g_fold_stack[j].cd) type = j;
@@ -2736,7 +2748,7 @@ static void const_fold(ConstDef* cd) {
     if (cd->state != CONST_LATER) return;
     was = src_focus(cd->file, cd->text, cd->mod);
     cd->state = CONST_FOLDING;
-    fold_push(cd, NULL, NULL, NULL);
+    fold_push(cd, NULL, NULL, NULL, NULL);
     if (!cd->expr) {
         Parser sub = cd->src;
         cd->expr_at = peek_tok(&sub);
@@ -4805,7 +4817,7 @@ AstNode* parse_struct_def(Parser* p, const char* via) {
     tparse_bind(struct_def);
     // A length of a field that takes this struct's size is a cycle (fold_cycle).
     shown = struct_shown(struct_def);
-    fold_push(NULL, link_sym(g_file_mod, struct_def->name), shown, via);
+    fold_push(NULL, link_sym(g_file_mod, struct_def->name), shown, via, NULL);
     free(shown);
 
     expect(p, T_LBRACE);
@@ -8883,7 +8895,7 @@ static const char* g_mono_extern[MAX_MONO];
 static int g_nextern = 0;
 
 static void ast_insert(AstNode* p, int at, AstNode* c);
-static int struct_measure(AstNode* def, const char* via);
+static int struct_measure(AstNode* def, AstNode* at, const char* via);
 static void add_one_enum(AstNode* def);
 static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
                              const char* file, int line, int col, int missing_bad);
@@ -9396,7 +9408,7 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
     g_made_struct++;
     if (tt) {
         if (prog) ast_add(prog, inst);
-        struct_measure(inst, NULL);
+        struct_measure(inst, NULL, NULL);
     } else if (g_npending < MAX_MONO) {
         g_pending[g_npending++] = inst;
     } else {
@@ -24372,7 +24384,7 @@ static int instance_now(const char* app, AstNode* at, const char* via) {
     int errors = g_error_count;
     char* shown = type_shown(app);
     AstNode* def;
-    fold_push(NULL, app, shown, via);
+    fold_push(NULL, app, shown, via, via ? at : NULL);
     free(shown);
     mangled_read(app, 0, (int)strlen(app), 0);
     if (fold_pop()) return CONST_USES_BAD;
@@ -24381,13 +24393,14 @@ static int instance_now(const char* app, AstNode* at, const char* via) {
     g_npending = 0;
     if (g_error_count > errors) return CONST_USES_BAD;
     def = type_def(app, NULL);
-    return def ? struct_measure(def, via) : 1;
+    return def ? struct_measure(def, at, via) : 1;
 }
 
 // Lays out def (see type_measure) inside its step of g_fold_stack: first the
 // types its fields hold by value, then its own fields (add_one_struct). A
-// generic has no layout of its own.
-static int struct_measure(AstNode* def, const char* via) {
+// generic has no layout of its own. at: the sizeof or offsetof (via) or the
+// field that asks for it, or NULL.
+static int struct_measure(AstNode* def, AstNode* at, const char* via) {
     const char* key = struct_link_of(def);
     SrcFocus was = src_focus(g_src_file, g_src_text, g_file_mod);
     StructType* st;
@@ -24395,7 +24408,7 @@ static int struct_measure(AstNode* def, const char* via) {
         add_one_enum(def);
     } else if (def->ntparams == 0 && !typetab_lookup(g_types_ref, (char*)key)) {
         char* shown = struct_shown(def);
-        fold_push(NULL, key, shown, via);
+        fold_push(NULL, key, shown, via, via && def->inst_disp ? at : NULL);
         free(shown);
         for (int j = 0; j < def->child_count; j++) {
             AstNode* f = def->children[j];
@@ -24438,7 +24451,7 @@ static int type_measure(const char* key, AstNode* at) {
     if (k >= 0)
         r = fold_cycle(k, at, via) ? CONST_USES_BAD : 1;
     else if ((def = type_def(key, via)) != NULL)
-        r = struct_measure(def, via);
+        r = struct_measure(def, at, via);
     else if (strchr(key, '$') && at)
         r = instance_now(key, at, via);
     free(via);
@@ -24452,7 +24465,7 @@ void build_type_table(AstNode* ast) {
     if (!ast) return;
     for (int i = 0; i < ast->child_count; i++)
         if (ast->children[i] && ast->children[i]->type == AST_STRUCT_DEF)
-            struct_measure(ast->children[i], NULL);
+            struct_measure(ast->children[i], NULL, NULL);
 }
 
 // A call to section_start/section_end is compiled inside gen_func, which is
