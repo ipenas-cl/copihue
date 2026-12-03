@@ -1,0 +1,13 @@
+// &p of a pointer parameter, given where a *u8 goes, is a **u8 (0.45.15). Before,
+// &p was p itself and this compiled. Pass `p`.
+fn first(s: *u8) -> i64 {
+    return s[0] as i64;
+}
+
+fn show(p: *u8) -> i64 {
+    return first(&p);
+}
+
+fn main() -> i32 {
+    return show("hi") as i32;
+}

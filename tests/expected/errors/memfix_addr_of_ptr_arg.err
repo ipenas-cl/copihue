@@ -1,0 +1,4 @@
+tests/errors/memfix_addr_of_ptr_arg.lap:8:18: error: argument 1 of 'first': expected *u8, found **u8: '&p' is the address of the pointer 'p'; write 'p'
+      8 |     return first(&p);
+        |                  ^
+1 error, compilation failed

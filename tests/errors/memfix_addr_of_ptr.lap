@@ -1,0 +1,8 @@
+// &p of a pointer p is the address of p, a **i64 (0.45.15). Before, &p was p
+// itself, so this compiled and q got the address of x. Write `let q: *i64 = p;`.
+fn main() -> i32 {
+    let x: i64 = 42;
+    let p: *i64 = &x;
+    let q: *i64 = &p;
+    return *q as i32;
+}

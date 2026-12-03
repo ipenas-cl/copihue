@@ -15,7 +15,8 @@
 # a generic with a trait bound in a length, the width of the arithmetic in an argument, a return and
 # a comparison (one that can wrap is refused), and the names of a module in a message; and (0.45.14)
 # `*p` read at the width and sign of its pointee, a comparison right after a cast, and one error for
-# a size cycle through a generic instance. Called by tests/run_tests.sh with the compiler path; also
+# a size cycle through a generic instance; and (0.45.15) a global array of pointers or bools at 8
+# bytes per element, `&p` of a pointer as its address, and names nasm reads as its words. Called by tests/run_tests.sh with the compiler path; also
 # runnable alone:   tests/memfix/run.sh [path/to/copihue]
 #
 # 1. Every tests/errors/memfix_*.lap is refused in each way the compiler builds (native -O0 and -O2,
@@ -68,6 +69,12 @@
 #    i16, u16, i32 and u32 pointers (by itself, compared, passed, returned, in a sum, through `p + k`,
 #    a call, a cast, `**pp` and a volatile pointer) and checks each value, and reads the byte at the
 #    end of its 2 MiB page, where a load of 8 bytes would fault.
+#    tests/memfix/kernel_ptr_array.lap (0.45.15, with and without --checked) stores and reads a global
+#    array of pointers and one of bools (8 bytes per element, the global after each intact), takes
+#    `&p` of a pointer local, parameter and global (**pp, *pp = q), and uses functions, globals, a
+#    data block and a label named like nasm words. tests/memfix/kernel_ptr_array_bound.lap (0.45.15,
+#    --checked) fills a global array of pointers at every index and then stores past it: MEMOK and
+#    never LEAK.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -159,7 +166,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_global_bound.lap tests/memfix/kernel_local_bound.lap tests/memfix/kernel_local_const.lap \
          tests/memfix/kernel_const_late.lap tests/memfix/kernel_ud.lap tests/memfix/trap_ud2.lap \
          tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap tests/memfix/kernel_size_order.lap \
-         tests/memfix/kernel_signed_load.lap tests/memfix/kernel_width.lap tests/memfix/kernel_deref_width.lap; do
+         tests/memfix/kernel_signed_load.lap tests/memfix/kernel_width.lap tests/memfix/kernel_deref_width.lap \
+         tests/memfix/kernel_ptr_array.lap tests/memfix/kernel_ptr_array_bound.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -227,7 +235,10 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_width.lap -O0" "kernel_width.lap -O2" \
               "kernel_width.lap -O0 --checked" "kernel_width.lap -O2 --checked" \
               "kernel_deref_width.lap -O0" "kernel_deref_width.lap -O2" \
-              "kernel_deref_width.lap -O0 --checked" "kernel_deref_width.lap -O2 --checked"; do
+              "kernel_deref_width.lap -O0 --checked" "kernel_deref_width.lap -O2 --checked" \
+              "kernel_ptr_array.lap -O0" "kernel_ptr_array.lap -O2" \
+              "kernel_ptr_array.lap -O0 --checked" "kernel_ptr_array.lap -O2 --checked" \
+              "kernel_ptr_array_bound.lap -O0 --checked" "kernel_ptr_array_bound.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

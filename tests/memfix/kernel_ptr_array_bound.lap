@@ -1,0 +1,114 @@
+// Flat kernel at 0x8000 for QEMU (0.45.15), built with --checked: the bound of a global array of
+// pointers is its element count (3), not its byte count. Every valid index stores and reads a whole
+// pointer and leaves the global after the array, then COM1 says MEMOK. ptrs[i] = &x with i = 3 comes
+// next: the check ends in `ud2`, which faults here, so LEAK must never follow. With 0.45.14 the
+// stores wrote one byte each (check 1 failed).
+
+let bad: i64 = 0;
+let ptrs: [*i64; 3];
+let after: i64;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn kmain() -> i64 {
+    let x: i64 = 42;
+    after = 22;
+    let i: i64 = 0;
+    while (i < 3) {
+        ptrs[i] = &x;
+        i = i + 1;
+    }
+    let s: i64 = 0;
+    i = 0;
+    while (i < 3) {
+        if (ptrs[i] == &x) { s = s + *ptrs[i]; }
+        i = i + 1;
+    }
+    check(1, s == 126);
+    check(2, after == 22);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    i = 3;
+    ptrs[i] = &x;
+    serial_putc(76);
+    serial_putc(69);
+    serial_putc(65);
+    serial_putc(75);
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

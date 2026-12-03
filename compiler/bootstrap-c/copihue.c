@@ -16,7 +16,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.14"
+#define LANG_VERSION  "0.45.15"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -150,6 +150,105 @@ static const char* link_sym(const char* mod, const char* name) {
         if (!strcmp(g_link_syms[i], buf)) return g_link_syms[i];
     if (g_nlink_syms >= MAX_LINK_SYMS) return name;
     return g_link_syms[g_nlink_syms++] = strdup(buf);
+}
+
+// A register name as nasm 3.02 reads it (lowercase): the legacy names, the
+// segment registers, r8-r31 with b/w/d, and the numbered families.
+static int nasm_register(const char* w) {
+    static const char* const fixed[] = {
+        "al", "ah", "ax", "eax", "rax", "bl", "bh", "bx", "ebx", "rbx", "cl", "ch", "cx", "ecx", "rcx",
+        "dl", "dh", "dx", "edx", "rdx", "spl", "sp", "esp", "rsp", "bpl", "bp", "ebp", "rbp",
+        "sil", "si", "esi", "rsi", "dil", "di", "edi", "rdi",
+        "cs", "ds", "es", "fs", "gs", "ss", "segr6", "segr7", NULL };
+    static const struct { const char* pre; int lo, hi; } fam[] = {
+        { "r", 8, 31 }, { "xmm", 0, 31 }, { "ymm", 0, 31 }, { "zmm", 0, 31 }, { "cr", 0, 31 },
+        { "dr", 0, 31 }, { "k", 0, 7 }, { "st", 0, 7 }, { "mm", 0, 7 }, { "tr", 0, 7 },
+        { "tmm", 0, 7 }, { "bnd", 0, 3 } };
+    for (int i = 0; fixed[i]; i++)
+        if (!strcmp(w, fixed[i])) return 1;
+    for (int i = 0; i < (int)(sizeof fam / sizeof fam[0]); i++) {
+        size_t pl = strlen(fam[i].pre);
+        const char* d = w + pl;
+        char* end;
+        long n;
+        if (strncmp(w, fam[i].pre, pl) || !isdigit((unsigned char)d[0]) || (d[0] == '0' && d[1])) continue;
+        n = strtol(d, &end, 10);
+        if (n < fam[i].lo || n > fam[i].hi) continue;
+        if (!*end || (fam[i].pre[0] == 'r' && !fam[i].pre[1] && (!strcmp(end, "b") || !strcmp(end, "w") ||
+                                                                 !strcmp(end, "d"))))
+            return 1;
+    }
+    return 0;
+}
+
+// A name nasm reads as one of its own words wherever a symbol goes, in any
+// case: a directive or standard macro (`at` and `struc` are macros, `org` a
+// directive of flat images), a size, an operator, an instruction prefix, a
+// register, or a predefined macro (`__LINE__`). Measured with nasm 3.02, -f
+// elf64 and -f bin: a function or global of one of these names does not
+// assemble, or warns (`ptr`, `use64`). Other names, mnemonics included
+// (`add`, `call`), assemble as they are.
+static int nasm_word(const char* name) {
+    static const char* const words[] = {
+        "at", "struc", "endstruc", "istruc", "iend", "align", "alignb", "sectalign", "section",
+        "segment", "absolute", "extern", "global", "common", "static", "required", "bits", "use16",
+        "use32", "use64", "default", "cpu", "float", "incbin", "org", "times", "osabi", "equ",
+        "byte", "word", "dword", "qword", "tword", "oword", "yword", "zword",
+        "seg", "wrt", "rel", "abs", "strict", "nosplit", "near", "far", "short", "to", "ptr",
+        "lock", "rep", "repe", "repne", "repz", "repnz", "o16", "o32", "o64", "a16", "a32", "a64",
+        "xacquire", "xrelease", "bnd", "nobnd", "wait", NULL };
+    char w[16];
+    size_t n = name ? strlen(name) : 0;
+    if (n > 4 && !strncmp(name, "__", 2) && !strcmp(name + n - 2, "__")) return 1;
+    if (!n || n >= sizeof w) return 0;
+    for (size_t i = 0; i <= n; i++) w[i] = (char)tolower((unsigned char)name[i]);
+    for (int i = 0; words[i]; i++)
+        if (!strcmp(w, words[i])) return 1;
+    return nasm_register(w);
+}
+
+// The spelling of the symbol `name` in the assembly: `$name` when it is a
+// nasm_word (0.45.15; before, such a function or global did not assemble),
+// else name. nasm and the built-in assembler read `$name` as the symbol
+// `name`, which is what the object and the ELF file hold.
+static const char* nasm_sym(const char* name) {
+    static char** made = NULL;
+    static int nmade = 0;
+    if (!name || !nasm_word(name)) return name;
+    for (int i = 0; i < nmade; i++)
+        if (!strcmp(made[i] + 1, name)) return made[i];
+    made = realloc(made, sizeof(char*) * (size_t)(nmade + 1));
+    made[nmade] = malloc(strlen(name) + 2);
+    made[nmade][0] = '$';
+    strcpy(made[nmade] + 1, name);
+    return made[nmade++];
+}
+
+// The operands of a data item (`dd gdt + 8, at`) with each name that is a
+// nasm_word written $name. Numbers and operators are copied. Freed by the caller.
+static char* nasm_text(const char* s) {
+    char* out = malloc(strlen(s) * 2 + 1);
+    size_t n = 0;
+    const char* p = s;
+    while (*p) {
+        const char* e = p;
+        if (isalpha((unsigned char)*p) || *p == '_') {
+            char* word;
+            while (isalnum((unsigned char)*e) || *e == '_') e++;
+            word = strndup(p, (size_t)(e - p));
+            if (nasm_word(word)) out[n++] = '$';
+            free(word);
+        } else if (isdigit((unsigned char)*p)) {
+            while (isalnum((unsigned char)*e)) e++;
+        } else {
+            e = p + 1;
+        }
+        memcpy(out + n, p, (size_t)(e - p));
+        n += (size_t)(e - p);
+        p = e;
+    }
+    out[n] = '\0';
+    return out;
 }
 
 // `mod__item` when `mod` is a module loaded in this compilation. The item
@@ -1428,12 +1527,12 @@ int type_size(const char* type_name) {
     return 8;  // Default
 }
 
-const char* type_asm_directive(const char* type_name) {
-    int size = type_size(type_name);
-    if (size == 1) return "db";
-    if (size == 2) return "dw";
-    if (size == 4) return "dd";
-    return "dq";  // 8 bytes
+// The data (db..dq) or reserve (resb..resq) directive of an element of size bytes.
+static const char* size_directive(int size, int reserve) {
+    static const char* const data[] = { "db", "dw", "dd", "dq" };
+    static const char* const res[] = { "resb", "resw", "resd", "resq" };
+    int k = size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
+    return reserve ? res[k] : data[k];
 }
 
 // ==== GLOBAL SYMBOL TABLE ====
@@ -1452,7 +1551,7 @@ void global_symtab_add_full(GlobalSymbolTable* gst, char* name, char* type_name,
     }
 
     GlobalVar* gv = &gst->vars[gst->count++];
-    gv->name = strdup(name);
+    gv->name = strdup(nasm_sym(name));
     gv->type_name = type_name ? strdup(type_name) : strdup("i64");
     gv->is_initialized = is_initialized;
     gv->init_value = init_value ? strdup(init_value) : NULL;
@@ -1490,8 +1589,10 @@ void global_symtab_add_full(GlobalSymbolTable* gst, char* name, char* type_name,
     }
 }
 
+// The global whose link name is name. Its name is that link name as the assembly spells it.
 static GlobalVar* global_exact(GlobalSymbolTable* gst, const char* name) {
     if (!gst || !name) return NULL;
+    name = nasm_sym(name);
     for (int i = 0; i < gst->count; i++) {
         if (gst->vars[i].name && !strcmp(gst->vars[i].name, name))
             return &gst->vars[i];
@@ -7074,19 +7175,27 @@ static AstNode* find_func(Codegen* cg, const char* name) {
     return hit;
 }
 
-static const char* func_nasm(AstNode* fn) {
+// The link name of a function (mod__item in a module), and its spelling in the assembly.
+static const char* func_link(AstNode* fn) {
     if (!fn || !fn->name) return "";
     if (!fn->mod) return fn->name;
     return link_sym(fn->mod, fn->name);
 }
 
+static const char* func_nasm(AstNode* fn) {
+    return nasm_sym(func_link(fn));
+}
+
+// A call, a jmp or an address of a name: a function, else a code label.
 static const char* call_nasm(Codegen* cg, AstNode* n) {
     AstNode* fn;
     if (!n || !n->name) return "";
     fn = find_func(cg, n->name);
     if (fn) return func_nasm(fn);
-    return n->name;
+    return nasm_sym(n->name);
 }
+
+static const char* target_nasm(Codegen* cg, AstNode* id);
 
 // ==== TYPES (0.31.0) ====
 // Assignments, call arguments, and `return` distinguish integers from pointers.
@@ -7378,7 +7487,7 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
         GlobalVar* g = (!s && cg && cg->global_symtab) ? global_symtab_lookup(cg->global_symtab, c->name) : NULL;
         if (!s && !g && find_func(cg, c->name)) return ty_i64();
         if (s) {
-            if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return sym_vty(cg, s);
+            if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return ty_pointer_to(sym_vty(cg, s));
             if (s->type_name) {
                 char raw[200];
                 snprintf(raw, sizeof raw, "*%s%s", s->is_volatile ? "volatile " : "", s->type_name);
@@ -7387,7 +7496,7 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
             return ty_addr();
         }
         if (g) {
-            if (g->is_pointer) return global_vty(cg, g);
+            if (g->is_pointer) return ty_pointer_to(global_vty(cg, g));
             if (g->is_array && g->elem_type) {
                 char raw[200];
                 snprintf(raw, sizeof raw, "*%s", g->elem_type);
@@ -7649,7 +7758,7 @@ static int rests_on_bad(Codegen* cg, AstNode* e) {
             for (int i = 0; e->name && cg->program && i < cg->program->child_count; i++) {
                 AstNode* fn = cg->program->children[i];
                 if (fn->type == AST_FUNCTION && (fn->flags & AF_BAD) && fn->name &&
-                    (!strcmp(fn->name, e->name) || !strcmp(func_nasm(fn), e->name)))
+                    (!strcmp(fn->name, e->name) || !strcmp(func_link(fn), e->name)))
                     return 1;
             }
             return 0;
@@ -7776,6 +7885,17 @@ static void mismatch(AstNode* at, const char* ctx, const char* exp, const char* 
         diag_error(at->line, at->col, "expected %s, found %s", exp, got);
 }
 
+// `&p` where p's own pointer type goes (0.45.15: &p of a pointer is the address
+// of p, one * more): the mismatch says to write p. 0 when at is not that.
+static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) {
+    AstNode* c = at->type == AST_ADDR_OF && at->child_count == 1 ? at->children[0] : NULL;
+    const char* n = c && c->type == AST_IDENT ? c->name : NULL;
+    if (!n || src.disp[0] != '*' || !ptr_compat(dst.disp, src.disp + 1)) return 0;
+    diag_error(at->line, at->col, "%s%sexpected %s, found %s: '&%s' is the address of the pointer '%s'; write '%s'",
+               ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, src.disp, n, n, n);
+    return 1;
+}
+
 static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (!at) return;
     if (src.kind == VK_SLICE) {
@@ -7819,7 +7939,8 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_PTR && src.kind == VK_INT && src.lit) return;
     if (dst.kind == VK_PTR && src.kind == VK_INT) { mismatch(at, ctx, dst.disp, src.disp); return; }
     if (dst.kind == VK_PTR && src.kind == VK_PTR) {
-        if (!ptr_compat(dst.disp, src.disp)) mismatch(at, ctx, dst.disp, src.disp);
+        if (!ptr_compat(dst.disp, src.disp) && !addr_of_ptr_mismatch(at, ctx, dst, src))
+            mismatch(at, ctx, dst.disp, src.disp);
         return;
     }
 }
@@ -10511,7 +10632,7 @@ static int emit_ctx_r11(Codegen* cg, AstNode* e) {
         return 0;
     }
     if (take_addr && is_data_name(cg, id->name)) {
-        emit(cg, "    lea r11, [%s]\n", id->name);
+        emit(cg, "    lea r11, [%s]\n", target_nasm(cg, id));
         return 1;
     }
     return 0;
@@ -10592,7 +10713,7 @@ static int gen_label_addr(Codegen* cg, AstNode* n) {
     const char* name = n->children[0]->name;
     if (!is_code_label(cg, name) && !find_func(cg, name) && !is_data_name(cg, name))
         diag_error(n->line, n->col, "unknown label '%s'", name);
-    emit(cg, "    lea rax, [%s]\n", name);
+    emit(cg, "    lea rax, [%s]\n", target_nasm(cg, n->children[0]));
     return 1;
 }
 
@@ -11108,7 +11229,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             diag_error(n->line, n->col, "ljmp(selector, label) takes an integer selector and a label name");
             return 1;
         }
-        emit(cg, "    jmp %s:%s\n", n->children[0]->value, n->children[1]->name);
+        emit(cg, "    jmp %s:%s\n", n->children[0]->value, nasm_sym(n->children[1]->name));
         return 1;
     }
     if (!strcmp(f, "far_jump")) {
@@ -11745,9 +11866,14 @@ static int data_is(AstNode* d, const char* name) {
     return !strcmp(d->name, name) && !d->mod;
 }
 
-static const char* data_sym_of(AstNode* d) {
+// The link name of a data block (mod__item in a module), and its spelling in the assembly.
+static const char* data_link(AstNode* d) {
     if (!d || !d->name) return NULL;
     return d->mod ? link_sym(d->mod, d->name) : d->name;
+}
+
+static const char* data_sym_of(AstNode* d) {
+    return nasm_sym(data_link(d));
 }
 
 static const char* data_sym(Codegen* cg, const char* name) {
@@ -11776,18 +11902,21 @@ static int is_data_name(Codegen* cg, const char* name) {
     return 0;
 }
 
+// The symbol of a name used as an address: a data block, a function, or else
+// the name itself (a code label, a label inside a data block).
+static const char* target_nasm(Codegen* cg, AstNode* id) {
+    const char* ds = data_sym(cg, id->name);
+    return ds ? ds : call_nasm(cg, id);
+}
+
 // `&gdtr` or a bare `gdtr` when that name is a data label. NULL otherwise.
 static const char* addr_data_label(Codegen* cg, AstNode* e) {
     if (!e) return NULL;
-    if (e->type == AST_IDENT && is_data_name(cg, e->name)) {
-        const char* s = data_sym(cg, e->name);
-        return s ? s : e->name;
-    }
+    if (e->type == AST_IDENT && is_data_name(cg, e->name))
+        return target_nasm(cg, e);
     if (e->type == AST_ADDR_OF && e->child_count > 0 && e->children[0] &&
-        e->children[0]->type == AST_IDENT && is_data_name(cg, e->children[0]->name)) {
-        const char* s = data_sym(cg, e->children[0]->name);
-        return s ? s : e->children[0]->name;
-    }
+        e->children[0]->type == AST_IDENT && is_data_name(cg, e->children[0]->name))
+        return target_nasm(cg, e->children[0]);
     return NULL;
 }
 
@@ -12000,23 +12129,14 @@ static int owner_hosted(int line, int col, const char* what) {
 }
 
 // 0 when `elem` is not an integer, a pointer, or a known struct.
+static int elem_layout(Codegen* cg, const char* t, int* is_struct);
+
 static int vec_elem_size(Codegen* cg, const char* elem, int* is_struct) {
-    int bits = 64, sg = 1;
-    StructType* st;
-    if (is_struct) *is_struct = 0;
+    int bits = 64, sg = 1, st = 0;
+    int size = elem_layout(cg, elem, &st);
+    if (is_struct) *is_struct = st;
     if (!elem || !elem[0]) return 0;
-    if (elem[0] == '*') return 8;
-    if (int_name(elem, &bits, &sg)) {
-        if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return 0;
-        return bits / 8;
-    }
-    st = (cg && cg->types) ? typetab_lookup(cg->types, (char*)elem) : NULL;
-    if (st && st->size > 0) {
-        if (is_struct) *is_struct = 1;
-        return st->size;
-    }
-    if (enum_lookup(elem)) return 0;
-    return 0;
+    return (st || elem[0] == '*' || int_name(elem, &bits, &sg)) ? size : 0;
 }
 
 static void gen_vec_push(Codegen* cg, AstNode* n) {
@@ -12247,7 +12367,8 @@ static int addr_in_frame(Codegen* cg, AstNode* e) {
         if (!s || s->mem || s->hwreg) return 0;
         if (s->is_slice) return s->frame_view;
         if (s->is_vec) return 1;
-        if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return 0;
+        // &p is p's slot; &p[i] and &p.f are where p points.
+        if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return r == e->children[0];
         return 1;
     }
     if (e->type == AST_IDENT && e->name && !e->qual) {
@@ -12281,21 +12402,16 @@ static char* ptr_field_elem(Codegen* cg, AstNode* base) {
     return g->elem_type ? g->elem_type : g->type_name;
 }
 
+// The size of an element of type t, the stride of an array of t and of a *t:
+// a struct's size, an integer's width, 8 for a pointer, a bool and anything else.
+// Every array (local, global, a field) and every p[i] takes it from here (0.45.15;
+// before, a global array and p[i] each had their own copy, and a global array of
+// pointers or bools used 1).
 static int elem_layout(Codegen* cg, const char* t, int* is_struct) {
-    StructType* st;
-    if (is_struct) *is_struct = 0;
-    if (!t || !t[0]) return 8;
-    if (!strcmp(t, "i8") || !strcmp(t, "u8")) return 1;
-    if (!strcmp(t, "i16") || !strcmp(t, "u16")) return 2;
-    if (!strcmp(t, "i32") || !strcmp(t, "u32")) return 4;
-    if (!strcmp(t, "i64") || !strcmp(t, "u64")) return 8;
-    if (t[0] == '*') return 8;
-    st = (cg && cg->types) ? typetab_lookup(cg->types, (char*)t) : NULL;
-    if (st && st->size > 0) {
-        if (is_struct) *is_struct = 1;
-        return st->size;
-    }
-    return 8;
+    StructType* st = (t && t[0] && cg && cg->types) ? typetab_lookup(cg->types, (char*)t) : NULL;
+    if (is_struct) *is_struct = st && st->size > 0;
+    if (st && st->size > 0) return st->size;
+    return type_size(t);
 }
 
 static int slice_index_base(Codegen* cg, AstNode* arr, Symbol** s, GlobalVar** g, int* unchecked) {
@@ -13088,14 +13204,13 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             diag_error(var->line, var->col, "naked parameter '%s' has no address", var->name);
             return;
         }
+        // &p of a pointer is the address of p's slot, a **T, as &x of any other
+        // variable (0.45.15; before, a pointer local, parameter or global gave
+        // its value, the *T itself).
         int off = symtab_lookup(cg->symtab, var->name);
         if (off) {
-            // Check if this is already a pointer - if so, just load the value
             Symbol* sym = symtab_lookup_symbol(cg->symtab, var->name);
-            if (sym && sym->is_pointer) {
-                // Variable is already a pointer - just load it
-                emit_mov_ptr(cg, sym, "rax");
-            } else if (sym && sym->mem && legacy_bits()) {
+            if (sym && sym->mem && legacy_bits()) {
                 emit(cg, "    mov eax, %s\n", sym->mem);
             } else if (sym && sym->mem) {
                 emit(cg, "    lea rax, [%s]\n", sym->mem);
@@ -13107,15 +13222,14 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             // Global variable: take its static address
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, var->name);
             if (gvar) {
-                if (gvar->is_pointer) emit(cg, "    mov rax, [%s]\n", gvar->name);
-                else emit(cg, "    lea rax, [%s]\n", gvar->name);
+                emit(cg, "    lea rax, [%s]\n", gvar->name);
             } else if (find_func(cg, var->name)) {
                 // Address of a function, for an IDT gate or a syscall table.
-                emit(cg, "    lea rax, [%s]\n", var->name);
+                emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
             } else if (is_data_name(cg, var->name)) {
                 // `data gdtr` is a label, not a `let`. bits 16/32 cannot `lea rax`.
-                if (legacy_bits()) emit(cg, "    mov eax, %s\n", var->name);
-                else emit(cg, "    lea rax, [%s]\n", var->name);
+                if (legacy_bits()) emit(cg, "    mov eax, %s\n", target_nasm(cg, var));
+                else emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
             } else {
                 diag_error(var->line, var->col, "use of undeclared variable '%s'", var->name);
             }
@@ -13168,16 +13282,7 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             // &global_array[index]
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, arr->name);
             if (gvar && gvar->is_array) {
-                int elem_size = 1;
-                if (gvar->elem_type) {
-                    if (!strcmp(gvar->elem_type, "i32") || !strcmp(gvar->elem_type, "u32")) elem_size = 4;
-                    else if (!strcmp(gvar->elem_type, "i64") || !strcmp(gvar->elem_type, "u64")) elem_size = 8;
-                    else if ((!strcmp(gvar->elem_type, "i16") || !strcmp(gvar->elem_type, "u16"))) elem_size = 2;
-                    else {
-                        StructType* est = typetab_lookup(cg->types, gvar->elem_type);
-                        if (est && est->size > 0) elem_size = est->size;
-                    }
-                }
+                int elem_size = elem_layout(cg, gvar->elem_type, NULL);
                 gen_expr(cg, var->children[1]);  // Index expression
                 emit_global_index_check(cg, arr, gvar, var->children[1], "rax", 0);
                 if (elem_size > 1) emit_scale_reg(cg, "rax", elem_size);
@@ -13444,32 +13549,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             if (field_off >= 0) {
                 // Get field type to determine element size
                 char* field_type = typetab_field_type(cg->types, struct_type, field_name);
-                int elem_size = 1;  // Default to i8
                 int is_struct_elem = 0;
-
-                if (field_type) {
-                    char* base_type = field_type;
-                    if (base_type[0] == '*') base_type++;  // Skip '*' to get element type
-
-                    if (!strcmp(base_type, "i8") || !strcmp(base_type, "u8")) {
-                        elem_size = 1;
-                    } else if ((!strcmp(base_type, "i16") || !strcmp(base_type, "u16"))) {
-                        elem_size = 2;
-                    } else if (!strcmp(base_type, "i32") || !strcmp(base_type, "u32")) {
-                        elem_size = 4;
-                    } else if (!strcmp(base_type, "i64") || !strcmp(base_type, "u64")) {
-                        elem_size = 8;
-                    } else if (base_type[0] == '*') {
-                        elem_size = 8;
-                    } else {
-                        // Not a primitive type - check if it's a struct
-                        StructType* st = typetab_lookup(cg->types, base_type);
-                        if (st) {
-                            elem_size = st->size;
-                            is_struct_elem = 1;
-                        }
-                    }
-                }
+                int elem_size = elem_layout(cg, field_type ? after_star(field_type) : NULL, &is_struct_elem);
 
                 // Generate index expression first
                 gen_expr(cg, n->children[1]);  // Index in rax
@@ -13536,18 +13617,7 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         const char* idxreg = NULL;
         if (!sym->is_pointer && o2_hosted() && n->children[1] &&
             n->children[1]->type == AST_IDENT) {
-            int el = 8;
-            if (sym->type_name) {
-                if (!strcmp(sym->type_name, "i8") || !strcmp(sym->type_name, "u8")) el = 1;
-                else if (!strcmp(sym->type_name, "i16") || !strcmp(sym->type_name, "u16")) el = 2;
-                else if (!strcmp(sym->type_name, "i32") || !strcmp(sym->type_name, "u32")) el = 4;
-                else if (!strcmp(sym->type_name, "i64") || !strcmp(sym->type_name, "u64")) el = 8;
-                else {
-                    StructType* st = typetab_lookup(cg->types, sym->type_name);
-                    if (st) el = st->size;
-                }
-            }
-            if (scale_ok(el)) {
+            if (scale_ok(elem_layout(cg, sym->type_name, NULL))) {
                 Symbol* isym = symtab_lookup_symbol(cg->symtab, n->children[1]->name);
                 idxreg = local_reg(isym);
             }
@@ -13557,33 +13627,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         // Check if this is a pointer parameter (not an array)
         if (sym->is_pointer) {
             // This is a pointer - no bounds checking, just index through it
-            // Determine element size from type_name (e.g., "*i8", "*i64", "*Point")
-            int elem_size = 1;  // Default to i8
             int is_struct = 0;
-
-            if (sym->type_name) {
-                char* base_type = sym->type_name;
-                if (base_type[0] == '*') base_type++;  // Skip '*'
-
-                if (!strcmp(base_type, "i8") || !strcmp(base_type, "u8")) {
-                    elem_size = 1;
-                } else if ((!strcmp(base_type, "i16") || !strcmp(base_type, "u16"))) {
-                    elem_size = 2;
-                } else if (!strcmp(base_type, "i32") || !strcmp(base_type, "u32")) {
-                    elem_size = 4;
-                } else if (!strcmp(base_type, "i64") || !strcmp(base_type, "u64")) {
-                    elem_size = 8;
-                } else if (base_type[0] == '*') {
-                    elem_size = 8;
-                } else {
-                    // Not a primitive type - check if it's a struct
-                    StructType* st = typetab_lookup(cg->types, base_type);
-                    if (st) {
-                        elem_size = st->size;
-                        is_struct = 1;
-                    }
-                }
-            }
+            int elem_size = elem_layout(cg, sym->type_name ? after_star(sym->type_name) : NULL, &is_struct);
 
             emit_mov_ptr(cg, sym, "rbx");  // Load pointer
 
@@ -13606,28 +13651,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         }
 
         // It's a real array - do bounds checking
-        // Determine element size from type_name
-        int elem_size = 8;  // Default to 8 bytes (i64)
         int is_struct = 0;
-
-        if (sym->type_name) {
-            if (!strcmp(sym->type_name, "i8") || !strcmp(sym->type_name, "u8")) {
-                elem_size = 1;
-            } else if ((!strcmp(sym->type_name, "i16") || !strcmp(sym->type_name, "u16"))) {
-                elem_size = 2;
-            } else if (!strcmp(sym->type_name, "i32") || !strcmp(sym->type_name, "u32")) {
-                elem_size = 4;
-            } else if (!strcmp(sym->type_name, "i64") || !strcmp(sym->type_name, "u64")) {
-                elem_size = 8;
-            } else {
-                // Not a primitive - check if struct
-                StructType* st = typetab_lookup(cg->types, sym->type_name);
-                if (st) {
-                    elem_size = st->size;
-                    is_struct = 1;
-                }
-            }
-        }
+        int elem_size = elem_layout(cg, sym->type_name, &is_struct);
 
         // Bounds checking, the check of a[i] = v (0.45.8; before, a constant
         // out of range was checked when the program ran, not refused). idxreg
@@ -13665,19 +13690,10 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         // Try global array
         GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, arr->name);
         if (gvar && gvar->is_array) {
-            // For i8 arrays, element size is 1 byte
-            // For i32/i64, element size is 4/8 bytes
-            int elem_size = 1;  // Default to byte for i8
+            // The element size a local array has (0.45.15; before, a pointer or a
+            // bool element of a global array took 1 byte).
             int is_struct_elem = 0;
-            if (gvar->elem_type) {
-                if ((!strcmp(gvar->elem_type, "i32") || !strcmp(gvar->elem_type, "u32"))) elem_size = 4;
-                else if ((!strcmp(gvar->elem_type, "i64") || !strcmp(gvar->elem_type, "u64"))) elem_size = 8;
-                else if ((!strcmp(gvar->elem_type, "i16") || !strcmp(gvar->elem_type, "u16"))) elem_size = 2;
-                else {
-                    StructType* est = typetab_lookup(cg->types, gvar->elem_type);
-                    if (est && est->size > 0) { elem_size = est->size; is_struct_elem = 1; }
-                }
-            }
+            int elem_size = elem_layout(cg, gvar->elem_type, &is_struct_elem);
             const char* idxreg = NULL;
             if (o2_hosted() && scale_ok(elem_size) && n->children[1] &&
                 n->children[1]->type == AST_IDENT) {
@@ -13714,19 +13730,8 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         } else if (gvar && gvar->is_pointer) {
             gen_expr(cg, n->children[1]);
             const char* base = gvar->pointee_type;
-            int elem_size = 1;
             int is_struct_elem = 0;
-            if (base) {
-                if (!strcmp(base, "i8") || !strcmp(base, "u8")) elem_size = 1;
-                else if (!strcmp(base, "i16") || !strcmp(base, "u16")) elem_size = 2;
-                else if (!strcmp(base, "i32") || !strcmp(base, "u32")) elem_size = 4;
-                else if (!strcmp(base, "i64") || !strcmp(base, "u64")) elem_size = 8;
-                else if (base[0] == '*') elem_size = 8;
-                else {
-                    StructType* est = typetab_lookup(cg->types, (char*)base);
-                    if (est && est->size > 0) { elem_size = est->size; is_struct_elem = 1; }
-                }
-            }
+            int elem_size = elem_layout(cg, base, &is_struct_elem);
             emit(cg, "    mov rbx, [%s]\n", gvar->name);
             if (elem_size > 1) emit_scale_reg(cg, "rax", elem_size);
             emit(cg, "    add rbx, rax\n");
@@ -15515,8 +15520,7 @@ static void emit_reg_write(Codegen* cg, const char* name, int bits, int seg, Ast
     }
     if (rhs && rhs->type == AST_IDENT && rhs->name &&
         (is_data_name(cg, rhs->name) || find_func(cg, rhs->name))) {
-        const char* ds = data_sym(cg, rhs->name);
-        emit(cg, "    mov %s, %s\n", name, ds ? ds : call_nasm(cg, rhs));
+        emit(cg, "    mov %s, %s\n", name, target_nasm(cg, rhs));
         return;
     }
     if (rhs) gen_expr(cg, rhs);
@@ -17035,9 +17039,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     else if (legacy_bits()) emit(cg, "    xor eax, eax\n");
                     else emit(cg, "    xor rax, rax\n");
                 } else if (is_data_name(cg, n->name) || find_func(cg, n->name)) {
-                    const char* sym = call_nasm(cg, n);
-                    const char* ds = data_sym(cg, n->name);
-                    if (ds) sym = ds;
+                    const char* sym = target_nasm(cg, n);
                     if (legacy_bits()) emit(cg, "    mov eax, %s\n", sym);
                     else emit_sym_addr(cg, "rax", sym);
                 } else if (n->qual && enum_lookup(n->qual)) {
@@ -17627,13 +17629,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             const char* ireg = local_reg(isym);
             Symbol* asym = symtab_lookup_symbol(cg->symtab, arr->name);
             if (ireg && asym && !asym->is_pointer) {
-                int el = 8;
-                if (asym->type_name) {
-                    if (!strcmp(asym->type_name, "i8") || !strcmp(asym->type_name, "u8")) el = 1;
-                    else if (!strcmp(asym->type_name, "i16") || !strcmp(asym->type_name, "u16")) el = 2;
-                    else if (!strcmp(asym->type_name, "i32") || !strcmp(asym->type_name, "u32")) el = 4;
-                    else if (!strcmp(asym->type_name, "i64") || !strcmp(asym->type_name, "u64")) el = 8;
-                }
+                int el = elem_layout(cg, asym->type_name, NULL);
                 if (scale_ok(el)) {
                     char mem[96];
                     snprintf(mem, sizeof mem, "rbp%d+%s*%d", asym->offset, ireg, el);
@@ -17647,12 +17643,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             if (ireg && !asym) {
                 GlobalVar* gv = global_symtab_lookup(cg->global_symtab, arr->name);
                 if (gv && gv->is_array) {
-                    int el = 1;
-                    if (gv->elem_type) {
-                        if (!strcmp(gv->elem_type, "i32") || !strcmp(gv->elem_type, "u32")) el = 4;
-                        else if (!strcmp(gv->elem_type, "i64") || !strcmp(gv->elem_type, "u64")) el = 8;
-                        else if (!strcmp(gv->elem_type, "i16") || !strcmp(gv->elem_type, "u16")) el = 2;
-                    }
+                    int el = elem_layout(cg, gv->elem_type, NULL);
                     if (scale_ok(el)) {
                         char mem[128];
                         snprintf(mem, sizeof mem, "%s+%s*%d", gv->name, ireg, el);
@@ -17674,13 +17665,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             if (parse_index_disp(cg, index_expr, &ireg, &add)) {
                 Symbol* asym = symtab_lookup_symbol(cg->symtab, arr->name);
                 if (asym && !asym->is_pointer && !index_check_needed(index_expr, local_array_len(asym))) {
-                    int el = 8;
-                    if (asym->type_name) {
-                        if (!strcmp(asym->type_name, "i8") || !strcmp(asym->type_name, "u8")) el = 1;
-                        else if (!strcmp(asym->type_name, "i16") || !strcmp(asym->type_name, "u16")) el = 2;
-                        else if (!strcmp(asym->type_name, "i32") || !strcmp(asym->type_name, "u32")) el = 4;
-                        else if (!strcmp(asym->type_name, "i64") || !strcmp(asym->type_name, "u64")) el = 8;
-                    }
+                    int el = elem_layout(cg, asym->type_name, NULL);
                     long long off = (long long)asym->offset + add * (long long)el;
                     if (scale_ok(el) && off >= -2147483648LL && off <= 2147483647LL) {
                         char mem[96];
@@ -17695,12 +17680,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 // A global, when no local hides it.
                 GlobalVar* gv = asym ? NULL : global_symtab_lookup(cg->global_symtab, arr->name);
                 if (gv && gv->is_array && !index_check_needed(index_expr, gv->array_count)) {
-                    int el = 1;
-                    if (gv->elem_type) {
-                        if (!strcmp(gv->elem_type, "i32") || !strcmp(gv->elem_type, "u32")) el = 4;
-                        else if (!strcmp(gv->elem_type, "i64") || !strcmp(gv->elem_type, "u64")) el = 8;
-                        else if (!strcmp(gv->elem_type, "i16") || !strcmp(gv->elem_type, "u16")) el = 2;
-                    }
+                    int el = elem_layout(cg, gv->elem_type, NULL);
                     long long off = add * (long long)el;
                     if (scale_ok(el) && off >= -2147483648LL && off <= 2147483647LL) {
                         char mem[128];
@@ -17724,13 +17704,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             if (parse_i64(index_expr->value, &ix) && ix >= 0 && ix <= 2147483647LL) {
                 Symbol* asym = symtab_lookup_symbol(cg->symtab, arr->name);
                 if (asym && asym->is_array && !asym->is_pointer && ix < local_array_len(asym)) {
-                    int el = 8;
-                    if (asym->type_name) {
-                        if (!strcmp(asym->type_name, "i8") || !strcmp(asym->type_name, "u8")) el = 1;
-                        else if (!strcmp(asym->type_name, "i16") || !strcmp(asym->type_name, "u16")) el = 2;
-                        else if (!strcmp(asym->type_name, "i32") || !strcmp(asym->type_name, "u32")) el = 4;
-                        else if (!strcmp(asym->type_name, "i64") || !strcmp(asym->type_name, "u64")) el = 8;
-                    }
+                    int el = elem_layout(cg, asym->type_name, NULL);
                     long long disp = (long long)asym->offset + ix * (long long)el;
                     if (scale_ok(el) && fits_imm32_val(disp)) {
                         char mem[96];
@@ -17741,12 +17715,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 // A global, when no local hides it.
                 GlobalVar* gvar = asym ? NULL : global_symtab_lookup(cg->global_symtab, arr->name);
                 if (gvar && gvar->is_array && ix < gvar->array_count) {
-                    int el = 1;
-                    if (gvar->elem_type) {
-                        if (!strcmp(gvar->elem_type, "i32") || !strcmp(gvar->elem_type, "u32")) el = 4;
-                        else if (!strcmp(gvar->elem_type, "i64") || !strcmp(gvar->elem_type, "u64")) el = 8;
-                        else if (!strcmp(gvar->elem_type, "i16") || !strcmp(gvar->elem_type, "u16")) el = 2;
-                    }
+                    int el = elem_layout(cg, gvar->elem_type, NULL);
                     long long disp = ix * (long long)el;
                     if (scale_ok(el) && fits_imm32_val(disp)) {
                         char mem[128];
@@ -17769,13 +17738,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 GlobalVar* lg = lsym ? NULL : global_symtab_lookup(cg->global_symtab, arr->name);
                 int el = 0;
                 if (lsym && !lsym->is_pointer) {
-                    el = 8;
-                    if (lsym->type_name) {
-                        if (!strcmp(lsym->type_name, "i8") || !strcmp(lsym->type_name, "u8")) el = 1;
-                        else if (!strcmp(lsym->type_name, "i16") || !strcmp(lsym->type_name, "u16")) el = 2;
-                        else if (!strcmp(lsym->type_name, "i32") || !strcmp(lsym->type_name, "u32")) el = 4;
-                        else if (!strcmp(lsym->type_name, "i64") || !strcmp(lsym->type_name, "u64")) el = 8;
-                    }
+                    el = elem_layout(cg, lsym->type_name, NULL);
                     if (el == 8 && scale_ok(el)) {
                         gen_expr(cg, index_expr);
                         emit_local_index_check(cg, arr, lsym, index_expr, "rax", 0);
@@ -17785,13 +17748,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                         return;
                     }
                 } else if (lg && lg->is_array) {
-                    el = 1;
-                    if (lg->elem_type) {
-                        if (!strcmp(lg->elem_type, "i32") || !strcmp(lg->elem_type, "u32")) el = 4;
-                        else if (!strcmp(lg->elem_type, "i64") || !strcmp(lg->elem_type, "u64")) el = 8;
-                        else if (!strcmp(lg->elem_type, "i16") || !strcmp(lg->elem_type, "u16")) el = 2;
-                        else if (!strcmp(lg->elem_type, "i8") || !strcmp(lg->elem_type, "u8")) el = 1;
-                    }
+                    el = elem_layout(cg, lg->elem_type, NULL);
                     if (el == 8 && scale_ok(el)) {
                         gen_expr(cg, index_expr);
                         emit_global_index_check(cg, arr, lg, index_expr, "rax", 0);
@@ -17823,17 +17780,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             // Check if this is a pointer (not an array)
             if (sym->is_pointer) {
                 // Pointer assignment: ptr[index] = value
-                // Determine element size from type_name
-                int elem_size = 8;  // Default to i64
-                if (sym->type_name) {
-                    char* base_type = sym->type_name;
-                    if (base_type[0] == '*') base_type++;  // Skip '*'
-
-                    if (!strcmp(base_type, "i8") || !strcmp(base_type, "u8")) elem_size = 1;
-                    else if ((!strcmp(base_type, "i16") || !strcmp(base_type, "u16"))) elem_size = 2;
-                    else if (!strcmp(base_type, "i32") || !strcmp(base_type, "u32")) elem_size = 4;
-                    else if (!strcmp(base_type, "i64") || !strcmp(base_type, "u64")) elem_size = 8;
-                }
+                int elem_size = elem_layout(cg, sym->type_name ? after_star(sym->type_name) : NULL, NULL);
 
                 // Scale index by element size
                 if (elem_size > 1) {
@@ -17862,13 +17809,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 // Local array assignment, the index checked as a read's
                 // (0.45.7; before, a[i] = v wrote past the array).
                 emit_local_index_check(cg, arr, sym, index_expr, "rax", 0);
-                int elem_size = 8;  // Default to 8 bytes (i64)
-                if (sym->type_name) {
-                    if (!strcmp(sym->type_name, "i8") || !strcmp(sym->type_name, "u8")) elem_size = 1;
-                    else if ((!strcmp(sym->type_name, "i16") || !strcmp(sym->type_name, "u16"))) elem_size = 2;
-                    else if (!strcmp(sym->type_name, "i32") || !strcmp(sym->type_name, "u32")) elem_size = 4;
-                    else if (!strcmp(sym->type_name, "i64") || !strcmp(sym->type_name, "u64")) elem_size = 8;
-                }
+                int elem_size = elem_layout(cg, sym->type_name, NULL);
 
                 if (o2_hosted() && scale_ok(elem_size)) {
                     emit(cg, "    pop rbx\n");
@@ -17897,13 +17838,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, arr->name);
             if (gvar && gvar->is_array) {
                 emit_global_index_check(cg, arr, gvar, index_expr, "rax", 0);
-                // Calculate element size
-                int elem_size = 1;  // i8
-                if (gvar->elem_type) {
-                    if ((!strcmp(gvar->elem_type, "i32") || !strcmp(gvar->elem_type, "u32"))) elem_size = 4;
-                    else if ((!strcmp(gvar->elem_type, "i64") || !strcmp(gvar->elem_type, "u64"))) elem_size = 8;
-                    else if ((!strcmp(gvar->elem_type, "i16") || !strcmp(gvar->elem_type, "u16"))) elem_size = 2;
-                }
+                int elem_size = elem_layout(cg, gvar->elem_type, NULL);
 
                 if (o2_hosted() && scale_ok(elem_size)) {
                     emit(cg, "    pop rbx\n");
@@ -17930,18 +17865,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     }
                 }
             } else if (gvar && gvar->is_pointer) {
-                const char* base = gvar->pointee_type;
-                int elem_size = 8;
-                if (base) {
-                    if (!strcmp(base, "i8") || !strcmp(base, "u8")) elem_size = 1;
-                    else if (!strcmp(base, "i16") || !strcmp(base, "u16")) elem_size = 2;
-                    else if (!strcmp(base, "i32") || !strcmp(base, "u32")) elem_size = 4;
-                    else if (!strcmp(base, "i64") || !strcmp(base, "u64")) elem_size = 8;
-                    else {
-                        StructType* est = typetab_lookup(cg->types, (char*)base);
-                        if (est && est->size > 0) elem_size = est->size;
-                    }
-                }
+                int elem_size = elem_layout(cg, gvar->pointee_type, NULL);
                 if (elem_size > 1) emit_scale_reg(cg, "rax", elem_size);
                 emit(cg, "    mov rbx, [%s]\n", gvar->name);
                 emit(cg, "    add rbx, rax\n");
@@ -18675,10 +18599,7 @@ static void gen_jmp(Codegen* cg, AstNode* n) {
         }
         if (!find_func(cg, n->name) && !is_data_name(cg, n->name) && !is_code_label(cg, n->name))
             diag_error(n->line, n->col, "unknown jump target '%s'", n->name);
-        {
-            const char* ds = data_sym(cg, n->name);
-            emit(cg, "    jmp %s\n", ds ? ds : call_nasm(cg, n));
-        }
+        emit(cg, "    jmp %s\n", target_nasm(cg, n));
         return;
     }
     if (n->value) emit(cg, "    jmp %s\n", n->value);
@@ -21198,7 +21119,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
             diag_error(n->line, n->col, "label '%s' is already defined", n->name);
         else if (g_nseen_labels < 128)
             g_seen_labels[g_nseen_labels++] = n->name;
-        emit(cg, "%s:\n", n->name);
+        emit(cg, "%s:\n", nasm_sym(n->name));
         return;
     }
     if (n->type == AST_BLOCK) {
@@ -21398,19 +21319,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                            "volatile cannot apply to an array; use a '*volatile T' pointer or a volatile field");
                 return;
             }
-            // Calculate size based on element type and array count
-            int elem_size = 8;  // Default to 8 bytes
-            if (n->value) {
-                if (!strcmp(n->value, "i8") || !strcmp(n->value, "u8")) elem_size = 1;
-                else if ((!strcmp(n->value, "i16") || !strcmp(n->value, "u16"))) elem_size = 2;
-                else if (!strcmp(n->value, "i32") || !strcmp(n->value, "u32")) elem_size = 4;
-                else if (!strcmp(n->value, "i64") || !strcmp(n->value, "u64")) elem_size = 8;
-            }
-
-            if (n->value) {
-                StructType* est = typetab_lookup(cg->types, n->value);
-                if (est && est->size > 0) elem_size = est->size;  // array of structs
-            }
+            int elem_size = elem_layout(cg, n->value, NULL);
             int total_size = elem_size * n->array_size;
             int slots = (total_size + 7) / 8;
             if (slots < n->array_size) slots = n->array_size;
@@ -23676,12 +23585,11 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_naked_slot_n = 0;
     g_naked_slot_seq = 0;
     g_naked_slot_bytes = 0;
-    snprintf(g_fn_name, sizeof(g_fn_name), "%s",
-             n->mod ? link_sym(n->mod, n->name) : n->name);
+    snprintf(g_fn_name, sizeof(g_fn_name), "%s", func_link(n));
     g_cur_mod = n->mod;
     /* Instances are born during codegen, after emit_link_syms. -c still exports them. */
     if (g_reloc && n->inst_disp && !n->is_forward_decl)
-        emit(cg, "global %s\n", g_fn_name);
+        emit(cg, "global %s\n", nasm_sym(g_fn_name));
 
     if (ms64 && !naked && !is_int && !is_sys && (!bits || bits == 64)) {
         // Microsoft x64 entry. The body below is an ordinary function; this thunk
@@ -23690,7 +23598,7 @@ void gen_func(Codegen* cg, AstNode* n) {
         // ([rbp+48] is the 5th) to where that body reads them, and calls it.
         // The symbol the caller sees is the thunk; the body gets a private name.
         int extra = param_count > 6 ? param_count - 6 : 0;
-        emit(cg, "\n%s:\n", g_fn_name);
+        emit(cg, "\n%s:\n", nasm_sym(g_fn_name));
         emit(cg, "    push rbp\n    mov rbp, rsp\n    push rdi\n    push rsi\n    push rbx\n    sub rsp, 8\n");
         if (extra & 1) emit(cg, "    sub rsp, 8\n");
         for (int i = param_count - 1; i >= 6; i--)
@@ -23703,13 +23611,12 @@ void gen_func(Codegen* cg, AstNode* n) {
         if (param_count >= 4) emit(cg, "    mov rcx, r11\n");
         if (param_count >= 5) emit(cg, "    mov r8, [rbp+48]\n");
         if (param_count >= 6) emit(cg, "    mov r9, [rbp+56]\n");
-        snprintf(g_fn_name, sizeof(g_fn_name), "__ms64_%s",
-                 n->mod ? link_sym(n->mod, n->name) : n->name);
+        snprintf(g_fn_name, sizeof(g_fn_name), "__ms64_%s", func_link(n));
         emit(cg, "    call %s\n", g_fn_name);
         emit(cg, "    lea rsp, [rbp-24]\n    pop rbx\n    pop rsi\n    pop rdi\n    pop rbp\n    ret\n");
     }
-    if (bits) emit(cg, "\nbits %d\n%s:\n", bits, g_fn_name);
-    else emit(cg, "\n%s:\n", g_fn_name);
+    if (bits) emit(cg, "\nbits %d\n%s:\n", bits, nasm_sym(g_fn_name));
+    else emit(cg, "\n%s:\n", nasm_sym(g_fn_name));
     if (naked) {
         // No frame. The body is the machine code, in the selected bits mode.
     } else if (is_int) {
@@ -24566,8 +24473,7 @@ static void write_global_def(Codegen* cg, FILE* out, GlobalVar* gv) {
     }
     if (gv->is_initialized) {
         if (gv->is_array && gv->array_init_values && gv->array_init_count > 0) {
-            const char* directive = type_asm_directive(gv->elem_type);
-            put_outf(cg, out, "%s: %s ", gv->name, directive);
+            put_outf(cg, out, "%s: %s ", gv->name, size_directive(elem_layout(cg, gv->elem_type, NULL), 0));
             int total = (gv->array_count > gv->array_init_count) ? gv->array_count : gv->array_init_count;
             for (int j = 0; j < total; j++) {
                 if (j < gv->array_init_count) put_out(cg, out, gv->array_init_values[j]);
@@ -24581,17 +24487,12 @@ static void write_global_def(Codegen* cg, FILE* out, GlobalVar* gv) {
         return;
     }
     if (gv->is_array) {
-        int elem_size = type_size(gv->elem_type);
-        StructType* gst = gv->elem_type ? typetab_lookup(cg->types, gv->elem_type) : NULL;
-        if (gst && gst->size > 0) {
-            put_outf(cg, out, "%s: resb %d\n", gv->name, gv->array_count * gst->size);
-            return;
-        }
-        const char* directive = "resq";
-        if (elem_size == 1) directive = "resb";
-        else if (elem_size == 2) directive = "resw";
-        else if (elem_size == 4) directive = "resd";
-        put_outf(cg, out, "%s: %s %d\n", gv->name, directive, gv->array_count);
+        int is_struct = 0;
+        int elem_size = elem_layout(cg, gv->elem_type, &is_struct);
+        if (is_struct)
+            put_outf(cg, out, "%s: resb %d\n", gv->name, gv->array_count * elem_size);
+        else
+            put_outf(cg, out, "%s: %s %d\n", gv->name, size_directive(elem_size, 1), gv->array_count);
         return;
     }
     StructType* gst = (gv->type_name && !gv->is_pointer)
@@ -25157,10 +25058,14 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
             for (int j = 0; j < d->child_count; j++) {
                 AstNode* it = d->children[j];
                 if (!it || !it->name) continue;
-                if (!strcmp(it->name, "label")) emit(&cg, "%s:\n", it->value);
+                if (!strcmp(it->name, "label")) emit(&cg, "%s:\n", nasm_sym(it->value));
                 else if (!strcmp(it->name, "align")) emit(&cg, "align %s, db 0\n", it->value);
-                else if (!strcmp(it->name, "times")) emit(&cg, "times %s\n", it->value);
-                else emit(&cg, "    %s %s\n", it->name, it->value ? it->value : "0");
+                else {
+                    char* ops = nasm_text(it->value ? it->value : "0");
+                    if (!strcmp(it->name, "times")) emit(&cg, "times %s\n", ops);
+                    else emit(&cg, "    %s %s\n", it->name, ops);
+                    free(ops);
+                }
                 if (g_pic && strcmp(it->name, "label") && strcmp(it->name, "align") && it->value) {
                     // db/dw/dd/dq and `times N dd ...`: a label that is not cancelled by another label is
                     // an absolute address; label - label does not move with the image.
@@ -25175,7 +25080,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
                         diag_error(it->line, it->col,
                                    "--pic: data block '%s' holds the absolute address of '%s', which depends on the load address "
                                    "and a --pic image has no relocations; store a difference of labels (%s - %s) and add the base at run time",
-                                   d->name, sym, sym, data_sym_of(d));
+                                   d->name, sym, sym, data_link(d));
                     }
                 }
             }
@@ -25420,7 +25325,8 @@ static int pic_set_has(const PicSet* s, const char* t, int n) {
 // Length of the label at the start of `p` ("name:"), 0 if the line defines none.
 static int pic_label_len(const char* p) {
     int n = 0;
-    if (!(isalpha((unsigned char)p[0]) || p[0] == '_' || p[0] == '.')) return 0;
+    const char* s = p[0] == '$' ? p + 1 : p;   // $name: a symbol named like a nasm word (nasm_sym)
+    if (!(isalpha((unsigned char)s[0]) || s[0] == '_' || s[0] == '.')) return 0;
     while (pic_idch((unsigned char)p[n])) n++;
     return p[n] == ':' ? n : 0;
 }

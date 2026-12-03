@@ -1,0 +1,4 @@
+tests/errors/memfix_addr_of_ptr.lap:6:19: error: expected *i64, found **i64: '&p' is the address of the pointer 'p'; write 'p'
+      6 |     let q: *i64 = &p;
+        |                   ^
+1 error, compilation failed

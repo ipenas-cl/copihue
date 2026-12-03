@@ -50,6 +50,20 @@ One `copihue` invocation, imports included, is still one assembly unit: one ELF,
 
 `tests/lang/modules.lap` imports `a`, then `b`, then `c`, with no cycle. `a::part` is 42, `b::part` is 32, and `c::part` is 12, at `-O0` and `-O2`. `c` publishes `struct Cell` and `let extra`. `a` keeps `hidden` private and calls it from `part`. `tests/errors/module_cycle.lap` is the cycle. `tests/errors/module_private.lap` is the private item. `tests/freestanding/module.lap` assembles `mfs__answer` and `call mfs__answer` and is not booted. `tests/link/parts/mod_mem.lap` is one `-c` object (`T mem__add`, `D mem__bias`, no `_start`). `mod_mem_use.lap` and `mod_mem_main.lap` are the other (`U mem__add`, `U mem__bias`, `T mem__use_it`, `T main`, `T _start`). Linked with `ld` and no libc, the program prints 42 at `-O0` and `-O2`.
 
+### Names and symbols
+
+A function, a global, a `data` block, a label inside one, and a code label (`label name;`) may have a name that nasm reads as one of its own words (0.45.15). In the assembly such a name is written with nasm's escape, `$name`, which nasm and the built-in assembler both read as the symbol `name`: the object file, the executable and a `-c` object hold `name`, so another object links it by that name, and `--flat`, `--boot`, `--pic`, `-c` and `--nasm` take it. The words, in any case (`AT`, `Byte` too):
+
+- directives and standard macros: `at`, `struc`, `endstruc`, `istruc`, `iend`, `align`, `alignb`, `sectalign`, `section`, `segment`, `absolute`, `extern`, `global`, `common`, `static`, `required`, `bits`, `use16`, `use32`, `use64`, `default`, `cpu`, `float`, `incbin`, `org`, `times`, `osabi`, `equ`;
+- sizes: `byte`, `word`, `dword`, `qword`, `tword`, `oword`, `yword`, `zword`;
+- operators and prefixes: `seg`, `wrt`, `rel`, `abs`, `strict`, `nosplit`, `near`, `far`, `short`, `to`, `ptr`, `lock`, `rep`, `repe`, `repne`, `repz`, `repnz`, `o16`, `o32`, `o64`, `a16`, `a32`, `a64`, `xacquire`, `xrelease`, `bnd`, `nobnd`, `wait`;
+- registers: `al` to `rdi` (8, 16, 32 and 64 bits, `spl`, `bpl`, `sil`, `dil`), `cs`, `ds`, `es`, `fs`, `gs`, `ss`, `segr6`, `segr7`, `r8` to `r31` with or without `b`, `w`, `d`, `xmm0` to `xmm31`, `ymm0` to `ymm31`, `zmm0` to `zmm31`, `cr0` to `cr31`, `dr0` to `dr31`, `k0` to `k7`, `st0` to `st7`, `mm0` to `mm7`, `tr0` to `tr7`, `tmm0` to `tmm7`, `bnd0` to `bnd3`;
+- a name that starts and ends with `__` (`__LINE__`, `__FILE__`: nasm's predefined macros).
+
+That list is what nasm 3.02 refuses or warns about as a label, a `call` target, a memory operand or a `dq` value, with `-f elf64` and `-f bin` (`org` only in a flat image). Every other name, instruction mnemonics included (`add`, `mov`, `call`), is written as before, so the assembly of a program without such names does not change. A `data` operand that names one (`dq at`) is written `dq $at`. Text inside `asm("...")` is copied as it is: write `$at` there yourself. A name in a module is `mod__item`, which is never one of these words. `tests/lang/nasm_names.lap` calls `at`, `struc`, `byte`, `dword`, `abs`, `section`, `global`, `times`, `org` and `rax` and uses the globals `rel`, `seg`, `gs` and `default`; `tests/memfix/kernel_ptr_array.lap` adds a `data` block `abs` holding `dq at` and a label `times`, under QEMU.
+
+Before 0.45.15 such a name was written as it is. nasm refused it (`--nasm`, `--flat`, `--boot`, `-c --nasm`): `` `%$member': context stack is empty `` for `at`, `label, instruction or prefix expected at start of line, found `byte'` for `byte`, `rel` or `rax`, `expression syntax error` for `times` and a global `word`, `invalid 64-bit effective address` for a global `gs`, and it warned for `ptr`. The built-in assembler took most of them, but not a call to `byte` or `dword`, and fell back to nasm with `the built-in assembler does not take this program (line 140: operand: : 'call byte'); falling back to nasm and ld`.
+
 ## Lexical structure
 
 - Comments: `// to end of line`.
@@ -1138,6 +1152,45 @@ global_idx_bad.lap:8:9: error: index 2 is out of range for pts of type [Point; 2
 
 A constant index in range has no check at run time. Fix: keep the index in `[0, N)`, or declare the array longer. `--freestanding` and `--flat` without `--checked` build exactly the code of 0.45.5. In hosted `-O2`, a store `a[i] = v`, `a[j + 1] = v` or `a[2] = v` through a local `a` that has the name of a global array stored into the global before 0.45.6 (for example `arr[j] = v` with a parameter `arr: *i32` in `examples/bubble_sort.lap`); it now goes through the local. Tests: `tests/lang/global_arr_bound_ok.lap` (every form above with valid indices, the globals around the arrays intact), `global_arr_oob_store.lap`, `global_arr_oob_load.lap`, `global_arr_oob_addr.lap`, `global_arr_oob_field.lap`, `global_arr_oob_elem.lap`, `global_arr_oob_neg.lap` (index -1), `global_arr_oob_loop.lap` (`-O2` keeps the check in the loop), `global_shadow_store.lap`, `tests/errors/memfix_global_index.lap`, and `tests/memfix/kernel_global_bound.lap` under QEMU (`--flat --checked` at `-O0` and `-O2`).
 
+**An element of a global array has the size it has in a local array (0.45.15).** One function gives the size of an element of every array (local, global, a field) and the step of every `p[i]`: the width of an integer, the size of a struct, and 8 bytes for a pointer (`*T`, `*u8`, `*P`, `*volatile T`), a `bool` and anything else. The store, the read, the scaled index (constant or variable, `-O0` and `-O2`), `&g[i]`, a `let g: [*u8; 2] = [0, 0]` initializer (`dq`), `.bss` and `sizeof` of a global array all take it, in every mode. `gptr.lap` prints `24`, `42`, `7`, `42` and `77`, each on its line:
+
+```
+let ptrs: [*i64; 3];
+let after: i64 = 77;
+
+fn show(v: i64) {
+    print_int(v);
+    println("");
+}
+
+fn main() -> i64 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    ptrs[0] = &x;
+    ptrs[1] = &y;
+    let i: i64 = 1;
+    show(sizeof(ptrs));          // 24
+    show(*ptrs[0]);              // 42: ptrs[1] = &y left ptrs[0] whole
+    show(*ptrs[i]);              // 7
+    let q: **i64 = &ptrs[1];
+    *q = &x;
+    show(*ptrs[1]);              // 42
+    show(after);                 // 77
+    return 0;
+}
+```
+
+Before 0.45.15 the read, the store and `&g[i]` of a global array took the element size from their own list of integer types, with 1 byte for anything else, while `.bss` reserved 8 bytes per element: an array of pointers stored the low byte of each pointer at `ptrs + i` (`mov byte [rbx], al`), so `ptrs[1] = &y` overwrote byte 1 of `ptrs[0]`, and read back one byte (`movzx rax, byte [rbx]`), so `*ptrs[1]` read an address from 0 to 255. A global `[bool; N]` kept its values (0 and 1 fit a byte) at a step of 1 inside its 8-byte elements, so `&gb[1]` read as a `*bool` took the bytes of the next elements too. Measured with 0.45.14: a local array of pointers, a global array of `i64`, `u64` or structs (with pointer fields too) and an array field of pointers (`g.ps[i]`) were already 8 bytes per element; an array of enums is refused (`an enum cannot be an array element`). The bound of `--checked` and of a constant index is the element count (`gptr_oob.lap`):
+
+```
+gptr_oob.lap:5:10: error: index 3 is out of range for ptrs of type [*i64; 3]; the valid indices are 0 to 2
+      5 |     ptrs[3] = &x;
+        |          ^
+1 error, compilation failed
+```
+
+Fix: an index from 0 to 2. The same function now gives the step of `p[i]` through a `p: *bool`: 8 bytes, as `p[i] = v` already stored it (before, the read took one byte at a step of one). Tests: `tests/lang/global_ptr_array.lap`, `tests/memfix/kernel_ptr_array.lap` (with and without `--checked`) and `kernel_ptr_array_bound.lap` (`--checked`: a store at index 3 stops) under QEMU at `-O0` and `-O2`.
+
 `let a: [T; N] = [e0, e1, ...]` stores each value at that position and with the width of `T` (a byte, a word, a dword, a qword); a struct element is built (a literal) or copied, exactly `sizeof(T)` bytes. `let b: [u8; 3] = [97, 98, 99]` gives `b[1] == 98`, and a `str` over `b` is `abc`. Before 0.45.1 every value was a qword at `i * 8`, so `b[1]` and `b[2]` read 0. More values than elements is `3 values for an array of 2 elements` (before, the extra qword was written past the array). An array literal outside such a `let`, for example as an argument, is `an array literal is a value only in 'let a: [T; N] = [...]'; declare the array first` (before, its values went into the slots of the last local declared). `let a = [1, 2, 3]` without a type is an array of `i64`, as before. A global array literal was already laid out by type (`db`, `dw`, `dd`, `dq`).
 
 `&a[i]` is the address of an element:
@@ -1894,6 +1947,42 @@ In a `for (init; cond; step)` loop, `step` can be any simple statement (`i++`, `
 | `==` `!=` `<` `>` `<=` `>=` | result 0 or 1. Signed, except a `u32` compare in `bits 16` or `bits 32` (`jb` / `ja` / `setb` / `seta`). A zero-extended `u8` or `u16` still uses the signed condition |
 | `&&` | short-circuit |
 | `\|\|` | short-circuit |
+
+`&x` is the address of the variable `x` and has the type `*T` when `x: T`, whatever `T` is (a local, a parameter, a global). For a pointer `p: *T` that is a `**T` (0.45.15): `**pp` reads what `p` points to, `*pp = q` changes `p`, and `&pp` is a `***T`. A parameter whose address is taken lives in its stack slot (at `-O2` too), as any `&param`. `&a` of an array and `&s` of a struct are unchanged; `&p[i]` and `&p.f` are still where `p` points. `addrp.lap` prints `42`, `7` and `42`, each on its line:
+
+```
+fn show(v: i64) {
+    print_int(v);
+    println("");
+}
+
+fn repoint(pp: **i64, q: *i64) {
+    *pp = q;
+}
+
+fn main() -> i64 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    let p: *i64 = &x;
+    let pp: **i64 = &p;
+    show(**pp);                  // 42
+    repoint(&p, &y);
+    show(*p);                    // 7: p now points at y
+    show(x);                     // 42
+    return 0;
+}
+```
+
+Before 0.45.15 `&p` of a pointer local, parameter or global was `p` itself (`mov rax, [rbp-16]`, not `lea`), with the type `*T`: `let pp: **i64 = &p` was `expected **i64, found *i64`, and `&p as **i64` compiled into a `**pp` that read `x` as an address. Where `&p` was used to get the pointer, it is now an error that says so (`addrp_bad.lap`):
+
+```
+addrp_bad.lap:4:19: error: expected *i64, found **i64: '&p' is the address of the pointer 'p'; write 'p'
+      4 |     let q: *i64 = &p;
+        |                   ^
+1 error, compilation failed
+```
+
+Fix: `let q: *i64 = p;`. An argument says which: `argument 1 of 'first': expected *u8, found **u8: '&p' is the address of the pointer 'p'; write 'p'` (`tests/errors/memfix_addr_of_ptr_arg.lap`). `&p` of an owning pointer is still `an owning pointer has no address`. Tests: `tests/lang/addr_of_ptr.lap` (local, parameter, global, `***`, `*volatile`, `*u8`, `*P`), `tests/errors/memfix_addr_of_ptr.lap`, and `tests/memfix/kernel_ptr_array.lap` under QEMU.
 
 As in Rust, bitwise operators bind tighter than comparisons: `x & 2 == 2` means `(x & 2) == 2`. `1 + 2 as u8` is `1 + (2 as u8)`, and `&e as *u8` is `(&e) as *u8`.
 

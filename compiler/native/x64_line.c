@@ -34,8 +34,9 @@ void x64_classify(char* line, XLine* out) {
     char* q = p;
     while (ident_char((unsigned char)*q)) q++;
     if (*q == ':' && q > p) {
+        int esc = x64_escaped(p);
         out->has_label = 1;
-        snprintf(out->label, sizeof out->label, "%.*s", (int)(q - p), p);
+        snprintf(out->label, sizeof out->label, "%.*s", (int)(q - p - esc), p + esc);
         p = q + 1;
         while (isspace((unsigned char)*p)) p++;
         if (!*p || *p == ';') { out->kind = XL_LABEL; return; }
@@ -48,7 +49,7 @@ void x64_classify(char* line, XLine* out) {
     while (isspace((unsigned char)*r)) r++;
     if (!strncmp(r, "equ", 3) && isspace((unsigned char)r[3])) {
         out->kind = XL_EQU;
-        snprintf(out->name, sizeof out->name, "%s", w);
+        snprintf(out->name, sizeof out->name, "%s", w + x64_escaped(w));
         char* v = r + 3;
         char* sc = strchr(v, ';');
         if (sc) *sc = 0;

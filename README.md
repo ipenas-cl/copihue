@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.14** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.15** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Pointers to pointers and arrays of pointers (0.45.15): `&p` of a pointer `p: *T` is its address, a `**T`, for a local, a parameter and a global; an element of a global array of pointers or bools is 8 bytes, as in a local array. A function, global or label may be named like a word of nasm (`at`, `byte`, `rel`, `gs`): the assembly writes it `$at` (below).
 - Named integer constants: `const N = 8;` at module or function level, usable in `[T; N]` and in any expression, folded at compile time. A module-level constant can be used above its declaration, also from an earlier file of the same command, as a function can (0.45.9); two constants that use each other are one error that names the cycle; a value that uses something that is not a constant is an error that names it (0.45.10). A `const`, an array length and the initializer of a global are folded by one evaluator and take the same expressions: casts (`300 as u8` is 44), `sizeof` and `offsetof` included (0.45.11), of a struct declared anywhere (further down or in another file), of a generic instance and of a pointer type (`sizeof(*u8)` is 8) (0.45.12); a size that depends on itself is one error with its path ([REFERENCE](docs/REFERENCE.md), Constants, and below).
 - Global initializers: a constant integer expression (`let p: i64 = 0 - 1;`, `let m: u32 = 1 << 31;`, `let k: i64 = N * 4 + 2;`) is folded into `.data`, with the same evaluator and the same messages as a `const`; anything else is an error on the `let` ([REFERENCE](docs/REFERENCE.md), Initializers of globals).
 - Slices `[]T` with bounds-checked indexing in hosted code, `for x in s`, `unsafe { }`, and `str` as a `[]u8` ([DESIGN_SLICES](docs/DESIGN_SLICES.md), [DESIGN_STRINGS](docs/DESIGN_STRINGS.md)).
@@ -899,6 +900,123 @@ sorted.lap:2:25: error: the size of 'Node' depends on itself: Node -> sizeof(Sor
 ```
 
 Fix: write the length as a number (`pad: [u8; 16]`). Before 0.45.14 the same error came once per field of the template (`1:24` and `1:31`, on `struct Sorted<T> { lo: T, hi: T, }`).
+
+### A global array of pointers holds whole pointers (0.45.15)
+
+An element of a global array has the size it has in a local array: 8 bytes for a pointer (`[*i64; N]`, `[*u8; N]`, `[*P; N]`, `*volatile T`) and for a `bool`, the width of an integer, the size of a struct. The store, the read, the index (constant or variable), `&g[i]`, the initializer and `--checked` all use it, in every mode. `gptr.lap` prints `24`, `42`, `7`, `42` and `77`, each on its line:
+
+```
+let ptrs: [*i64; 3];
+let after: i64 = 77;
+
+fn show(v: i64) {
+    print_int(v);
+    println("");
+}
+
+fn main() -> i64 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    ptrs[0] = &x;
+    ptrs[1] = &y;
+    let i: i64 = 1;
+    show(sizeof(ptrs));          // 24
+    show(*ptrs[0]);              // 42: ptrs[1] = &y left ptrs[0] whole
+    show(*ptrs[i]);              // 7
+    let q: **i64 = &ptrs[1];
+    *q = &x;
+    show(*ptrs[1]);              // 42
+    show(after);                 // 77
+    return 0;
+}
+```
+
+Before 0.45.15 a global array of pointers stored and read one byte per element, at a stride of one byte, although `.bss` reserved 8 per element and `sizeof` said 24: `ptrs[1] = &y` wrote the low byte of `&y` over byte 1 of `ptrs[0]`, `ptrs[1]` read back a number from 0 to 255, and `*ptrs[1]` read that address. A global `[bool; N]` also used one byte per element inside its 8, so `&gb[1]` read as a `*bool` took the bytes of the next elements. A local array, a global array of integers or structs, and an array field were already right. The bound is the element count: an index past it is an error (`gptr_oob.lap`):
+
+```
+gptr_oob.lap:5:10: error: index 3 is out of range for ptrs of type [*i64; 3]; the valid indices are 0 to 2
+      5 |     ptrs[3] = &x;
+        |          ^
+1 error, compilation failed
+```
+
+and with `--checked` a variable index past it stops the program. Fix: an index from 0 to 2. What can change in an existing program: one that stored pointers or bools in a global array now keeps them whole; in this repository no program had one (CHANGELOG). The read `p[i]` through a `p: *bool` also takes 8 bytes now, as its store did (before, one). Details: [REFERENCE](docs/REFERENCE.md), Local arrays and `&a[i]`.
+
+### `&p` of a pointer is its address (0.45.15)
+
+`&p` is the address of the variable `p` whatever its type, so for `p: *T` it is a `**T`: `**pp` reads what `p` points to, and `*pp = q` changes `p`. That holds for a local, a parameter (which then lives in its stack slot) and a global, and for `***T` and up. `addrp.lap` prints `42`, `7` and `42`, each on its line:
+
+```
+fn show(v: i64) {
+    print_int(v);
+    println("");
+}
+
+fn repoint(pp: **i64, q: *i64) {
+    *pp = q;
+}
+
+fn main() -> i64 {
+    let x: i64 = 42;
+    let y: i64 = 7;
+    let p: *i64 = &x;
+    let pp: **i64 = &p;
+    show(**pp);                  // 42
+    repoint(&p, &y);
+    show(*p);                    // 7: p now points at y
+    show(x);                     // 42
+    return 0;
+}
+```
+
+Before 0.45.15 `&p` of a pointer variable was `p` itself, with the type `*T`: `let pp: **i64 = &p` was `expected **i64, found *i64`, and with a cast (`&p as **i64`) `**pp` read `x` as an address. Code that wrote `&p` to get the pointer is now an error that says what to write (`addrp_bad.lap`):
+
+```
+addrp_bad.lap:4:19: error: expected *i64, found **i64: '&p' is the address of the pointer 'p'; write 'p'
+      4 |     let q: *i64 = &p;
+        |                   ^
+1 error, compilation failed
+```
+
+Fix: `let q: *i64 = p;`. `&a` of an array and `&s` of a struct are unchanged. In this repository no program used `&p` of a pointer. Details: [REFERENCE](docs/REFERENCE.md), Operators.
+
+### Names that are words of nasm (0.45.15)
+
+A function, a global, a data block or a label may be called like a word of nasm: a directive or a standard macro (`at`, `struc`, `section`, `global`, `extern`, `times`, `align`, `default`, `bits`, `cpu`, `org`, ...), a size (`byte`, `word`, `dword`, `qword`, ...), an operator or a prefix (`rel`, `abs`, `seg`, `wrt`, `strict`, `ptr`, `lock`, `rep`, ...), a register (`rax`, `al`, `gs`, `r8d`, `xmm0`, `cr0`, ...) or a predefined macro (`__LINE__`), in any case. The assembly writes such a name `$at`, which nasm and the built-in assembler both read as the symbol `at`; the object file and the executable hold `at`, so `-c` objects link by that name. Every other name is written as before. `names.lap` prints `5`, `6` and `5`, each on its line:
+
+```
+let rel: i64 = 3;
+
+fn at(i: i64) -> i64 {
+    return i + 1;
+}
+
+fn byte(i: i64) -> i64 {
+    return i + 2;
+}
+
+fn main() -> i64 {
+    print_int(at(4));
+    println("");
+    print_int(byte(4));
+    println("");
+    rel = rel + at(1);
+    print_int(rel);
+    println("");
+    return 0;
+}
+```
+
+Before 0.45.15 nasm refused it (with `--nasm`, `--flat`, `--boot`, and wherever the built-in assembler falls back to nasm):
+
+```
+output.asm:7: error: label, instruction or prefix expected at start of line, found `rel'
+output.asm:127: error: `%$member': context stack is empty
+output.asm:145: error: label, instruction or prefix expected at start of line, found `byte'
+copihue: error: assembler (nasm) failed; this is a compiler bug, please report it
+```
+
+and the built-in assembler took `at` and `rel` but not `byte` or `dword` (`the built-in assembler does not take this program (line 189: operand: : 'call byte'); falling back to nasm`). No name is refused now, so there is nothing to fix; inside `asm("...")` text, which the compiler copies as it is, write `$at` yourself. The list is in [REFERENCE](docs/REFERENCE.md), Names and symbols.
 
 ### A generic with a trait bound in a length (0.45.13)
 
