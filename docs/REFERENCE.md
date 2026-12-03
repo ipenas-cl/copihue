@@ -30,6 +30,20 @@ The link symbol of `mem::alloc` is `mem__alloc`. A flat declaration keeps the so
 
 A module struct is registered under the link spelling (`mem__Cell`). `let x: Cell` inside `mem` and `let y: mem::Cell` outside name that record. `sizeof` and `offsetof` use the same name.
 
+A message writes a module's item as the source does, `mem::Cell`, `mem::alloc`, `mem::slot`, also inside a generic (`mem::Pair<mem::Cell>`) and inside the module itself (0.45.13; before, the link name: `mem__Cell`, `mem__Pair$1$mem__Cell`). Every message goes through one function that writes each name of a module of the program (known before the files are parsed) as `mod::item`, and each generic instance as `Box2<i64>`; the symbols in the assembly and in the object are not changed. `names.lap`, which imports a `module shapes` with `pub struct Rect` and `pub struct Pair<T>`:
+
+```
+names.lap:6:5: error: struct 'shapes::Rect' has no field 'zz'
+      6 |     r.zz = 1;
+        |     ^
+names.lap:7:5: error: struct 'shapes::Pair<i64>' has no field 'c'
+      7 |     p.c = 2;
+        |     ^
+2 errors, compilation failed
+```
+
+Before 0.45.13: `struct 'shapes__Rect' has no field 'zz'` and `struct 'shapes__Pair$1$i64' has no field 'c'`. The same holds for an argument (`argument 1 of 'shapes::area': expected *shapes::Rect, found shapes::Rect`), a call (`function 'shapes::twice' takes 1 argument, not 2`), a struct value (`cannot initialize 'e' of type shapes::Rect with Local`), a global (`shapes::g_total has type i64, which has no field 'x'`) and `sizeof` (`an array length uses sizeof(shapes::Rectx), and 'shapes::Rectx' is not declared`). `tests/memfix/names_use.lap` checks each of them in every mode.
+
 One `copihue` invocation, imports included, is still one assembly unit: one ELF, or one `-c` object, or one `--flat` image. `pub` is not an ELF visibility flag. A defined function or global, private or public, is a NASM `global` in a `-c` object and a global symbol in a `--flat --elf` executable, named `mod__item` or the flat name. `--freestanding`, `--flat`, and `--boot` accept `module`, `pub`, and `import` with these rules. `import` inside `section` is still rejected. `--flat --elf` is that same unit as one ELF64 executable (see Flat binaries).
 
 `extern name;` and `extern fn` still mean that another object defines the symbol. Without `-c`, `extern fn` is still an error. In the flat namespace the symbol is the name as written, so `tests/link` is unchanged. Inside `module mem`, `extern fn alloc` is `mem__alloc` and `extern slot` is `mem__slot`. `pub` on that `extern` decides whether another file of the same compilation may write `mem::alloc`. It does not change the NASM `extern`. The caller object declares the same `module mem` and the same `extern`, and `ld` links the two objects. `fn main` for that program is a flat file in the caller's invocation.
@@ -393,7 +407,7 @@ Reading through an expression that cannot be indexed is an error as well (`canno
 
 Compound assignment (`+= -= *= /= %=`) and `++`, `--` apply to a variable. On an element, a field or a dereference they are `the assignment target is not assignable: compound assignment and ++/-- apply to a variable, not to an element, a field or a dereference; write it out (x[i] = x[i] + v)`: that is not implemented yet. `getp()->x = v` (a call result before `->`) is `'->x' needs a variable of pointer-to-struct type on the left`; `getp().x = v` stores, and since 0.45.3 `getp().x` reads (before, it was `'getp' does not return a struct`).
 
-**Width of the arithmetic in a store.** `let w: i64 = a + b` and `w = a + b` with `u32` operands compute the sum at 64 bits (0.42.5). Since 0.44.4 a store into a field, an element (array, pointer, slice, array field), `*p`, or a pointer expression does the same: `w.x = a + b`, `arr[i] = a - b`, `p[3] = a * 3` and `f(x)[0] = a + b` take the arithmetic at the width of the destination when it is wider than the operands, signed or not. Before, the sum was cut to 32 bits first (`mov eax, eax`) and the high bits were lost. A destination as narrow as the operands still wraps (`w.u8field = c + d` with `u8` operands is `(c + d) & 255`). Call arguments and `return a + b` are not part of this: the operator keeps its operands' width there (pending).
+**Width of the arithmetic in a store.** `let w: i64 = a + b` and `w = a + b` with `u32` operands compute the sum at 64 bits (0.42.5). Since 0.44.4 a store into a field, an element (array, pointer, slice, array field), `*p`, or a pointer expression does the same: `w.x = a + b`, `arr[i] = a - b`, `p[3] = a * 3` and `f(x)[0] = a + b` take the arithmetic at the width of the destination when it is wider than the operands, signed or not. Before, the sum was cut to 32 bits first (`mov eax, eax`) and the high bits were lost. A destination as narrow as the operands still wraps (`w.u8field = c + d` with `u8` operands is `(c + d) & 255`). Since 0.45.13 a call argument (the destination is the parameter's type) and `return` (the function's return type) follow the same rule, and a comparison, which has no destination, has its own: see Type checking, **The width of the arithmetic outside a store**.
 
 Tests: `tests/errors/assign_*.lap` (every message above, with its line), `tests/assign/run.sh` (each refusal in every mode with no output file; the stores in the assembly and in the native and nasm objects; and `tests/assign/kernel.lap`, which QEMU runs at `-O0` and `-O2`: stores through call results, neighbours intact, and sums past 32 bits through a field, an element, a pointer and an array field), `tests/lang/assign_ptr_expr.lap` and `tests/lang/assign_wide.lap` (output written by hand and **not run** on the Mac that wrote them: it does not execute Linux ELF; the CI runs them).
 
@@ -1398,16 +1412,47 @@ selfsize.lap:2:7: error: constant 'N' depends on itself through the size of 'P':
 
 Fix: write the length as a number, or give `N` a value without `sizeof(P)`. The same with the struct below the constant (`const SLOTS = sizeof(Bank) / 8;` and `struct Bank { slot: [i64; SLOTS], }`: `SLOTS -> sizeof(Bank) -> Bank -> SLOTS`) and with more steps (`ROWS -> WORDS -> sizeof(Table) -> Table -> ROWS`). Before 0.45.12 that path did not name the struct after its `sizeof` (`N -> sizeof(P) -> N; a length of a field of 'P' uses 'N', so 'N' cannot use sizeof(P): ...`). `struct Node { pad: [u8; sizeof(Node)], }` is `an array length in struct 'Node' uses sizeof(Node), so the size of 'Node' would depend on itself; write the length as a number`, also for a generic one (`struct Node<T> { v: T, pad: [u8; sizeof(Node<T>)], }`: `... in struct 'Node<T>' uses sizeof(Node<T>) ...`). A struct that holds itself by value is not a size cycle but a field that cannot be laid out: `struct Node { v: i64, next: Node, }` is `cannot lay out field 'next' of type 'Node'`; before 0.45.12 that compiled when another field came first, and `next` took the bytes of the fields above it (`sizeof(Node)` was 16).
 
-**Generics (0.45.12).** `sizeof(Box2<i64>)` and `offsetof(Pair<i64, u8>, b)` in a length or a `const` make the instance there, once, as it would be made after the program is read; its type arguments may be declared further down (`sizeof(Box2<Pt>)`), and an instance inside another (`Box2<Box2<i32>>`) or of a generic enum (`Opt<i64>`) works the same. With `struct Box2<T> { v: T, w: T, }`, `let a: [u8; sizeof(Box2<i64>)];` is 16 bytes (before 0.45.12, `an array length uses sizeof(Box2$1$i64), and the size of a generic type is known only after the program is read; write the number`). A cycle through an instance names it as written (`Wrap -> sizeof(Cell<Wrap>) -> Cell<Wrap> -> Wrap`). What stays out is a generic whose type parameter has a trait bound: the bound is checked against the impls, which are all known only once the program is read, so the size is not known where the length is (`bound.lap`, with `trait Ord`, `impl Ord for i64` and `struct Sorted<T: Ord> { lo: T, hi: T, }`):
+**Generics (0.45.12).** `sizeof(Box2<i64>)` and `offsetof(Pair<i64, u8>, b)` in a length or a `const` make the instance there, once, as it would be made after the program is read; its type arguments may be declared further down (`sizeof(Box2<Pt>)`), and an instance inside another (`Box2<Box2<i32>>`) or of a generic enum (`Opt<i64>`) works the same. With `struct Box2<T> { v: T, w: T, }`, `let a: [u8; sizeof(Box2<i64>)];` is 16 bytes (before 0.45.12, `an array length uses sizeof(Box2$1$i64), and the size of a generic type is known only after the program is read; write the number`). A cycle through an instance names it as written (`Wrap -> sizeof(Cell<Wrap>) -> Cell<Wrap> -> Wrap`).
+
+**A generic with a trait bound (0.45.13).** The traits and the `impl Trait for Type` blocks of every file of the command, and of the files they import, are registered before the program is read, as the structs and the constants are; the type of an impl is read the first time a bound needs it. So the bound of `struct Sorted<T: Ord>` is checked where a length, a `const` or a global needs `sizeof(Sorted<i64>)`, in any order: the trait, the impl, the generic and the type argument may be declared further down or in another file of the command. `bound.lap` prints `16` and `48`, each on its line:
+
+```copihue
+fn main() -> i64 {
+    let a: [u8; sizeof(Sorted<i64>)];
+    let b: [u8; sizeof(Sorted<Pt>)];
+    print_int(sizeof(a));
+    println("");
+    print_int(sizeof(b));
+    println("");
+    return 0;
+}
+
+trait Ord { fn lt(a: Self, b: Self) -> bool }
+
+impl Ord for i64 {
+    fn lt(a: Self, b: Self) -> bool { return a < b; }
+}
+
+impl Ord for Pt {
+    fn lt(a: Self, b: Self) -> bool { return a.x < b.x; }
+}
+
+struct Sorted<T: Ord> { lo: T, hi: T, }
+struct Pt { x: i64, y: i64, z: i64, }
+```
+
+Before 0.45.13 each length was `an array length uses sizeof(Sorted<i64>), which needs a generic type with a trait bound (T: Trait); its type arguments are checked only after the program is read, so its size is not known here; write the number` (a global already compiled). An impl of an instance counts too: with `impl Ord for Sorted<i64>`, `sizeof(Sorted<Sorted<i64>>)` is 32. A type argument that does not implement the bound is the error it is outside a length, once, at the `sizeof` (`unmet.lap`, with only `impl Ord for i64`):
 
 ```
-bound.lap:7:17: error: an array length uses sizeof(Sorted<i64>), which needs a generic type with a trait bound (T: Trait); its type arguments are checked only after the program is read, so its size is not known here; write the number
-      7 |     let a: [u8; sizeof(Sorted<i64>)];
+unmet.lap:10:17: error: type 'u8' does not implement 'Ord'
+     10 |     let a: [u8; sizeof(Sorted<u8>)];
         |                 ^
 1 error, compilation failed
 ```
 
-Fix: write the number. In an expression and in the initializer of a global the same `sizeof(Sorted<i64>)` is 16, and a module-level `const` with it is folded after the program is read (then it may be used in an expression or a global, not in a length). Inside a generic, a length with the size of a type parameter has no single value: `struct Slot<T> { v: T, raw: [u8; sizeof(T)], }` is `an array length uses sizeof(T), and 'T' is a type parameter, whose size is different in each instance; write the number` (before 0.45.12, `'T' is not declared`). `sizeof(*T)` is 8 in any instance.
+Fix: add `impl Ord for u8 { ... }`, or use a type that implements `Ord`. A `const` with that `sizeof` used by two lengths is one error, at the `const`. There is no generic impl: `impl<T> Ord for Box<T>` is `an impl cannot be generic; write one impl for each type, such as 'impl Ord for Box<i64>'` at `impl`, and the block is stepped over (before 0.45.13, `expected 'fn', found 'impl'`). Methods are resolved as before; only which types implement which trait is known earlier. Tests: `tests/lang/size_bound.lap`, `tests/memfix/bound_part_a.lap` with `bound_part_b.lap` (two files), `tests/errors/memfix_size_bound_unmet.lap`, `tests/errors/memfix_impl_generic.lap`.
+
+Inside a generic, a length with the size of a type parameter has no single value: `struct Slot<T> { v: T, raw: [u8; sizeof(T)], }` is `an array length uses sizeof(T), and 'T' is a type parameter, whose size is different in each instance; write the number` (before 0.45.12, `'T' is not declared`). `sizeof(*T)` is 8 in any instance.
 
 **Pointer types (0.45.12).** `sizeof(*u8)`, `sizeof(**i64)`, `sizeof(*mut u8)`, `sizeof(*Point)` and `sizeof(*Box2<i64>)` are 8: the stars and a type are a pointer type, and every pointer is 8 bytes in every mode (`--freestanding`, `--flat` and `--boot` too, where a pointer field of a struct also takes 8 bytes; `type_layout` has one width). The same in an expression, a `const`, a length and the initializer of a global (`ptr.lap` prints `8`, `16` and `16`, each on its line):
 
@@ -1608,7 +1653,7 @@ f(20, 22);
 set_gate(32, &timer);
 ```
 
-The address can be stored in an integer, a global, or an array element and called later. An indirect call does not check the argument count.
+The address can be stored in an integer, a global, or an array element and called later. An indirect call does not check the argument count. Its arguments have no parameter type, so their arithmetic keeps the operands' width (a direct call takes the parameter's width since 0.45.13; see Type checking). `f((a + b) as i64)` still adds at the operands' width, because the cast comes after the sum; `f(a as i64 + b)` is the exact sum.
 
 ### Microsoft x64 convention (`ms64`)
 
@@ -1839,9 +1884,74 @@ A literal that does not fit the destination is an error: `expected u8, found int
 
 A wider integer does not narrow by itself. `let wide = 300; let z: u8 = wide` is `expected u8, found i64`. The conversion is `let z: u8 = wide as u8`, which stores 44 (the low bits; a signed cast sign-extends). The same check applies to a field, an array element, a store through a pointer, a direct call argument, and `return`. `as` binds tighter than `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, and the shifts, so the whole right-hand side needs parentheses: `vga[i] = ((attr << 8) | c) as u16`. A narrower integer still promotes (`return` of a `u8` from `-> i64`, a `u8` passed to `putc(c: i64)`). The same width still matches, including a change of sign (`i64` and `u64`, `i8` and `u8`, `i32` and `u32`). A literal that fits is still implicit and stores no extra instruction. A narrow parameter is still truncated when it is received. A cast whose width is the destination memory slot is that store: the slot write does not add a second mask. A scalar local truncates through the cast, and the following store does not mask again.
 
-A `u8`, `u16`, `u32`, `i8`, `i16`, or `i32` operator still truncates to that type after the instruction, so `let x: u8 = 200; x + 100` is 44 and `x + 100 < 50` is true. The width is the wider typed operand. The result is signed only when both operands are signed; if either is unsigned, the result is unsigned. A shift uses the left operand's type and does not widen to the count. An untyped integer literal adopts the other operand when it fits (`x + 100` with `x: u8`). A literal that does not fit stays 64-bit (`x + 300` is 500, not a wrap of 300). Two untyped literals stay `i64`, so `let x: u8 = 200 + 100` is `expected u8, found i64` at `-O0`, and a literal error at `-O1` and `-O2` after folding (`expected u8, found integer literal 300`). `i64` and `u64` operators are not truncated. In 64-bit code a narrow unsigned value is zero-extended, so `sar`, `idiv`, and a signed condition match the unsigned operation. In `bits 16` and `bits 32` a `u32` with bit 31 set does not: `>>` is `shr`, `/` and `%` are `div`, and `<` `>` `<=` `>=` use the unsigned condition. `u8` and `u16` stay on `sar`, `idiv`, and the signed condition because the high bits of `eax` are clear.
+A `u8`, `u16`, `u32`, `i8`, `i16`, or `i32` operator still truncates to that type after the instruction, so `let x: u8 = 200; let n: u8 = x + 100` stores 44 and `(x + 100) as u8` is 44. A wider destination, an argument, a `return` and a comparison are the exceptions below (0.42.5, 0.45.13); `x + 100 < 50` is an error since 0.45.13 (it was true). The width is the wider typed operand. The result is signed only when both operands are signed; if either is unsigned, the result is unsigned. A shift uses the left operand's type and does not widen to the count. An untyped integer literal adopts the other operand when it fits (`x + 100` with `x: u8`). A literal that does not fit stays 64-bit (`x + 300` is 500, not a wrap of 300). Two untyped literals stay `i64`, so `let x: u8 = 200 + 100` is `expected u8, found i64` at `-O0`, and a literal error at `-O1` and `-O2` after folding (`expected u8, found integer literal 300`). `i64` and `u64` operators are not truncated. In 64-bit code a narrow unsigned value is zero-extended, so `sar`, `idiv`, and a signed condition match the unsigned operation. In `bits 16` and `bits 32` a `u32` with bit 31 set does not: `>>` is `shr`, `/` and `%` are `div`, and `<` `>` `<=` `>=` use the unsigned condition. `u8` and `u16` stay on `sar`, `idiv`, and the signed condition because the high bits of `eax` are clear.
 
-**Arithmetic into a wider destination (0.42.5).** When the destination of `let x: T = e`, an untyped `let x = e` (which is `i64`), or `x = e` is an integer of 16 bits or more, every `+ - * / % & | ^`, shift, and unary `-` or `~` inside `e` whose type is narrower than `T` is computed at `T` and is not cut to the operand's type. `let d: i64 = 0 - *(p as *u8)` is -1 for a byte of 1 (it was 255: the `sub` was followed by `movzx rax, al`). `let x: u8 = 200; let y: u8 = 100; let s: i64 = x + y` is 300, and `let w: u32 = a - b` with `u8` operands is a `u32` subtraction. A narrower destination is the old rule: `let n: u8 = x + y` is 44, and so is an expression with no destination (`print_int(x + y)`, a comparison, an argument, a `return`). A narrow `*p` operand is first cut to its pointee type (`*p` of a non-volatile pointer is a 64-bit load, so the 8 bytes read are not the value), so `0 - *(p as *u8)` subtracts the byte, not the 8 bytes. Only the arithmetic nodes are rewritten: a call, an index, a field, a cast and a comparison are operands. A `return` and a call argument are not destinations here. `bits 16` and `bits 32` do not use this rule (their `u32` uses `div`/`shr`, which depend on the operand type). The promotion never reports an error: a wider destination that used to cut the value now keeps the bits the program wrote. `let x = a - b` of two `i32` fields, for instance, is no longer sign-wrapped at 32 bits.
+**Arithmetic into a wider destination (0.42.5).** When the destination of `let x: T = e`, an untyped `let x = e` (which is `i64`), or `x = e` is an integer of 16 bits or more, every `+ - * / % & | ^`, shift, and unary `-` or `~` inside `e` whose type is narrower than `T` is computed at `T` and is not cut to the operand's type. `let d: i64 = 0 - *(p as *u8)` is -1 for a byte of 1 (it was 255: the `sub` was followed by `movzx rax, al`). `let x: u8 = 200; let y: u8 = 100; let s: i64 = x + y` is 300, and `let w: u32 = a - b` with `u8` operands is a `u32` subtraction. A narrower destination is the old rule: `let n: u8 = x + y` is 44. A narrow `*p` operand is first cut to its pointee type (`*p` of a non-volatile pointer is a 64-bit load, so the 8 bytes read are not the value), so `0 - *(p as *u8)` subtracts the byte, not the 8 bytes. Only the arithmetic nodes are rewritten: a call, an index, a field, a cast and a comparison are operands. `bits 16` and `bits 32` do not use this rule (their `u32` uses `div`/`shr`, which depend on the operand type). The promotion never reports an error: a wider destination that used to cut the value now keeps the bits the program wrote. `let x = a - b` of two `i32` fields, for instance, is no longer sign-wrapped at 32 bits.
+
+**The width of the arithmetic outside a store (0.45.13).** The rule above is the one rule; it now has three more places:
+
+- A call argument: the destination is the parameter's type. That covers a function of the program, a method (`base.plus(x + one)`), a generic function's copy, `print_int` and the builtins whose parameter is a 64-bit integer or a raw register (`exit`, `outb`, `syscall`, ...). `show(buf[0] + buf[15])` with `fn show(x: i64)` and `u8` elements gets 510, and `wide16(x + one)` with `fn wide16(x: u16)` gets 256. An indirect call (through a local or a global) has no parameter types, so its arguments keep their operands' width.
+- `return e`: the destination is the function's return type. `fn add8(a: u8, b: u8) -> i64 { return a + b; }` returns 510 for 255 and 255; `-> u16` returns the `u16` sum (300 for 200 and 100); `-> i32` with `i8` operands returns -129 for -128 and -1.
+- A comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) has no destination. Each side that is arithmetic narrower than 64 bits is computed at 64 bits (as `i64`) when the other side is wider, or is an integer literal that does not fit the arithmetic's type: `buf[0] + buf[15] == 510` with `u8` elements is true, `a + b > 100000` with `u16` operands of 60000 is true, and `s + t > w` with `i8` operands and an `i64` `w` compares 128. When the other side is as narrow, or is a literal that fits the type, and the arithmetic has a `+`, `-`, `*`, `<<` or unary `-` (which can leave the type's range), either width could be meant, and that is an error that shows both ways to write it.
+
+The rule covers every arithmetic node inside the value, as in a store: `f((a + b) * c)`, `return (a + b) >> 1` (255 for 255 and 255, `u8`) and `(a + b) / 2 < base` are computed at the destination's width, or at 64 bits. `&&`, `||` and `!` are not arithmetic: each comparison under them follows its own rule. `bits 16` and `bits 32` do not use it, as above. A cast to the narrow type is the way to ask for the wrapped value: `(x + one) as u8` is 0 for 255 and 1, also as an argument or in a comparison (`((x + one) as u8) == 0` is true), and `let w: i64 = (x + one) as u8;` stores 0. A cast of one operand to `i64` is the way to ask for the exact value in a comparison: `x as i64 + one == 256` is true. `width.lap` prints `510`, `510`, `1` and `0`, each on its line:
+
+```copihue
+fn add8(a: u8, b: u8) -> i64 {
+    return a + b;
+}
+
+fn show(x: i64) {
+    print_int(x);
+    println("");
+}
+
+fn main() -> i64 {
+    let buf: [u8; 16];
+    buf[0] = 255;
+    buf[15] = 255;
+    show(buf[0] + buf[15]);              // an argument: 510
+    show(add8(255, 255));                // a return value: 510
+    if (buf[0] + buf[15] == 510) {       // 510 does not fit u8: compared at 64 bits
+        show(1);
+    }
+    let x: u8 = 255;
+    let one: u8 = 1;
+    show((x + one) as u8);               // the wrapped value, asked for: 0
+    return 0;
+}
+```
+
+With 0.45.12 it printed `254`, `254`, nothing for the comparison (the sum was 254) and `0`. A comparison that could mean either width (`wrap.lap`, with `x: u8 = 255` and `one: u8 = 1`):
+
+```copihue
+    if (x + one == 0) {
+```
+
+```
+wrap.lap:4:13: error: 'x + one' is computed as u8 in this comparison and can wrap around; write '((x + one) as u8)' to compare the wrapped value, or 'x as i64 + one' for the exact value
+      4 |     if (x + one == 0) {
+        |             ^
+1 error, compilation failed
+```
+
+Fix: `((x + one) as u8) == 0` if the 8-bit wrap is meant (true here), or `x as i64 + one == 0` for the exact sum (false here). With 0.45.12 the comparison compiled and was true. The same with a signed type and with the arithmetic inside another operator (`signed.lap`, `s: i8 = 127`, `t: i8 = 1`, `a`, `b`, `c` of type `u8`):
+
+```
+signed.lap:7:13: error: 's + t' is computed as i8 in this comparison and can wrap around; write '((s + t) as i8)' to compare the wrapped value, or 's as i64 + t' for the exact value
+      7 |     if (s + t < 0) {
+        |             ^
+signed.lap:10:19: error: '(a + b) / 2' is computed as u8 in this comparison and can wrap around; write '(((a + b) / 2) as u8)' to compare the wrapped value, or '(a as i64 + b) / 2' for the exact value
+     10 |     if ((a + b) / 2 < c) {
+        |                   ^
+2 errors, compilation failed
+```
+
+The literal is decided by whether it fits the arithmetic's type, never by the values of the variables: `4000000000` fits `u32` (whose largest value is 4294967295), so `a + b > 4000000000` with `u32` operands is that error too, and `a + b > 5000000000` is computed at 64 bits. The parentheses around the cast are part of the fix: `(x + one) as u8 < 50` reads `u8<50>` as a type. The caret is on the operator of the arithmetic. The message comes in every mode and no output file is written.
+
+What changes for an existing program: an argument, a `return` or a comparison whose arithmetic passed the width of its operands used to give the wrapped value and now gives the exact one (`print_int(x + 100)` with `x: u8 = 200` printed 44 and prints 300; `print_int(~uz)` with `uz: u8 = 0` printed 255 and prints -1, as `let w: i64 = ~uz` already did); a comparison of narrow arithmetic with a side as narrow is an error. `tests/lang/narrow_arith.lap` and `tests/lang/widen_arith.lap` print the wrapped values with `as` since 0.45.13. Tests: `tests/lang/width_call.lap` (output written by hand and **not run** on the Mac that wrote it; the CI runs it), `tests/errors/memfix_width_cmp_*.lap` (in every mode by `tests/memfix/run.sh`) and `tests/memfix/kernel_width.lap`, which QEMU runs at `-O0` and `-O2`, with and without `--checked`.
+
+An element of an array (local, global, a pointer, a pointer field, a slice) of a signed type of 8, 16 or 32 bits is read sign-extended since 0.45.13, as a narrow signed load is said to be under Types: `let h: [i16; 2] = [-1, 2]; print_int(h[0])` prints -1 and `let s: i64 = h[0] + h[1]` is 1 (0.45.12 read the element zero-extended: 65535 and 65537; the cut of a narrow sum to its type hid it elsewhere). An array field of a struct was already read with its sign. `tests/memfix/kernel_signed_load.lap` (QEMU) checks each kind of element, and `tests/lang/signed_elem.lap` prints them (output written by hand, not run on the Mac that wrote it).
 
 Scalar locals and globals still occupy 8-byte slots when they live in memory. Struct fields occupy their real width. Hosted `-O2` may keep a scalar local in `r12`–`r15`, or in `r10`/`r11` when no call is in its live range; the mask or sign-extend is applied before the value is written to that register or to the slot, and again after a narrow operator. That truncation uses the destination register's own low half, including a call argument in `rdi`, `rsi`, `rdx`, `rcx`, `r8`, or `r9` (`movsxd rdi, edi`, not `eax`). A struct field, a store through a pointer, and an array element write only the real width. A load of a `u8`/`u16`/`u32` field zero-extends. A load of an `i8`/`i16`/`i32` field sign-extends.
 

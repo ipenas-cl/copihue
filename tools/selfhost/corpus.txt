@@ -147,6 +147,8 @@ tests/lang/queues.lap
 tests/lang/rdtsc.lap
 tests/lang/result.lap
 tests/lang/signed_division.lap
+tests/lang/signed_elem.lap
+tests/lang/size_bound.lap
 tests/lang/size_generic.lap
 tests/lang/size_nested.lap
 tests/lang/size_order.lap
@@ -194,6 +196,7 @@ tests/lang/vec_struct.lap
 tests/lang/volatile_global.lap
 tests/lang/volatile_mmio.lap
 tests/lang/widen_arith.lap
+tests/lang/width_call.lap
 tests/simple_if.lap
 tests/stackprobe/frames.lap
 tests/test_all_new_features.lap

@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.12** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.13** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -60,7 +60,7 @@ The `-c` object is `ET_REL` with `.text`, `.rodata`, `.data`, `.bss` (those it h
 
 Two levels of syntax. The **easy level** lets the compiler decide: an omitted parameter type or `->` is `i64`, `let x = e` infers the type, `vec T` grows by itself and frees at the end of the block, `own *T` is an owning pointer that moves on `return` or when passed on. The **explicit level** gives the developer the width of every integer, `*volatile T`, `align(N)`, `packed struct`, atomics, `naked` and `interrupt` functions, and named sections (`section "name" @ addr`). Design: [docs/DESIGN_TWO_LEVELS.md](docs/DESIGN_TWO_LEVELS.md).
 
-- Integers `i8` to `i64` and `u8` to `u64`, with arithmetic at the width of the type, and checked assignments (a wider value needs `as`).
+- Integers `i8` to `i64` and `u8` to `u64`, with arithmetic at the width of the type, and checked assignments (a wider value needs `as`). Narrow arithmetic given to a wider destination (a store, an argument, a `return`) is computed at that width, and a comparison computes it at 64 bits or asks which width is meant (0.45.13, below).
 - Microsoft x64 convention (0.44.6), to call the UEFI firmware or be called by it: `ms64 fn f(...)` defines or declares a function that receives `rcx, rdx, r8, r9` and the stack above 32 bytes of shadow space and keeps `rdi`, `rsi`, `rbx`; `let f: ms64 fn = ...;` (also a global and a parameter) is a function address whose calls pass `rcx, rdx, r8, r9`, then `[rsp+32]`, `[rsp+40]`, ..., reserve the shadow space, and align `rsp` to 16 at the `call`. Integers and pointers only (a struct, a slice, or an enum is an error). `naked ms64 fn` is an assembly routine with that convention. Hosted, `--nasm`, `--freestanding`, `--flat`, `-O0` and `-O2`. See the [reference](docs/REFERENCE.md#microsoft-x64-convention-ms64).
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
@@ -753,16 +753,7 @@ selfsize.lap:2:7: error: constant 'N' depends on itself through the size of 'P':
 
 Fix: write the length or the value of `N` as a number. The fields, the structs and the arrays that use those sizes say nothing more. Before 0.45.12 the path read `N -> sizeof(P) -> N`, and a cycle through two structs was `'B' is declared further down`. `struct D { b: [u8; sizeof(D)], }` is still `an array length in struct 'D' uses sizeof(D), so the size of 'D' would depend on itself; write the length as a number`. A struct that holds itself by value (`struct Node { v: i64, next: Node, }`) is `cannot lay out field 'next' of type 'Node'`; before 0.45.12 that compiled when another field came first, and `next` took the 8 bytes of the fields above it: a wrong size, with no message.
 
-`sizeof` of a generic instance works in a length as in an expression: the instance is made where the length needs it. With `struct Box2<T> { v: T, w: T, }`, `let a: [u8; sizeof(Box2<i64>)];` is 16 bytes and `sizeof(Box2<Pt>)`, with `Pt` (three `i64`) declared further down, is 48. Before 0.45.12 that was `an array length uses sizeof(Box2$1$i64), and the size of a generic type is known only after the program is read; write the number`; messages now write the type as the source does (`Box2<i64>`). What stays out is a generic whose type parameter has a trait bound: the bound is checked against the impls, which are read with the whole program (`bound.lap`, with `struct Sorted<T: Ord> { lo: T, hi: T, }`):
-
-```
-bound.lap:7:17: error: an array length uses sizeof(Sorted<i64>), which needs a generic type with a trait bound (T: Trait); its type arguments are checked only after the program is read, so its size is not known here; write the number
-      7 |     let a: [u8; sizeof(Sorted<i64>)];
-        |                 ^
-1 error, compilation failed
-```
-
-Fix: write the number (in an expression or the initializer of a global, `sizeof(Sorted<i64>)` is 16). In a generic struct, a length with `sizeof(T)` is `an array length uses sizeof(T), and 'T' is a type parameter, whose size is different in each instance; write the number` (before 0.45.12, `'T' is not declared`).
+`sizeof` of a generic instance works in a length as in an expression: the instance is made where the length needs it. With `struct Box2<T> { v: T, w: T, }`, `let a: [u8; sizeof(Box2<i64>)];` is 16 bytes and `sizeof(Box2<Pt>)`, with `Pt` (three `i64`) declared further down, is 48. Before 0.45.12 that was `an array length uses sizeof(Box2$1$i64), and the size of a generic type is known only after the program is read; write the number`; messages now write the type as the source does (`Box2<i64>`). A generic whose type parameter has a trait bound (`struct Sorted<T: Ord>`) works in a length since 0.45.13 (see below). In a generic struct, a length with `sizeof(T)` is `an array length uses sizeof(T), and 'T' is a type parameter, whose size is different in each instance; write the number` (before 0.45.12, `'T' is not declared`).
 
 `sizeof` of a pointer type written with stars is 8: `sizeof(*u8)`, `sizeof(**i64)`, `sizeof(*Point)`, `sizeof(*Box2<i64>)`, in an expression, a `const`, a length and a global, in every mode (with `--boot` too: a pointer field takes 8 bytes there as well). `ptr.lap` prints `8`, `16` and `16`, each on its line:
 
@@ -791,6 +782,105 @@ ambiguous.lap:3:20: error: sizeof(*Point) is ambiguous: 'Point' is a type and al
         |                    ^
 1 error, compilation failed
 ```
+
+### The width of the arithmetic outside a store (0.45.13)
+
+A store already computes narrow arithmetic at the width of a wider destination (`let w: i64 = a + b` with `u8` operands is the exact sum). Since 0.45.13 the same rule, with the same code, covers a call argument (the destination is the parameter's type: a function, a method, `print_int`, a builtin with a 64-bit parameter) and `return` (the function's return type). A comparison has no destination: a side that is arithmetic narrower than 64 bits is computed at 64 bits when the other side is wider, or is a literal that does not fit the arithmetic's type. `width.lap` prints `510`, `510`, `1` and `0`, each on its line:
+
+```
+fn add8(a: u8, b: u8) -> i64 {
+    return a + b;
+}
+
+fn show(x: i64) {
+    print_int(x);
+    println("");
+}
+
+fn main() -> i64 {
+    let buf: [u8; 16];
+    buf[0] = 255;
+    buf[15] = 255;
+    show(buf[0] + buf[15]);              // an argument: 510
+    show(add8(255, 255));                // a return value: 510
+    if (buf[0] + buf[15] == 510) {       // 510 does not fit u8: compared at 64 bits
+        show(1);
+    }
+    let x: u8 = 255;
+    let one: u8 = 1;
+    show((x + one) as u8);               // the wrapped value, asked for: 0
+    return 0;
+}
+```
+
+With 0.45.12 it printed `254`, `254` and `0`: the sum was cut to 8 bits before it reached the parameter, the return value and the comparison. When the other side of a comparison is as narrow as the arithmetic, or a literal that fits its type, the program could mean the wrapped value or the exact one, so it is an error that shows both (`wrap.lap`, with `x: u8 = 255` and `one: u8 = 1`):
+
+```
+wrap.lap:4:13: error: 'x + one' is computed as u8 in this comparison and can wrap around; write '((x + one) as u8)' to compare the wrapped value, or 'x as i64 + one' for the exact value
+      4 |     if (x + one == 0) {
+        |             ^
+1 error, compilation failed
+```
+
+Fix: `((x + one) as u8) == 0` for the 8-bit wrap (true here), `x as i64 + one == 0` for the exact sum (false here). With 0.45.12 that comparison compiled and was true. The same holds for `s + t < 0` with `i8` operands and for `(a + b) / 2 < c` with `u8` ones: the rule covers every operator inside the value. `4000000000` fits `u32`, so `a + b > 4000000000` with `u32` operands is that error too; `a + b > 5000000000` is computed at 64 bits. What can change in an existing program: an argument, a `return` or a comparison whose sum passed its operands' width gave the wrapped value and now gives the exact one (`print_int(x + 100)` with `x: u8 = 200` printed 44 and prints 300), and a comparison like `x + 100 < 50` is now that error. An indirect call has no parameter types and keeps the operands' width. Details: [REFERENCE](docs/REFERENCE.md), Type checking.
+
+An element of an array of `i8`, `i16` or `i32` (local, global, through a pointer, a slice) is read with its sign since 0.45.13: `let h: [i16; 2] = [-1, 2]; print_int(h[0])` prints -1. 0.45.12 read it zero-extended (65535), and `let s: i64 = h[0] + h[1]` was 65537; only the cut of a narrow sum hid it.
+
+### A generic with a trait bound in a length (0.45.13)
+
+The traits and impls of every file are registered before the program is read, as the structs and the constants are, so `sizeof` of a generic with a bound (`struct Sorted<T: Ord>`) works in an array length, a `const` and a global, with the trait, the impl and the type argument anywhere. `bound.lap` prints `16` and `48`, each on its line:
+
+```
+fn main() -> i64 {
+    let a: [u8; sizeof(Sorted<i64>)];
+    let b: [u8; sizeof(Sorted<Pt>)];
+    print_int(sizeof(a));
+    println("");
+    print_int(sizeof(b));
+    println("");
+    return 0;
+}
+
+trait Ord { fn lt(a: Self, b: Self) -> bool }
+
+impl Ord for i64 {
+    fn lt(a: Self, b: Self) -> bool { return a < b; }
+}
+
+impl Ord for Pt {
+    fn lt(a: Self, b: Self) -> bool { return a.x < b.x; }
+}
+
+struct Sorted<T: Ord> { lo: T, hi: T, }
+struct Pt { x: i64, y: i64, z: i64, }
+```
+
+Before 0.45.13 each length was `an array length uses sizeof(Sorted<i64>), which needs a generic type with a trait bound (T: Trait); its type arguments are checked only after the program is read, so its size is not known here; write the number`. A type argument that does not implement the bound is the same error as anywhere else, once (`unmet.lap`, with only `impl Ord for i64`):
+
+```
+unmet.lap:10:17: error: type 'u8' does not implement 'Ord'
+     10 |     let a: [u8; sizeof(Sorted<u8>)];
+        |                 ^
+1 error, compilation failed
+```
+
+Fix: add `impl Ord for u8 { ... }`, or use a type that implements `Ord`. There is no generic impl: `impl<T> Ord for Box<T>` is `an impl cannot be generic; write one impl for each type, such as 'impl Ord for Box<i64>'` (before, `expected 'fn', found 'impl'`).
+
+### Module names in messages (0.45.13)
+
+A message writes a module's struct, generic, function or global as the source does: `shapes::Rect`, `shapes::Pair<i64>`, `shapes::area`, not the link names `shapes__Rect` and `shapes__Pair$1$i64` of the assembly (which do not change). `names.lap` imports a `module shapes` with `pub struct Rect` and `pub struct Pair<T>`:
+
+```
+names.lap:6:5: error: struct 'shapes::Rect' has no field 'zz'
+      6 |     r.zz = 1;
+        |     ^
+names.lap:7:5: error: struct 'shapes::Pair<i64>' has no field 'c'
+      7 |     p.c = 2;
+        |     ^
+2 errors, compilation failed
+```
+
+Fix: name a field the struct has. Before 0.45.13: `struct 'shapes__Rect' has no field 'zz'` and `struct 'shapes__Pair$1$i64' has no field 'c'`.
 
 ### Arrays of arrays and array return types (0.45.10)
 
