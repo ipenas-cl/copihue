@@ -1,0 +1,4 @@
+tests/errors/memfix_cast_compare_ptr.lap:5:18: error: '*u8 < q' after 'as' reads as a generic type; write '(p as *u8) < q' to compare the cast value
+      5 |     if (p as *u8 < q) { return 1; }
+        |                  ^
+1 error, compilation failed

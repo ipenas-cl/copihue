@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.13** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.14** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -60,7 +60,7 @@ The `-c` object is `ET_REL` with `.text`, `.rodata`, `.data`, `.bss` (those it h
 
 Two levels of syntax. The **easy level** lets the compiler decide: an omitted parameter type or `->` is `i64`, `let x = e` infers the type, `vec T` grows by itself and frees at the end of the block, `own *T` is an owning pointer that moves on `return` or when passed on. The **explicit level** gives the developer the width of every integer, `*volatile T`, `align(N)`, `packed struct`, atomics, `naked` and `interrupt` functions, and named sections (`section "name" @ addr`). Design: [docs/DESIGN_TWO_LEVELS.md](docs/DESIGN_TWO_LEVELS.md).
 
-- Integers `i8` to `i64` and `u8` to `u64`, with arithmetic at the width of the type, and checked assignments (a wider value needs `as`). Narrow arithmetic given to a wider destination (a store, an argument, a `return`) is computed at that width, and a comparison computes it at 64 bits or asks which width is meant (0.45.13, below).
+- Integers `i8` to `i64` and `u8` to `u64`, with arithmetic at the width of the type, and checked assignments (a wider value needs `as`). Narrow arithmetic given to a wider destination (a store, an argument, a `return`) is computed at that width, and a comparison computes it at 64 bits or asks which width is meant (0.45.13, below). An element and `*p` read the width and sign of their type (0.45.13, 0.45.14).
 - Microsoft x64 convention (0.44.6), to call the UEFI firmware or be called by it: `ms64 fn f(...)` defines or declares a function that receives `rcx, rdx, r8, r9` and the stack above 32 bytes of shadow space and keeps `rdi`, `rsi`, `rbx`; `let f: ms64 fn = ...;` (also a global and a parameter) is a function address whose calls pass `rcx, rdx, r8, r9`, then `[rsp+32]`, `[rsp+40]`, ..., reserve the shadow space, and align `rsp` to 16 at the `call`. Integers and pointers only (a struct, a slice, or an enum is an error). `naked ms64 fn` is an assembly routine with that convention. Hosted, `--nasm`, `--freestanding`, `--flat`, `-O0` and `-O2`. See the [reference](docs/REFERENCE.md#microsoft-x64-convention-ms64).
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
@@ -825,6 +825,80 @@ wrap.lap:4:13: error: 'x + one' is computed as u8 in this comparison and can wra
 Fix: `((x + one) as u8) == 0` for the 8-bit wrap (true here), `x as i64 + one == 0` for the exact sum (false here). With 0.45.12 that comparison compiled and was true. The same holds for `s + t < 0` with `i8` operands and for `(a + b) / 2 < c` with `u8` ones: the rule covers every operator inside the value. `4000000000` fits `u32`, so `a + b > 4000000000` with `u32` operands is that error too; `a + b > 5000000000` is computed at 64 bits. What can change in an existing program: an argument, a `return` or a comparison whose sum passed its operands' width gave the wrapped value and now gives the exact one (`print_int(x + 100)` with `x: u8 = 200` printed 44 and prints 300), and a comparison like `x + 100 < 50` is now that error. An indirect call has no parameter types and keeps the operands' width. Details: [REFERENCE](docs/REFERENCE.md), Type checking.
 
 An element of an array of `i8`, `i16` or `i32` (local, global, through a pointer, a slice) is read with its sign since 0.45.13: `let h: [i16; 2] = [-1, 2]; print_int(h[0])` prints -1. 0.45.12 read it zero-extended (65535), and `let s: i64 = h[0] + h[1]` was 65537; only the cut of a narrow sum hid it.
+
+### `*p` reads its pointee's width and sign (0.45.14)
+
+`*p` reads exactly the bytes of the type `p` points to, with its sign, the same load as an element `p[i]`: one byte for `i8`/`u8`, two for `i16`/`u16`, four for `i32`/`u32`, sign-extended for the signed ones. That holds for any pointer: a name, `*(p + k)`, `*f(x)`, `*(a as *u8)`, `**pp`, volatile or not. `deref.lap` prints `-1`, `65535`, `1`, `-1` and `4`, each on its line:
+
+```
+fn first(p: *i8) -> i8 {
+    return *p;
+}
+
+fn show(x: i64) {
+    print_int(x);
+    println("");
+}
+
+fn main() -> i64 {
+    let b: [i8; 4] = [-1, 5, 7, 9];
+    let w: [u16; 4] = [65535, 1, 2, 3];
+    let p: *i8 = &b[0];
+    let q: *u16 = &w[0];
+    show(*p);                    // -1: one byte, sign-extended
+    show(*q);                    // 65535: two bytes, zero-extended
+    if (*p == -1) {
+        show(1);
+    }
+    show(first(p));              // -1
+    let v: i64 = *p;
+    show(v + *(p + 1));          // 4: -1 + 5
+    return 0;
+}
+```
+
+Before 0.45.14 a non-volatile `*p` read 8 bytes whatever its type: `show(*p)` printed the four bytes of `b` and the four after them as one number (151455231 when those were zero), `*q` printed 844433520197631, `*p == -1` was false, and `first(p)`, `let v: i64 = *p` and an argument took the same 8 bytes. Only a sum given to a wider destination cut a narrow `*p` to its type. Reading 8 bytes of a 1-byte object also read memory that was not the object, past the end of a buffer or of a page. A pointer, an `i64`/`u64` and a struct pointee still read 8 bytes, and so does an address with no pointer type (an integer, a register, a parameter without `: T`). Narrow arithmetic on `*p` follows the rule above: `*p + *p == -2` with `p: *i8` is an `i8` sum compared with a literal that fits, so it is an error (`derefwrap.lap`):
+
+```
+derefwrap.lap:4:15: error: '*p + *p' is computed as i8 in this comparison and can wrap around; write '((*p + *p) as i8)' to compare the wrapped value, or '*p as i64 + *p' for the exact value
+      4 |     if (*p + *p == -2) {
+        |               ^
+1 error, compilation failed
+```
+
+Fix: `*p as i64 + *p == -2` for the exact sum (true here), or `((*p + *p) as i8) == -2` for the 8-bit one. What can change in an existing program: a `*p` of a narrow type by itself (printed, compared, passed, returned, stored in an `i64`) gives the value of its type instead of the 8 bytes read. In this repository that changed the code of five programs and the output of none (CHANGELOG). Details: [REFERENCE](docs/REFERENCE.md), Pointers.
+
+### A comparison right after `as` (0.45.14)
+
+`as` binds tighter than `<`, but a type name followed by `<` is read as a generic type (`Box<i64>`). When what follows the `<` does not close a list of types with `>`, it is one error that says so and writes the comparison with parentheses (`ascmp.lap`, with `x: u8 = 200` and `one: u8 = 1`):
+
+```
+ascmp.lap:4:25: error: 'u8 < 50' after 'as' reads as a generic type; write '((x + one) as u8) < 50' to compare the cast value
+      4 |     if ((x + one) as u8 < 50) {
+        |                         ^
+1 error, compilation failed
+```
+
+Fix: `if (((x + one) as u8) < 50)`. The same holds for a pointer cast (`p as *u8 < q` is `write '(p as *u8) < q' ...`). A cast to a generic type is unchanged: `&b as *Box<i64>` compiles. Before 0.45.14 the message was `expected a type, found '50'` (or `expected ',' or '>' after a type argument, found ')'` with a name after the `<`).
+
+### One error for a size cycle through a generic instance (0.45.14)
+
+A cycle through a generic instance with several fields of its type parameter is one error, at the `sizeof` that makes the instance (`sorted.lap`):
+
+```
+struct Sorted<T> { lo: T, hi: T, }
+struct Node { pad: [u8; sizeof(Sorted<Node>)], }
+fn main() -> i64 { return 0; }
+```
+
+```
+sorted.lap:2:25: error: the size of 'Node' depends on itself: Node -> sizeof(Sorted<Node>) -> Sorted<Node> -> Node; write one of the lengths as a number
+      2 | struct Node { pad: [u8; sizeof(Sorted<Node>)], }
+        |                         ^
+1 error, compilation failed
+```
+
+Fix: write the length as a number (`pad: [u8; 16]`). Before 0.45.14 the same error came once per field of the template (`1:24` and `1:31`, on `struct Sorted<T> { lo: T, hi: T, }`).
 
 ### A generic with a trait bound in a length (0.45.13)
 

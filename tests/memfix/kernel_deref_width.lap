@@ -1,0 +1,144 @@
+// Flat kernel at 0x8000 for QEMU (0.45.14), with and without --checked: `*p` reads its pointee at
+// the pointee's width and with its sign, like an element: i8, u8, i16, u16, i32 and u32, by itself,
+// compared, passed to an i64, returned by a function of the narrow type and of i64, stored in an
+// i64, in a sum given to an i64, through `p + k`, a call, a cast, `**pp` and a volatile pointer. The
+// neighbours of every value are not zero, so a load of 8 bytes would show. The last check reads and
+// writes the byte at 0x1FFFFF, the last one the 2 MiB page of this kernel maps: a load of 8 bytes
+// there reads past the page and faults, so COM1 would not say MEMOK. With 0.45.13 each `*p` but the
+// volatile one read 8 bytes (*p8 == -1 was false). COM1 says MEMOK, or FAIL and the number of the
+// first check that failed.
+
+let bad: i64 = 0;
+
+// `**pp` points at a field: `&p` of a pointer variable gives the pointer itself (finding 74).
+struct Hold { p: *i8, }
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn same(x: i64) -> i64 { return x; }
+fn back8(p: *i8) -> i8 { return *p; }
+fn backu8(p: *u8) -> u8 { return *p; }
+fn back16(p: *u16) -> i64 { return *p; }
+fn back32(p: *i32) -> i64 { return *p; }
+fn pass8(p: *i8) -> *i8 { return p; }
+
+fn kmain() -> i64 {
+    let l8: [i8; 4] = [-1, 5, 7, 9];
+    let u8s: [u8; 4] = [200, 5, 7, 9];
+    let l16: [i16; 4] = [-300, 5, 7, 9];
+    let u16s: [u16; 4] = [65535, 1, 2, 3];
+    let l32: [i32; 2] = [-70000, 5];
+    let u32s: [u32; 2] = [4000000000, 3];
+    let p8: *i8 = &l8[0];
+    let pu8: *u8 = &u8s[0];
+    let p16: *i16 = &l16[0];
+    let pu16: *u16 = &u16s[0];
+    let p32: *i32 = &l32[0];
+    let pu32: *u32 = &u32s[0];
+    let vp: *volatile i8 = &l8[0];
+    let a: i64 = 1000;
+    let h: Hold;
+    h.p = p8;
+    let pp: **i8 = &h.p;
+
+    check(1, *p8 == -1 && *pu8 == 200);
+    check(2, *p16 == -300 && *pu16 == 65535);
+    check(3, *p32 == -70000 && *pu32 == 4000000000);
+    check(4, same(*p8) == -1 && same(*pu16) == 65535 && same(*p32) == -70000);
+    check(5, back8(p8) == -1 && backu8(pu8) == 200);
+    check(6, back16(pu16) == 65535 && back32(p32) == -70000);
+    let v: i64 = *p8;
+    let w: i64 = *pu16;
+    check(7, v == -1 && w == 65535);
+    let s: i64 = a + *p8;
+    let t: i64 = 0 - *pu8;
+    let d: i64 = *p16 + *(p16 + 2);
+    check(8, s == 999 && t == 0 - 200 && d == 0 - 295);
+    check(9, *(p8 + 1) == 5 && *(p32 + 4) == 5 && *pass8(p8) == -1);
+    check(10, *vp == -1 && **pp == -1);
+    check(11, *(pu16 as *i16) == -1 && *(p8 as *u8) == 255);
+    *p8 = -2;
+    check(12, l8[0] == -2 && l8[1] == 5 && *p8 == -2);
+    let edge: *i8 = 0x1FFFFF as *i8;
+    *edge = -7;
+    check(13, *edge == -7 && same(*edge) == -7);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

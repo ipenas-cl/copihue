@@ -1,0 +1,4 @@
+tests/errors/memfix_cast_compare.lap:7:25: error: 'u8 < 50' after 'as' reads as a generic type; write '((x + one) as u8) < 50' to compare the cast value
+      7 |     if ((x + one) as u8 < 50) { return 1; }
+        |                         ^
+1 error, compilation failed

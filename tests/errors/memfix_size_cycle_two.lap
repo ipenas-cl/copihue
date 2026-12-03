@@ -1,0 +1,10 @@
+// A size cycle through a generic instance with two fields of its type parameter (0.45.14): the size
+// of Node depends on Sorted<Node>, which holds two Nodes. One error for the cycle, at the sizeof
+// that makes the instance, with the path. With 0.45.13: the same error twice, at each field of the
+// template (1:24 and 1:31 of `struct Sorted<T> { lo: T, hi: T, }`).
+struct Sorted<T> { lo: T, hi: T, }
+struct Node { pad: [u8; sizeof(Sorted<Node>)], }
+
+fn main() -> i32 {
+    return 0;
+}

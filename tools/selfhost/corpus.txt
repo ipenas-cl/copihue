@@ -74,6 +74,7 @@ tests/lang/const_mod.lap
 tests/lang/const_sizeof_len.lap
 tests/lang/const.lap
 tests/lang/context.lap
+tests/lang/deref_width.lap
 tests/lang/div_raw.lap
 tests/lang/easy_fn.lap
 tests/lang/eight_args.lap

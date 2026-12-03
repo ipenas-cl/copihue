@@ -16,7 +16,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.13"
+#define LANG_VERSION  "0.45.14"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -2060,6 +2060,7 @@ typedef struct {
     const char* type;     // a struct: its link name (a generic's: the template's)
     char* shown;          // the struct as the source writes it (P, Node<T>)
     char* via;            // "sizeof(P)" when a sizeof or offsetof asked for it, else NULL
+    AstNode* asked;       // a generic instance: that sizeof or offsetof, where a cycle is reported
     int bad;              // it is in a cycle, whose error is reported
 } FoldStep;
 static FoldStep* g_fold_stack = NULL;
@@ -2343,7 +2344,7 @@ static int type_measure(const char* key, AstNode* at);
 
 // A step of g_fold_stack: constant cd, or struct `type` (shown as the source
 // writes it), asked for by `via` (a sizeof or offsetof) or by name.
-static void fold_push(ConstDef* cd, const char* type, const char* shown, const char* via) {
+static void fold_push(ConstDef* cd, const char* type, const char* shown, const char* via, AstNode* asked) {
     if (g_nfold == g_fold_cap) {
         g_fold_cap = g_fold_cap ? g_fold_cap * 2 : 64;
         g_fold_stack = safe_realloc(g_fold_stack, sizeof *g_fold_stack * (size_t)g_fold_cap);
@@ -2352,6 +2353,7 @@ static void fold_push(ConstDef* cd, const char* type, const char* shown, const c
     g_fold_stack[g_nfold].type = type;
     g_fold_stack[g_nfold].shown = shown ? strdup(shown) : NULL;
     g_fold_stack[g_nfold].via = via ? strdup(via) : NULL;
+    g_fold_stack[g_nfold].asked = asked;
     g_fold_stack[g_nfold].bad = 0;
     g_nfold++;
 }
@@ -2401,19 +2403,29 @@ static char* fold_path(int k, int from, const char* closing) {
 
 // Step k is asked for again, by `at` (a sizeof or offsetof whose label is
 // closing, or a field that holds it by value): a cycle. One error, naming the
-// whole path: on the first constant in it, or else at `at`. Every step in it is
-// then bad, so its other uses say nothing more. 0, and nothing reported, when no
+// whole path: on the first constant in it, or else at `at`; a field of a generic
+// instance is the template's text, so its cycle is reported at the sizeof that
+// made the instance. Every step in it is then bad, so its other uses (a second
+// field of the instance) say nothing more. 0, and nothing reported, when no
 // constant and no sizeof is in it: a struct that holds itself by value, which
 // add_one_struct reports ("cannot lay out field").
 static int fold_cycle(int k, AstNode* at, const char* closing) {
-    int ring = g_nfold - k, from = -1, type = -1, sized = closing != NULL;
+    int ring = g_nfold - k, from = -1, type = -1, sized = closing != NULL, reported = 1;
     char* path;
     SrcFocus was;
     for (int j = k; j < g_nfold; j++) {
         if (g_fold_stack[j].cd && from < 0) from = j;
         if (j > k && g_fold_stack[j].via) sized = 1;
+        if (!g_fold_stack[j].bad) reported = 0;
     }
     if (from < 0 && !sized) return 0;
+    if (from < 0 && reported) return 1;
+    for (int j = g_nfold - 1; !closing && j > k; j--) {
+        if (g_fold_stack[j].asked) {
+            at = g_fold_stack[j].asked;
+            break;
+        }
+    }
     for (int i = 1; from >= 0 && i < ring && type < 0; i++) {
         int j = k + (from - k + i) % ring;
         if (!g_fold_stack[j].cd) type = j;
@@ -2736,7 +2748,7 @@ static void const_fold(ConstDef* cd) {
     if (cd->state != CONST_LATER) return;
     was = src_focus(cd->file, cd->text, cd->mod);
     cd->state = CONST_FOLDING;
-    fold_push(cd, NULL, NULL, NULL);
+    fold_push(cd, NULL, NULL, NULL, NULL);
     if (!cd->expr) {
         Parser sub = cd->src;
         cd->expr_at = peek_tok(&sub);
@@ -2821,36 +2833,37 @@ static int type_tok_ok(TokType t) {
            t == T_SEMI || t == T_NUM || t == T_MUT;
 }
 
-// True when `<...>` starting at p->pos is closed and the next token is `follow`.
-// A comparison (`a < b`, `a < b)`) is not a type-argument list.
-static int type_arg_follow(Parser* p, TokType follow) {
-    int i, depth;
-    if (!p || p->split_shr) return 0;
-    i = p->pos;
-    if (i >= p->count || p->tokens[i].t != T_LT) return 0;
-    depth = 0;
+// The index after the `>` that closes the `<...>` at token i, or -1 when the
+// list is not closed by type tokens: a comparison (`a < b`, `a < b)`).
+static int type_args_end(Parser* p, int i) {
+    int depth = 0;
+    if (i >= p->count || p->tokens[i].t != T_LT) return -1;
     for (; i < p->count; i++) {
         TokType t = p->tokens[i].t;
         if (t == T_LT) { depth++; continue; }
         if (t == T_GT) {
             depth--;
-            if (depth == 0)
-                return i + 1 < p->count && p->tokens[i + 1].t == follow;
-            if (depth < 0) return 0;
+            if (depth == 0) return i + 1;
+            if (depth < 0) return -1;
             continue;
         }
         if (t == T_SHR) {
-            if (depth >= 2) {
-                depth -= 2;
-                if (depth == 0)
-                    return i + 1 < p->count && p->tokens[i + 1].t == follow;
-                continue;
-            }
-            return 0;
+            if (depth < 2) return -1;
+            depth -= 2;
+            if (depth == 0) return i + 1;
+            continue;
         }
-        if (depth <= 0 || !type_tok_ok(t)) return 0;
+        if (depth <= 0 || !type_tok_ok(t)) return -1;
     }
-    return 0;
+    return -1;
+}
+
+// True when `<...>` starting at p->pos is closed and the next token is `follow`.
+static int type_arg_follow(Parser* p, TokType follow) {
+    int end;
+    if (!p || p->split_shr) return 0;
+    end = type_args_end(p, p->pos);
+    return end >= 0 && end < p->count && p->tokens[end].t == follow;
 }
 
 // `Name<...>` or `Mod::Name<...>` then `follow`. Used for sizeof(Par<i32>).
@@ -3824,16 +3837,86 @@ AstNode* parse_postfix(Parser* p) {
     return left;
 }
 
+// The source text of tokens a..b-1, for a message; one space where the source has any.
+static char* tok_text(Parser* p, int a, int b) {
+    char* s = NULL;
+    int n = 0, cap = 0;
+    buf_add(&s, &n, &cap, "");
+    for (int i = a; i < b && i < p->count; i++) {
+        Tok t = p->tokens[i];
+        if (i > a && t.s != p->tokens[i - 1].s + p->tokens[i - 1].len) buf_add(&s, &n, &cap, " ");
+        buf_add_span(&s, &n, &cap, t.s, t.len);
+    }
+    return s;
+}
+
+// The end of the operand that starts at token i: the first `)`, `]`, `,`, `;`,
+// `{`, `&&` or `||` outside its own parentheses and brackets.
+static int operand_end(Parser* p, int i) {
+    int depth = 0;
+    for (; i < p->count; i++) {
+        TokType t = p->tokens[i].t;
+        if (t == T_LPAREN || t == T_LBRACKET) depth++;
+        else if ((t == T_RPAREN || t == T_RBRACKET) && depth > 0) depth--;
+        else if (t == T_RPAREN || t == T_RBRACKET || t == T_COMMA || t == T_SEMI || t == T_LBRACE ||
+                 t == T_AND_AND || t == T_OR_OR || t == T_EOF)
+            break;
+    }
+    return i;
+}
+
+// At T of `e as T < x`, where the `<` does not open a list of types closed by
+// `>`: `T < x` reads as a generic type (Box<i64>), never as a comparison.
+// T is a name, `mod::Name` or a pointer to one. Returns the index of that `<`, or 0.
+static int cast_compare_at(Parser* p) {
+    int i = p->pos;
+    while (i < p->count &&
+           (p->tokens[i].t == T_STAR || p->tokens[i].t == T_MUT || tok_word(p->tokens[i], "volatile")))
+        i++;
+    if (i >= p->count || p->tokens[i].t != T_IDENT) return 0;
+    i++;
+    if (i + 1 < p->count && p->tokens[i].t == T_COLONCOLON && p->tokens[i + 1].t == T_IDENT) i += 2;
+    if (i >= p->count || p->tokens[i].t != T_LT || type_args_end(p, i) >= 0) return 0;
+    return i;
+}
+
+// `e as T < x` (finding 73): one error with the parentheses that make it the
+// comparison. T is read with the `<` hidden from parse_type (an end of file for
+// that one call), so the rest parses as the comparison and nothing more is
+// reported. first is e's first token, as_at the `as`.
+static TypeSpec refuse_cast_compare(Parser* p, int first, int as_at, int lt) {
+    TypeSpec spec;
+    Tok less = p->tokens[lt];
+    int end = operand_end(p, lt + 1);
+    char* e = tok_text(p, first, as_at);
+    char* t = tok_text(p, p->pos, lt);
+    char* x = tok_text(p, lt + 1, end);
+    diag_error(p->tokens[lt].line, p->tokens[lt].col,
+               "'%s < %s' after 'as' reads as a generic type; write '(%s as %s) < %s' to compare the "
+               "cast value",
+               t, x, e, t, x);
+    free(e);
+    free(t);
+    free(x);
+    p->tokens[lt].t = T_EOF;
+    spec = parse_type(p);
+    p->tokens[lt] = less;
+    return spec;
+}
+
 // `as` is a contextual postfix word, not a keyword (a variable may be named as).
 // It binds looser than unary `&`/`*` and postfix `[]` `.` `->`, and tighter
 // than `*` `/` `+`, so `&e as *u8` is `(&e) as *u8` and `1 + 2 as u8` is `1 + (2 as u8)`.
 AstNode* parse_cast(Parser* p) {
+    int first = p->pos;
     AstNode* left = parse_postfix(p);
     while (peek_word(p, "as")) {
+        int as_at = p->pos, lt;
         advance_tok(p);
         if (!at_type_start(p)) error_expected_type(p);
         Tok at = peek_tok(p);
-        TypeSpec spec = parse_type(p);
+        lt = cast_compare_at(p);
+        TypeSpec spec = lt ? refuse_cast_compare(p, first, as_at, lt) : parse_type(p);
         // Before 0.45.10 `x as [u8; 4]` compiled as `x as u8`.
         if (spec.is_array && !spec.bad)
             diag_refusal(at.line, at.col,
@@ -4734,7 +4817,7 @@ AstNode* parse_struct_def(Parser* p, const char* via) {
     tparse_bind(struct_def);
     // A length of a field that takes this struct's size is a cycle (fold_cycle).
     shown = struct_shown(struct_def);
-    fold_push(NULL, link_sym(g_file_mod, struct_def->name), shown, via);
+    fold_push(NULL, link_sym(g_file_mod, struct_def->name), shown, via, NULL);
     free(shown);
 
     expect(p, T_LBRACE);
@@ -8214,9 +8297,8 @@ static void trunc_rax_node(Codegen* cg, AstNode* n) {
 // is marked (widen_bits/widen_sg), and ty_binop answers the destination type
 // for it, so the existing truncation sites mask to that width: nothing for
 // 64 bits, the destination width for a narrower one (`let w: u32 = a + b`
-// with u8 operands is a u32 sum). A non-volatile `*p` is a 64-bit load whose
-// type is the pointee, so a narrow `*p` operand is first cut to its own
-// type (`as u8`): its value is the pointee's, not the 8 bytes read.
+// with u8 operands is a u32 sum). An operand, `*p` among them, already holds
+// the value of its type (0.45.14: `*p` reads the pointee's width and sign).
 // Comparisons, calls, casts, indexes and fields are operands and are not entered.
 static int is_arith_node(AstNode* e) {
     if (!e || e->child_count < 1) return 0;
@@ -8232,22 +8314,8 @@ static void widen_arith(Codegen* cg, AstNode* e, int dbits, int dsg) {
         e->widen_sg = dsg;
     }
     int shift = e->type == AST_BINOP && (!strcmp(e->op, "<<") || !strcmp(e->op, ">>"));
-    for (int i = 0; i < e->child_count && !(shift && i > 0); i++) {
-        AstNode* c = e->children[i];
-        if (is_arith_node(c)) { widen_arith(cg, c, dbits, dsg); continue; }
-        if (!c || c->type != AST_DEREF) continue;
-        VTy ct = expr_ty(cg, c);
-        if (ct.kind != VK_INT || ct.lit || ct.bits >= 64 || ct.bits >= dbits) continue;
-        AstNode* cast = ast_new(AST_CAST);
-        cast->line = c->line;
-        cast->col = c->col;
-        cast->value = strdup(ct.bits <= 8 ? (ct.sg ? "i8" : "u8") : ct.bits <= 16 ? (ct.sg ? "i16" : "u16")
-                                                                                    : (ct.sg ? "i32" : "u32"));
-        cast->children = malloc(sizeof(AstNode*));
-        cast->children[0] = c;
-        cast->child_count = 1;
-        e->children[i] = cast;
-    }
+    for (int i = 0; i < e->child_count && !(shift && i > 0); i++)
+        widen_arith(cg, e->children[i], dbits, dsg);
 }
 
 // Mark e, the value given to a destination of bits/sg, when that is wider.
@@ -8827,7 +8895,7 @@ static const char* g_mono_extern[MAX_MONO];
 static int g_nextern = 0;
 
 static void ast_insert(AstNode* p, int at, AstNode* c);
-static int struct_measure(AstNode* def, const char* via);
+static int struct_measure(AstNode* def, AstNode* at, const char* via);
 static void add_one_enum(AstNode* def);
 static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
                              const char* file, int line, int col, int missing_bad);
@@ -9340,7 +9408,7 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
     g_made_struct++;
     if (tt) {
         if (prog) ast_add(prog, inst);
-        struct_measure(inst, NULL);
+        struct_measure(inst, NULL, NULL);
     } else if (g_npending < MAX_MONO) {
         g_pending[g_npending++] = inst;
     } else {
@@ -14651,40 +14719,6 @@ static void gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src, int init)
     emit_copy_mem(cg, "rcx", "rbx", sty && sty->size > 0 ? sty->size : 0);
 }
 
-// *volatile T: width and signedness of one pointee access. 0 if not volatile.
-static int volatile_pointee_info(Codegen* cg, AstNode* p, int* sz, int* sg) {
-    if (p && p->type == AST_CALL) {
-        // `*mem(8)`: a call that returns `*volatile T` reads T, volatile.
-        PtrAcc a;
-        if (!ptr_expr_access(cg, p, &a) || !a.vol) return 0;
-        if (a.rec) { *sz = a.sz > 8 ? 8 : a.sz; *sg = 0; return 1; }
-        *sz = a.sz;
-        *sg = (a.tn[0] == 'i');
-        return 1;
-    }
-    if (!p || p->type != AST_IDENT || !p->name) return 0;
-    const char* tn = NULL;
-    int vp = 0;
-    Symbol* s = symtab_lookup_symbol(cg->symtab, p->name);
-    if (s && s->is_pointer && s->volatile_pointee) {
-        vp = 1;
-        tn = s->type_name ? strip_star(s->type_name) : NULL;
-    } else if (!s) {
-        GlobalVar* g = global_symtab_lookup(cg->global_symtab, p->name);
-        if (g && g->is_pointer && g->volatile_pointee) {
-            vp = 1;
-            tn = g->pointee_type;
-        }
-    }
-    if (!vp || !tn) return 0;
-    StructType* rec = typetab_lookup(cg->types, (char*)tn);
-    if (rec && rec->size > 8) { *sz = 8; *sg = 0; return 1; }
-    if (rec && rec->size > 0) { *sz = rec->size; *sg = 0; return 1; }
-    *sz = type_size(tn);
-    *sg = (tn[0] == 'i');
-    return 1;
-}
-
 // A value that can be computed into rbx/rcx without touching rax or the stack.
 // The right child of a binary op has to be a leaf: two registers, no third.
 static int rbx_leaf(Codegen* cg, AstNode* n) {
@@ -15577,21 +15611,64 @@ static void emit_acc_store(Codegen* cg, const char* mem, int size, int line, int
     else emit(cg, "    mov [%s], rax\n", mem);
 }
 
-static void emit_acc_load(Codegen* cg, const char* mem, int size, int line, int col) {
-    if (size >= 8 && legacy_bits()) {
+// `size` bytes at mem into the accumulator, sign-extended when is_signed, with
+// the volatile mark: emit_sized_load_mark in 64-bit code; eax in bits 16/32,
+// where there is no 8-byte load.
+static void emit_acc_load(Codegen* cg, const char* mem, int size, int is_signed, int vol, int line, int col) {
+    const char* ext = is_signed ? "movsx" : "movzx";
+    const char* m = vol ? "  ; volatile" : "";
+    if (!legacy_bits()) {
+        emit_sized_load_mark(cg, mem, size, is_signed, vol);
+        return;
+    }
+    if (size >= 8) {
         diag_error(line, col, "an 8-byte load is not available in bits %d", g_fn_bits);
         return;
     }
-    if (size <= 1) {
-        if (legacy_bits()) emit(cg, "    movzx eax, byte [%s]\n", mem);
-        else emit(cg, "    movzx rax, byte [%s]\n", mem);
-    } else if (size == 2) {
-        if (legacy_bits()) emit(cg, "    movzx eax, word [%s]\n", mem);
-        else emit(cg, "    movzx rax, word [%s]\n", mem);
-    } else if (size == 4) {
-        emit(cg, "    mov eax, [%s]\n", mem);
+    if (size <= 1) emit(cg, "    %s eax, byte [%s]%s\n", ext, mem, m);
+    else if (size == 2) emit(cg, "    %s eax, word [%s]%s\n", ext, mem, m);
+    else emit(cg, "    mov eax, [%s]%s\n", mem, m);
+}
+
+// Width, sign and volatile mark of the load `*addr` (0.45.14): the pointee's,
+// as for an element, whatever gives the pointer (a name, `p + k`, a call, a
+// cast, `*pp`). A pointer, a 64-bit pointee, a struct and an address with no
+// pointer type (an integer, a register) read 8 bytes; a volatile struct reads
+// its size, up to 8. In bits 16/32 a register holds 4 bytes, the widest load,
+// except through a cast to an 8-byte pointee, which emit_acc_load refuses.
+static void deref_width(Codegen* cg, AstNode* addr, int* sz, int* sg, int* vol) {
+    PtrAcc a;
+    int cast_sz = 0;
+    *sz = 8;
+    *sg = 0;
+    *vol = 0;
+    if (ptr_expr_access(cg, addr, &a)) {
+        *vol = a.vol;
+        if (!a.rec || a.vol) *sz = a.sz > 8 ? 8 : a.sz;
+        if (!a.rec) *sg = int_signed(a.tn);
+    }
+    if (legacy_bits() && *sz > 4 && !cast_pointee_size(addr, &cast_sz)) *sz = 4;
+}
+
+// *addr as a value. A constant address that does not fit in disp32 goes
+// through rax; `*(rbp + 136)` and `*(0x1000 as *u32)` are one memory operand.
+static void gen_deref_load(Codegen* cg, AstNode* n) {
+    AstNode* addr = n->children[0];
+    int sz, sg, vol;
+    char mem[80];
+    long long wide_v = 0;
+    int wide = abs_addr_wide(addr, &wide_v);
+    deref_width(cg, addr, &sz, &sg, &vol);
+    if (wide < 0) {
+        emit(cg, "    xor rax, rax\n");
+    } else if (wide) {
+        emit(cg, "    mov rax, 0x%llX\n", (unsigned long long)wide_v);
+        emit_acc_load(cg, "rax", sz, sg, vol, n->line, n->col);
+    } else if (mem_operand(addr, mem, sizeof mem)) {
+        emit_acc_load(cg, mem, sz, sg, vol, n->line, n->col);
     } else {
-        emit(cg, "    mov rax, [%s]\n", mem);
+        gen_expr(cg, addr);
+        emit_acc_load(cg, legacy_bits() ? "eax" : "rax", sz, sg, vol, n->line, n->col);
     }
 }
 
@@ -16982,33 +17059,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
     } else if (n->type == AST_ADDR_OF) {
         gen_addr_of(cg, n);
     } else if (n->type == AST_DEREF) {
-        // Dereference: *ptr. A non-volatile pointer stays a 64-bit load.
-        // *volatile T loads the pointee's real width and is never folded.
-        // `*(rbp + 136)` and `*(0x1000 as *u32)` are one memory operand.
-        int vsz = 8, vsg = 0;
-        int vpo = n->child_count > 0 && volatile_pointee_info(cg, n->children[0], &vsz, &vsg);
-        char mem[80];
-        long long wide_v = 0;
-        int wide = (!vpo && n->child_count > 0) ? abs_addr_wide(n->children[0], &wide_v) : 0;
-        if (wide < 0) {
-            emit(cg, "    xor rax, rax\n");
-        } else if (wide) {
-            // The address does not fit in disp32: the full constant goes in rax
-            // and the load reads [rax] at the width of the cast.
-            int sz = 8;
-            cast_pointee_size(n->children[0], &sz);
-            emit(cg, "    mov rax, 0x%llX\n", (unsigned long long)wide_v);
-            emit_acc_load(cg, "rax", sz, n->line, n->col);
-        } else if (!vpo && n->child_count > 0 && mem_operand(n->children[0], mem, sizeof mem)) {
-            int sz = legacy_bits() ? 4 : 8;
-            cast_pointee_size(n->children[0], &sz);
-            emit_acc_load(cg, mem, sz, n->line, n->col);
-        } else {
-            gen_expr(cg, n->children[0]);
-            if (vpo) emit_sized_load_mark(cg, "rax", vsz, vsg, 1);
-            else if (legacy_bits()) emit(cg, "    mov eax, [eax]\n");
-            else emit(cg, "    mov rax, [rax]\n");
-        }
+        gen_deref_load(cg, n);
     } else if (n->type == AST_UNARY) {
         // Unary operators: '-' (negation) and '!' (logical NOT)
         if (n->children && n->child_count > 0) {
@@ -24333,7 +24384,7 @@ static int instance_now(const char* app, AstNode* at, const char* via) {
     int errors = g_error_count;
     char* shown = type_shown(app);
     AstNode* def;
-    fold_push(NULL, app, shown, via);
+    fold_push(NULL, app, shown, via, via ? at : NULL);
     free(shown);
     mangled_read(app, 0, (int)strlen(app), 0);
     if (fold_pop()) return CONST_USES_BAD;
@@ -24342,13 +24393,14 @@ static int instance_now(const char* app, AstNode* at, const char* via) {
     g_npending = 0;
     if (g_error_count > errors) return CONST_USES_BAD;
     def = type_def(app, NULL);
-    return def ? struct_measure(def, via) : 1;
+    return def ? struct_measure(def, at, via) : 1;
 }
 
 // Lays out def (see type_measure) inside its step of g_fold_stack: first the
 // types its fields hold by value, then its own fields (add_one_struct). A
-// generic has no layout of its own.
-static int struct_measure(AstNode* def, const char* via) {
+// generic has no layout of its own. at: the sizeof or offsetof (via) or the
+// field that asks for it, or NULL.
+static int struct_measure(AstNode* def, AstNode* at, const char* via) {
     const char* key = struct_link_of(def);
     SrcFocus was = src_focus(g_src_file, g_src_text, g_file_mod);
     StructType* st;
@@ -24356,7 +24408,7 @@ static int struct_measure(AstNode* def, const char* via) {
         add_one_enum(def);
     } else if (def->ntparams == 0 && !typetab_lookup(g_types_ref, (char*)key)) {
         char* shown = struct_shown(def);
-        fold_push(NULL, key, shown, via);
+        fold_push(NULL, key, shown, via, via && def->inst_disp ? at : NULL);
         free(shown);
         for (int j = 0; j < def->child_count; j++) {
             AstNode* f = def->children[j];
@@ -24399,7 +24451,7 @@ static int type_measure(const char* key, AstNode* at) {
     if (k >= 0)
         r = fold_cycle(k, at, via) ? CONST_USES_BAD : 1;
     else if ((def = type_def(key, via)) != NULL)
-        r = struct_measure(def, via);
+        r = struct_measure(def, at, via);
     else if (strchr(key, '$') && at)
         r = instance_now(key, at, via);
     free(via);
@@ -24413,7 +24465,7 @@ void build_type_table(AstNode* ast) {
     if (!ast) return;
     for (int i = 0; i < ast->child_count; i++)
         if (ast->children[i] && ast->children[i]->type == AST_STRUCT_DEF)
-            struct_measure(ast->children[i], NULL);
+            struct_measure(ast->children[i], NULL, NULL);
 }
 
 // A call to section_start/section_end is compiled inside gen_func, which is

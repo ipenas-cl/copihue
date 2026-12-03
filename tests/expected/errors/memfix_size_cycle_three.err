@@ -1,0 +1,4 @@
+tests/errors/memfix_size_cycle_three.lap:6:15: error: the size of 'Node' depends on itself: Node -> sizeof(Sorted<Node>) -> Sorted<Node> -> Node; write one of the lengths as a number
+      6 |     pad: [u8; sizeof(Sorted<Node>)],
+        |               ^
+1 error, compilation failed
