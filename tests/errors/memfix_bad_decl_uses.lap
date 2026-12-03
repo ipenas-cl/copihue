@@ -1,0 +1,37 @@
+// One error per cause (0.45.11): a declaration whose type is refused (a local, a global, a field,
+// a parameter, a pointer to an array, a cast to one, an array return) is one error, and its uses
+// (an index, a store, a field, an argument, a call of it) report nothing more. The two parameters
+// of pair are one declaration, and so are the type and the cast of p. 6 errors, one per
+// declaration. With 0.45.10: 20 (each use added "cannot index this expression", "the assignment
+// target is not assignable", "argument 1 of 'take': expected *i64, found i64", and the second
+// *[i64; 3] of pair and of p its own).
+struct S { m: [[i64; 3]; 2], k: i64, }
+
+let g: [[i64; 3]; 2];
+
+fn take(x: *i64) -> i64 { return x[0]; }
+
+fn pair(a: *[i64; 3], b: *[i64; 3]) -> i64 { return a[0] + b[1] + a[1][2]; }
+
+fn row() -> [i64; 3] { return 0; }
+
+fn main() -> i32 {
+    let s: S;
+    let n: [[i64; 3]; 2];
+    let a: [i64; 3];
+    let p: *[i64; 3] = &a as *[i64; 3];
+    g[1][2] = 4;
+    print_int(g[1][2]);
+    s.m[0][1] = 3;
+    print_int(s.m[0][1]);
+    n[1][2] = 5;
+    print_int(n[1][2]);
+    take(n[1]);
+    take(g[0]);
+    take(s.m[1]);
+    p[1][0] = 2;
+    print_int(p[1][0]);
+    print_int(row()[1]);
+    print_int(pair(&a, &a) + s.k);
+    return 0;
+}

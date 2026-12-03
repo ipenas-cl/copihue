@@ -1,0 +1,18 @@
+// One error per cause, not fewer (0.45.11): a use of a refused declaration says nothing about the
+// declaration again, but an error of its own (an undeclared name, a call of an unknown function,
+// another type) is still reported; and two declarations with the same refused type are an error
+// each. 6 errors: the two declarations of n and m, the cast of q, then 'zz', 'nowhere' and the
+// argument of take. With 0.45.10 also 6, but other ones: the stores into n and m were "not
+// assignable" and 'zz' and 'nowhere' were never looked at.
+fn take(x: *i64) -> i64 { return x[0]; }
+
+fn main() -> i32 {
+    let n: [[i64; 3]; 2];
+    let m: [[i64; 3]; 2];
+    let k: *u8 = 0;
+    let q: i64 = k as *[u8; 4] as i64;
+    n[1][2] = zz;
+    m[0][1] = nowhere() + n[0][0];
+    take(k);
+    return 0;
+}

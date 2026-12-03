@@ -238,6 +238,7 @@ typedef struct StructField {
     int is_volatile;      // Reloaded/stored on every access; never folded or hoisted
     int align;            // Alignment applied to this field (1, 2, 4, 8, or an explicit align)
     int is_slice;         // []T or str (0.45.0): 16 bytes, pointer then i64 length. type_name is "[]T"
+    int bad;              // its declaration's type was refused (AF_BAD): a use reports nothing more
 } StructField;
 
 typedef struct StructType {
@@ -354,7 +355,9 @@ typedef struct AstNode {
 #define AF_TAIL_ACC 262144 // return is `expr + self(...)` turned into acc + jmp
 #define AF_FOLDED   524288 // a number the parser folded from an expression (-O1 and up)
 #define AF_MS64    1048576 // ms64 fn, or a let/param of type `ms64 fn`: Microsoft x64 convention
-#define AF_BAD_CONST 2097152 // a use of a constant whose value is an error, already reported
+#define AF_BAD     2097152 // its error is already reported; what uses it reports nothing more:
+                           // a use of a constant whose value is an error, or a declaration
+                           // (let, global, field, parameter, function, cast) whose type was refused
 #define AF_CONST_LATER 4194304 // a use of a constant whose value waits for a type (const_use)
 
 // Symbol table
@@ -378,6 +381,7 @@ typedef struct {
     int drop_kind;        // 0 none, 1 own *T (free the pointer), 2 vec (free the buffer)
     int ms64;             // `ms64 fn` variable: a call through it uses the Microsoft x64 convention
     int frame_view;       // []T that may view this frame: a local array, a local vec, &local (0.45.0)
+    int bad;              // its declaration's type was refused (AF_BAD): a use reports nothing more
 } Symbol;
 
 #define MAX_BLOCK_SCOPE 64
@@ -419,6 +423,7 @@ typedef struct {
     const char* mod;    // Defining module. NULL is the flat namespace
     int is_pub;         // 1 if the source said `pub`
     int ms64;           // `ms64 fn` global: a call through it uses the Microsoft x64 convention
+    int bad;            // its declaration's type was refused (AF_BAD): a use reports nothing more
 } GlobalVar;
 
 typedef struct {
@@ -1186,6 +1191,7 @@ int symtab_add(SymbolTable* st, char* name, int size) {
     st->symbols[st->count - 1].drop_kind = 0;
     st->symbols[st->count - 1].ms64 = 0;
     st->symbols[st->count - 1].frame_view = 0;
+    st->symbols[st->count - 1].bad = 0;
     symbol_assign_reg(&st->symbols[st->count - 1]);
     return -st->stack_size;
 }
@@ -1212,6 +1218,7 @@ int symtab_add_struct(SymbolTable* st, char* name, char* type_name, int size_byt
     st->symbols[st->count - 1].drop_kind = 0;
     st->symbols[st->count - 1].ms64 = 0;
     st->symbols[st->count - 1].frame_view = 0;
+    st->symbols[st->count - 1].bad = 0;
     symbol_assign_reg(&st->symbols[st->count - 1]);
     return -st->stack_size;
 }
@@ -1273,6 +1280,7 @@ int symtab_add_pointer(SymbolTable* st, char* name) {
     st->symbols[st->count - 1].drop_kind = 0;
     st->symbols[st->count - 1].ms64 = 0;
     st->symbols[st->count - 1].frame_view = 0;
+    st->symbols[st->count - 1].bad = 0;
     symbol_assign_reg(&st->symbols[st->count - 1]);
     return -st->stack_size;
 }
@@ -1397,6 +1405,7 @@ void global_symtab_add_full(GlobalSymbolTable* gst, char* name, char* type_name,
     gv->mod = NULL;
     gv->is_pub = 0;
     gv->ms64 = 0;
+    gv->bad = 0;
     gv->pointee_type = is_pointer ? strdup(type_name) : NULL;
 
     // Calculate size
@@ -1722,7 +1731,7 @@ void expect(Parser* p, TokType t) {
 
 // Check if both operands are compile-time constants
 int can_fold_constants(AstNode* left, AstNode* right) {
-    if (!left || !right || ((left->flags | right->flags) & AF_BAD_CONST)) return 0;
+    if (!left || !right || ((left->flags | right->flags) & AF_BAD)) return 0;
     return (left->type == AST_NUMBER && right->type == AST_NUMBER);
 }
 
@@ -1786,6 +1795,39 @@ static int g_ms64_ok;
 // Set by a parameter just before parse_type: it refuses any array with its own message,
 // so an array of arrays there is not named a second time.
 static int g_array_refused;
+
+// The type refusals of the declaration being read (a statement, an item, a field
+// of a struct): the same refused type written twice in it (`let p: *[i64; 3] =
+// &a as *[i64; 3];`) is one error, at the first (0.45.11). Two declarations
+// still give one each.
+#define MAX_REFUSALS 32
+static char* g_refusals[MAX_REFUSALS];
+static int g_nrefusals = 0;
+static int g_refusal_base = 0;
+
+static int refusal_scope(void) {
+    int was = g_refusal_base;
+    g_refusal_base = g_nrefusals;
+    return was;
+}
+
+static void refusal_scope_end(int was) {
+    while (g_nrefusals > g_refusal_base) free(g_refusals[--g_nrefusals]);
+    g_refusal_base = was;
+}
+
+static void diag_refusal(int line, int col, const char* fmt, ...) {
+    char msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    for (int i = g_refusal_base; i < g_nrefusals; i++)
+        if (!strcmp(g_refusals[i], msg)) return;
+    if (g_nrefusals < MAX_REFUSALS) g_refusals[g_nrefusals++] = strdup(msg);
+    diag_error(line, col, "%s", msg);
+}
+
 static int peek_word(Parser* p, const char* s);
 static int at_type_start(Parser* p);
 static char* type_spec_name(TypeSpec s);
@@ -2360,7 +2402,7 @@ static int const_eval(AstNode* n, long long* out, AstNode** stop) {
     int r, bits = 64, sg = 1;
     if (!n) return 0;
     if (n->flags & AF_CONST_LATER) return const_later_value(n, out, stop);
-    if (n->flags & AF_BAD_CONST) return CONST_USES_BAD;
+    if (n->flags & AF_BAD) return CONST_USES_BAD;
     switch (n->type) {
     case AST_NUMBER:
         if (!n->value) break;
@@ -2634,7 +2676,7 @@ static void const_fold(ConstDef* cd) {
     src_focus(was.file, was.text, was.mod);
 }
 
-// Node n becomes the number constant cd stands for, marked AF_BAD_CONST when
+// Node n becomes the number constant cd stands for, marked AF_BAD when
 // its value is an error, so what uses it (an array length, another constant, an
 // index) does not report a second one.
 static void const_number(AstNode* n, ConstDef* cd) {
@@ -2643,7 +2685,7 @@ static void const_number(AstNode* n, ConstDef* cd) {
     n->type = AST_NUMBER;
     n->value = strdup(nb);
     n->flags &= ~AF_CONST_LATER;
-    if (cd->state != CONST_OK) n->flags |= AF_BAD_CONST;
+    if (cd->state != CONST_OK) n->flags |= AF_BAD;
 }
 
 // A use of constant cd at t: its number; or, while its value waits for the size
@@ -3670,7 +3712,7 @@ AstNode* parse_cast(Parser* p) {
         TypeSpec spec = parse_type(p);
         // Before 0.45.10 `x as [u8; 4]` compiled as `x as u8`.
         if (spec.is_array && !spec.bad)
-            diag_error(at.line, at.col,
+            diag_refusal(at.line, at.col,
                        "a cast to an array ([%s; %d]) is not supported; cast to a pointer to its "
                        "element (as *%s) and index it",
                        spec.base_type ? spec.base_type : "i64", spec.array_count,
@@ -3678,6 +3720,7 @@ AstNode* parse_cast(Parser* p) {
         AstNode* cast = ast_new(AST_CAST);
         cast->value = spec.base_type;
         cast->is_pointer = spec.is_pointer | (spec.is_mutable << 1) | (spec.is_volatile << 2);
+        if (spec.bad || spec.is_array) cast->flags |= AF_BAD;
         ast_add(cast, left);
         left = cast;
     }
@@ -4007,7 +4050,7 @@ static const char* not_place_reason(AstNode* e) {
     }
 }
 
-AstNode* parse_stmt(Parser* p) {
+static AstNode* parse_stmt_body(Parser* p) {
     if (peek_word(p, "align") && peek_tok_at(p, 1, T_LPAREN)) {
         Tok kw = peek_tok(p);
         diag_error(kw.line, kw.col, "align() applies to a struct, a field, or a global");
@@ -4055,6 +4098,7 @@ AstNode* parse_stmt(Parser* p) {
             // For arrays, mark as array in struct_type field
             if (spec.is_own) let->flags |= AF_OWN;
             if (spec.is_ms64) let->flags |= AF_MS64;
+            if (spec.bad) let->flags |= AF_BAD;
             if (spec.is_slice) {
                 let->struct_type = strdup("__slice__");
             } else if (spec.is_vec) {
@@ -4391,6 +4435,14 @@ AstNode* parse_stmt(Parser* p) {
     return expr;
 }
 
+// One statement, with its own refusal scope (diag_refusal).
+AstNode* parse_stmt(Parser* p) {
+    int was = refusal_scope();
+    AstNode* s = parse_stmt_body(p);
+    refusal_scope_end(was);
+    return s;
+}
+
 AstNode* parse_block(Parser* p) {
     expect(p, T_LBRACE);
     AstNode* block = ast_new(AST_BLOCK);
@@ -4538,11 +4590,15 @@ AstNode* parse_struct_def(Parser* p) {
     g_open_fold = g_nfold;
 
     expect(p, T_LBRACE);
+    int field_scope = refusal_scope();
     while (!check_tok(p, T_RBRACE)) {
         // `volatile name: T` mirrors `let volatile`. A field literally named
         // volatile is still `volatile: T` (the next token is ':', not a name).
         int field_vol = 0;
-        int field_align = parse_align_prefix(p);
+        int field_align;
+        refusal_scope_end(field_scope);   // each field is its own declaration
+        field_scope = refusal_scope();
+        field_align = parse_align_prefix(p);
         if (peek_word(p, "volatile") && peek_tok_at(p, 1, T_IDENT)) {
             advance_tok(p);
             field_vol = 1;
@@ -4583,12 +4639,14 @@ AstNode* parse_struct_def(Parser* p) {
         // made [u8; 16] occupy one byte and the compiler still exit 0.
         if (field_type.is_array) field->struct_type = strdup("__array__");
         if (field_vol) field->flags |= AF_VOLATILE;
+        if (field_type.bad) field->flags |= AF_BAD;
         field->align = field_align;
         ast_add(struct_def, field);
 
         if (!check_tok(p, T_RBRACE)) expect(p, T_COMMA);
     }
     expect(p, T_RBRACE);
+    refusal_scope_end(field_scope);
     tparse_restore(saved_tp, saved_tpn);
     g_open_struct = saved_open;
     g_open_fold = saved_open_fold;
@@ -4640,12 +4698,12 @@ static TypeSpec refuse_array_of_arrays(Tok at, TypeSpec inner, int n) {
     const char* e = inner.base_type ? inner.base_type : "i64";
     long long total = (long long)inner.array_count * n;
     if (!inner.bad && total == 0)
-        diag_error(at.line, at.col,
+        diag_refusal(at.line, at.col,
                    "an array of arrays ([[%s; %d]; %d]) is not supported, and this one has no "
                    "elements; declare one array with a length of at least 1 ([%s; N])",
                    e, inner.array_count, n, e);
     else if (!inner.bad)
-        diag_error(at.line, at.col,
+        diag_refusal(at.line, at.col,
                    "an array of arrays ([[%s; %d]; %d]) is not supported; use one array of %lld "
                    "elements ([%s; %lld]) and index it as a[i * %d + j], or an array of structs "
                    "(struct Row { c: [%s; %d] } and [Row; %d], then a[i].c[j])",
@@ -4663,7 +4721,7 @@ static TypeSpec refuse_array_of_arrays(Tok at, TypeSpec inner, int n) {
 static void refuse_array_return(Tok at, TypeSpec spec) {
     const char* e = spec.base_type ? spec.base_type : "i64";
     if (spec.bad) return;
-    diag_error(at.line, at.col,
+    diag_refusal(at.line, at.col,
                "a function cannot return an array ([%s; %d]); return a struct with an [%s; %d] "
                "field (struct R { a: [%s; %d] } and fn g() -> R), or take a pointer from the "
                "caller (fn g(out: *%s)) and fill it",
@@ -4745,7 +4803,7 @@ TypeSpec parse_type(Parser* p) {
             // p[i] steps over one element, not over the array: *[T; N] would be *T
             // with N dropped.
             if (!inner.bad)
-                diag_error(at.line, at.col,
+                diag_refusal(at.line, at.col,
                            "a pointer to an array (*[%s; %d]) is not supported; use *%s, which "
                            "points to the first element and indexes the others (p[i]), or a "
                            "slice ([]%s) to keep the length",
@@ -4871,6 +4929,7 @@ AstNode* parse_global_var(Parser* p) {
             spec.is_pointer = 0;
         }
         if (spec.is_ms64) global_var->flags |= AF_MS64;
+        if (spec.bad) global_var->flags |= AF_BAD;
         global_var->value = spec.base_type;          // Base type
         global_var->array_size = spec.array_count;   // Array count
         global_var->is_pointer = spec.is_pointer | (spec.is_mutable << 1) | (spec.is_volatile << 2);
@@ -4922,14 +4981,16 @@ AstNode* parse_func(Parser* p) {
                     par->value = spec.base_type;
                 } else {
                     if (!spec.bad)
-                        diag_error(param.line, param.col,
+                        diag_refusal(param.line, param.col,
                                    "an array parameter is a pointer or a slice; use *T or []T");
                     par->value = spec.base_type;
+                    par->flags |= AF_BAD;
                 }
             } else if (check_tok(p, T_STAR)) {
                 TypeSpec spec = parse_type(p);
                 par->is_pointer = spec.is_pointer | (spec.is_mutable << 1) | (spec.is_volatile << 2);
                 par->value = spec.base_type;
+                if (spec.bad) par->flags |= AF_BAD;
             } else if (check_tok(p, T_IDENT)) {
                 int owner = (peek_word(p, "own") && peek_tok_at(p, 1, T_STAR)) ||
                             (peek_word(p, "vec") && (peek_tok_at(p, 1, T_STAR) ||
@@ -4966,9 +5027,10 @@ AstNode* parse_func(Parser* p) {
                                           (spec.is_volatile << 2);
                         par->value = spec.base_type ? spec.base_type : strdup("i64");
                     } else if (spec.is_array) {
-                        diag_error(param.line, param.col,
+                        diag_refusal(param.line, param.col,
                                    "an array parameter is a pointer or a slice; use *T or []T");
                         par->value = spec.base_type ? spec.base_type : strdup("i64");
+                        par->flags |= AF_BAD;
                     } else if (spec.is_pointer) {
                         par->is_pointer = spec.is_pointer | (spec.is_mutable << 1) |
                                           (spec.is_volatile << 2);
@@ -4999,6 +5061,7 @@ AstNode* parse_func(Parser* p) {
         TypeSpec spec = parse_type(p);
         if (spec.is_vec)
             diag_error(name.line, name.col, "a vec cannot be returned");
+        if (spec.bad || spec.is_array) func->flags |= AF_BAD;
         if (spec.is_array) {
             refuse_array_return(at, spec);   // the value stays i64 (below): `return` adds nothing
         } else if (spec.is_slice) {
@@ -6170,7 +6233,7 @@ static void const_prescan(Tok* toks, int count, const char* file, const char* te
     }
 }
 
-static void parse_top_item(Parser* p, AstNode* prog) {
+static void parse_top_item_body(Parser* p, AstNode* prog) {
     int item_align = 0;
     g_item_pub = 0;
     // Contextual words, so `syscall(...)` and a variable named `packed` still parse.
@@ -6268,6 +6331,13 @@ static void parse_top_item(Parser* p, AstNode* prog) {
         set_fn_align(fn, item_align);
         add_top(prog, fn);
     }
+}
+
+// One item, with its own refusal scope (diag_refusal).
+static void parse_top_item(Parser* p, AstNode* prog) {
+    int was = refusal_scope();
+    parse_top_item_body(p, prog);
+    refusal_scope_end(was);
 }
 
 static void parse_into(Parser* p, AstNode* prog) {
@@ -7113,8 +7183,51 @@ static int block_has_return(AstNode* n) {
     return 0;
 }
 
+// e is a use of something whose declaration's type was refused (AF_BAD): a
+// local, a global, a field, a call of such a function, or a cast to such a
+// type, or an index, a field, a dereference or an address of one. That error is
+// reported at the declaration; what this use gets wrong follows from it, so it
+// is not reported again (0.45.11). A use of anything else still is.
+static int rests_on_bad(Codegen* cg, AstNode* e) {
+    if (g_error_count == 0) return 0;   // every refusal is an error: nothing is bad yet
+    for (int depth = 0; e && depth < 64; depth++) {
+        if (e->flags & AF_BAD) return 1;
+        switch (e->type) {
+        case AST_IDENT: {
+            Symbol* s = !e->qual && e->name && cg->symtab ? symtab_lookup_symbol(cg->symtab, e->name) : NULL;
+            GlobalVar* g = !s && e->name && cg->global_symtab
+                               ? global_symtab_lookup(cg->global_symtab, e->name) : NULL;
+            return (s && s->bad) || (g && g->bad);
+        }
+        case AST_CALL:
+            for (int i = 0; e->name && cg->program && i < cg->program->child_count; i++) {
+                AstNode* fn = cg->program->children[i];
+                if (fn->type == AST_FUNCTION && (fn->flags & AF_BAD) && fn->name &&
+                    (!strcmp(fn->name, e->name) || !strcmp(func_nasm(fn), e->name)))
+                    return 1;
+            }
+            return 0;
+        case AST_FIELD_ACCESS: {
+            StructField* f = access_field(cg, e);
+            if (f && f->bad) return 1;
+            break;
+        }
+        case AST_INDEX:
+        case AST_DEREF:
+        case AST_ADDR_OF:
+        case AST_CAST:
+            break;
+        default:
+            return 0;
+        }
+        e = e->child_count > 0 ? e->children[0] : NULL;
+    }
+    return 0;
+}
+
 static VTy expr_ty(Codegen* cg, AstNode* n) {
     if (!n) return ty_unk();
+    if (rests_on_bad(cg, n)) return ty_unk();
     if (n->line) { g_use_line = n->line; g_use_col = n->col; }
     if (n->type == AST_NUMBER) return ty_lit(n->value ? atoll(n->value) : 0);
     if (n->type == AST_STRING) return ty_from_spelled(NULL, "*u8");
@@ -12554,6 +12667,7 @@ static int ptr_expr_access(Codegen* cg, AstNode* base, PtrAcc* a) {
 
 static void diag_not_pointer(Codegen* cg, AstNode* at, AstNode* base, const char* what) {
     VTy t = expr_ty(cg, base);
+    if (rests_on_bad(cg, base)) return;
     if (t.kind == VK_INT || t.kind == VK_STRUCT || t.kind == VK_ENUM)
         diag_error(STMT_POS(at),
                    "%s: the expression has type %s, not a pointer", what, t.disp[0] ? t.disp : "i64");
@@ -12588,6 +12702,7 @@ static void gen_ptr_expr_store(Codegen* cg, AstNode* at, AstNode* base, AstNode*
     }
     if (!ptr_expr_access(cg, base, &a)) {
         diag_not_pointer(cg, at, base, "the assignment target is not assignable");
+        if (rests_on_bad(cg, base)) gen_expr(cg, value);   // an error of its own still counts
         return;
     }
     if (a.rec) {
@@ -12613,6 +12728,7 @@ static void gen_ptr_expr_load(Codegen* cg, AstNode* at, AstNode* base, AstNode* 
     PtrAcc a;
     if (!ptr_expr_access(cg, base, &a)) {
         diag_not_pointer(cg, at, base, "cannot index this expression");
+        if (index && rests_on_bad(cg, base)) gen_expr(cg, index);   // an error of its own still counts
         emit(cg, "    xor rax, rax\n");
         return;
     }
@@ -20540,7 +20656,7 @@ static void emit_acc_plus_rax(Codegen* cg) {
     if (g_tail_bits < 64) emit_width_trunc(cg, g_tail_bits, g_tail_sg);
 }
 
-void gen_stmt(Codegen* cg, AstNode* n) {
+static void gen_stmt_node(Codegen* cg, AstNode* n) {
     if (!n) return;  // Null safety
     lower_slice_eq(cg, n);
     int keep = g_fwd_hold;
@@ -21175,6 +21291,15 @@ void gen_stmt(Codegen* cg, AstNode* n) {
         gen_expr(cg, n);
         g_stmt_expr = prev_stmt;
     }
+}
+
+// A statement. The symbols that a `let` whose type was refused adds are bad:
+// their uses report nothing more (rests_on_bad).
+void gen_stmt(Codegen* cg, AstNode* n) {
+    int first = cg->symtab ? cg->symtab->count : 0;
+    gen_stmt_node(cg, n);
+    if (n && (n->flags & AF_BAD) && cg->symtab)
+        for (int i = first; i < cg->symtab->count; i++) cg->symtab->symbols[i].bad = 1;
 }
 
 // Copy `sz` bytes from `src_reg` into the frame at `dst`. Whole qwords use the
@@ -23234,6 +23359,14 @@ void gen_func(Codegen* cg, AstNode* n) {
         }
     }
 
+    // A parameter whose type was refused: its uses report nothing more (rests_on_bad).
+    for (int i = 0; i < param_count; i++) {
+        AstNode* par = n->children[i];
+        Symbol* s = par && (par->flags & AF_BAD) && par->name
+                        ? symtab_lookup_symbol(cg->symtab, par->name) : NULL;
+        if (s) s->bad = 1;
+    }
+
     if (g_tail_acc && cg->symtab) {
         // Once, after the parameters are in their homes. The jump lands
         // below this, so a later iteration does not clear acc and does not
@@ -23661,6 +23794,10 @@ static void add_one_struct(TypeTable* tt, AstNode* struct_def) {
                 typetab_add_field(tt, (char*)tname, field->name, full_type, is_ptr,
                                   (field->flags & AF_VOLATILE) ? 1 : 0, array_len,
                                   field->align, field->line, field->col);
+                {
+                    StructType* st = typetab_lookup(tt, (char*)tname);
+                    st->fields[st->field_count - 1].bad = (field->flags & AF_BAD) != 0;
+                }
 
                 if (full_type) free(full_type);
             }
@@ -24176,6 +24313,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
             if (gvar->file) focus_file(gvar->file);
             global_symtab_add_full(&global_symtab, (char*)symn, type_name, 0, is_initialized, init_value,
                                    is_array, array_count, is_pointer, is_mutable);
+            global_symtab.vars[global_symtab.count - 1].bad = (gvar->flags & AF_BAD) != 0;
             if (is_initialized && !is_array && gvar->child_count > 0 &&
                 !(gvar->struct_type && !strcmp(gvar->struct_type, "__slice__"))) {
                 const char* saved_mod = g_cur_mod;
