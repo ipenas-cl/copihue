@@ -1,0 +1,102 @@
+// The enum a call returns, kept in a field down a chain of fields and elements of a local (h.s.e,
+// a[i].e, h.xs[i].e, a[i].s.e) whose value no path reads, is an error (0.45.30, R3 of
+// DESIGN_SECURITY by assignment): never read, read only next to it (h.s.k, another element at a
+// different number), written again first (the field itself, or the struct that holds it, h.s = t),
+// lost by a return, and the store of a loop that nothing reads after. Each form compiled with 0.45.29,
+// which counted any store below a field of a field or in an element as read. A value that some path
+// may read stays allowed (tests/lang/enum_part_read.lap).
+enum Look { Near, Far }
+struct S { k: i64, e: Look }
+struct H { x: i64, s: S, xs: [S; 3] }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn nested_never() -> i64 {
+    let h: H;
+    h.x = 1;
+    h.s.k = 2;
+    h.s.e = look(5);
+    return h.x + h.s.k;
+}
+
+fn nested_overwritten() -> i64 {
+    let h: H;
+    h.s.e = look(5);
+    h.s.e = look(1);
+    return use_look(h.s.e);
+}
+
+fn holder_overwritten() -> i64 {
+    let h: H;
+    let t: S;
+    t.k = 1;
+    t.e = look(0);
+    h.s.e = look(5);
+    h.s = t;
+    return use_look(h.s.e);
+}
+
+fn nested_returns_first(k: i64) -> i64 {
+    let h: H;
+    h.s.e = look(1);
+    if (k > 2) { return 7; }
+    h.s.e = look(5);
+    return use_look(h.s.e);
+}
+
+fn element_never() -> i64 {
+    let a: [S; 3];
+    a[0].k = 1;
+    a[0].e = look(5);
+    return a[0].k;
+}
+
+fn element_overwritten() -> i64 {
+    let a: [S; 3];
+    a[1].e = look(5);
+    a[1].e = look(0);
+    return use_look(a[1].e);
+}
+
+fn other_element_read() -> i64 {
+    let a: [S; 3];
+    a[1].e = look(1);
+    a[0].e = look(5);
+    return use_look(a[1].e);
+}
+
+fn element_in_loop() -> i64 {
+    let a: [S; 3];
+    let i: i64 = 0;
+    while (i < 3) {
+        a[i].k = i;
+        a[i].e = look(i);
+        i = i + 1;
+    }
+    return a[2].k;
+}
+
+fn field_element() -> i64 {
+    let h: H;
+    h.xs[2].k = 4;
+    h.xs[2].e = look(5);
+    return h.xs[2].k;
+}
+
+fn element_nested() -> i64 {
+    let a: [H; 2];
+    a[1].x = 1;
+    a[1].s.e = look(5);
+    return a[1].x;
+}
+
+fn main() -> i64 {
+    return nested_never() + nested_overwritten() + holder_overwritten() + nested_returns_first(3) +
+           element_never() + element_overwritten() + other_element_read() + element_in_loop() +
+           field_element() + element_nested();
+}

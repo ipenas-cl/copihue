@@ -1,5 +1,6 @@
 bits 64
 org 0x10000
+default abs
 section .data
 __syscall_rsp: dq 0
 __syscall_user_rsp: dq 0

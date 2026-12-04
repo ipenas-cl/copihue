@@ -41,6 +41,14 @@ typedef struct { char* name; int64_t v; int line; } Equ;
 // A relocation whose field is in .data or .rodata; the target is resolved after .text is laid out.
 typedef struct { int in; size_t off; int type; char* sym; int64_t addend; int line; } DReloc;
 
+// An instruction of .text as written, kept until every label is known.
+typedef struct {
+    long it;
+    int line, mem, fwd_const, nsym;
+    char* text;
+    char sym[3][256];
+} FwdRef;
+
 typedef struct {
     char* err; size_t errsz;
     Item* it; long nit, cap;
@@ -55,6 +63,7 @@ typedef struct {
     char** ext; int next, capext;
     int obj;            // assembling a relocatable object
     long* addr;
+    FwdRef* p1; long np1;    // .text instructions, to size them as in nasm's first pass
 } Ctx;
 
 static Ctx* G;          // for the equ callback
@@ -112,12 +121,19 @@ static int equ_find(Ctx* c, const char* name, int64_t* v) {
     return 0;
 }
 
-// A constant used before the line that defines it is unknown to nasm in its
-// first pass; it then picks the large immediate / displacement forms. cur_line
-// is the line being parsed; fwd_mode makes such a constant look huge, which
-// gives the size of that first-pass encoding. saw_fwd tells the caller that
-// the line uses one.
-static int cur_line, fwd_mode, saw_fwd;
+// nasm decides the size of an operand by whether the symbols it names are
+// defined already in the current pass (asm/labels.c lookup_label: a label counts
+// only once define_label has met it going down the file; from the next pass on it
+// is defined). A symbol defined further down is unknown in the first pass. For an
+// unknown immediate asm/parser.c sets the "optimistic" types
+// (UNITY|SBYTEWORD|SBYTEDWORD|UDWORD|SDWORD), so it gets the smallest encoding;
+// for a memory operand asm/assemble.c process_ea refuses disp8 when the operand
+// has OPFLAG_UNKNOWN (forw_ref), so the displacement is disp32.
+//
+// p1_mode: 1 = nasm's first pass for an immediate (a later `equ` or label is 0);
+// 2 = for a memory operand (a later `equ` looks huge, a later label stays a
+// symbol: disp32 either way).
+static int cur_line, p1_mode, saw_fwd;
 
 static int const_cb(const char* name, int64_t* v, void* ctx) {
     (void)ctx;
@@ -125,8 +141,15 @@ static int const_cb(const char* name, int64_t* v, void* ctx) {
         if (strcmp(G->equ[i].name, name)) continue;
         int fwd = G->equ[i].line >= cur_line;
         if (fwd) saw_fwd = 1;
-        *v = fwd && fwd_mode ? 0x40000000 : G->equ[i].v;
+        *v = fwd && p1_mode == 2 ? 0x40000000 : fwd && p1_mode == 1 ? 0 : G->equ[i].v;
         return 1;
+    }
+    if (p1_mode) {
+        Sym* s = sym_find(G, name);
+        if (s && s->line > cur_line) {
+            *v = p1_mode == 2 ? 0x40000000 : 0;
+            return 1;
+        }
     }
     return 0;
 }
@@ -491,7 +514,7 @@ static int read_lines(Ctx* c, const char* src) {
         {
             XInsn in; char perr[96];
             G = c; x64_set_consts(const_cb, NULL);
-            cur_line = line; saw_fwd = 0; fwd_mode = 0;
+            cur_line = line; saw_fwd = 0; p1_mode = 0;
             if (x64_parse(x.text, &in, perr, sizeof perr)) { rc = fail(c, line, "%s: '%s'", perr, x.text); goto next; }
             if (is_branch_mnem(in.mnem) && in.nops == 1 && in.op[0].kind == X_IMM && in.op[0].has_sym) {
                 const XOp* o = &in.op[0];
@@ -513,16 +536,19 @@ static int read_lines(Ctx* c, const char* src) {
             if (x64_encode(&in, &e, &why) <= 0) { rc = fail(c, line, "instruction not covered (%s): '%s'", why ? why : "?", x.text); goto next; }
             Item* it = add_item(c, IT_BYTES, line);
             pool_put(c, it, e.b, e.n);
-            if (saw_fwd) {
-                // nasm's first pass does not know the constant. Measured against nasm (see
-                // DESIGN_NATIVE.md, M2): a memory operand then gets the disp32 form, while an
-                // immediate keeps the size it will have (`sub rsp, F` stays imm8).
-                int mem = 0;
-                for (int k = 0; k < in.nops; k++) if (in.op[k].kind == X_MEM) mem = 1;
-                XInsn in1; XEnc e1; char perr1[96];
-                fwd_mode = 1;
-                if (mem && x64_parse(x.text, &in1, perr1, sizeof perr1) == 0 && x64_encode(&in1, &e1, &why) > 0) it->n1 = e1.n;
-                fwd_mode = 0;
+            {
+                c->p1 = realloc(c->p1, (size_t)(c->np1 + 1) * sizeof *c->p1);
+                FwdRef* fr = &c->p1[c->np1++];
+                memset(fr, 0, sizeof *fr);
+                fr->it = (long)(it - c->it); fr->line = line; fr->fwd_const = saw_fwd;
+                fr->text = asm_strdup(x.text);
+                for (int k = 0; k < in.nops; k++) {
+                    if (in.op[k].kind == X_MEM) fr->mem = 1;
+                    if (in.op[k].has_sym && fr->nsym < 3) {
+                        char full[256];
+                        if (!qualify(c, line, parent, in.op[k].sym, full, sizeof full)) snprintf(fr->sym[fr->nsym++], 256, "%s", full);
+                    }
+                }
             }
             if (e.has_rel) {
                 char full[256];
@@ -549,8 +575,8 @@ static int branch_size(const Item* it) {
 // in this pass when the label is already behind (nasm defines labels as it
 // goes). In the first pass a label not seen yet is unknown, so a jump to it is
 // short; one to a label behind is measured like in any other pass. In that
-// pass an instruction with a memory operand that names a later `equ` has its
-// disp32 form (n1). The sizes can go both ways between passes (a long jump may
+// pass an instruction that names a symbol defined further down (`equ` or label)
+// has the size nasm gives it there (n1, see pass1_sizes). The sizes can go both ways between passes (a long jump may
 // become short again); it stops when a pass leaves every address as it was.
 // Returns the number of passes, or -1 when it does not settle.
 static int relax(Ctx* c) {
@@ -616,6 +642,28 @@ static int sym_cmp(const void* a, const void* b) {
     return strcmp(x->name, y->name);
 }
 
+// Give each .text instruction the size it has in nasm's first pass (n1): the
+// symbols it names that are defined further down are unknown there.
+static void pass1_sizes(Ctx* c) {
+    G = c;
+    x64_set_consts(const_cb, NULL);
+    for (long i = 0; i < c->np1; i++) {
+        FwdRef* fr = &c->p1[i];
+        Item* it = &c->it[fr->it];
+        int fwd = fr->fwd_const;
+        for (int k = 0; k < fr->nsym && !fwd; k++) {
+            Sym* s = sym_find(c, fr->sym[k]);
+            if (s && s->line > fr->line) fwd = 1;
+        }
+        if (!fwd) continue;
+        XInsn in1; XEnc e1; char perr1[96]; const char* why1 = NULL;
+        cur_line = fr->line;
+        p1_mode = fr->mem ? 2 : 1;
+        if (x64_parse(fr->text, &in1, perr1, sizeof perr1) == 0 && x64_encode(&in1, &e1, &why1) > 0) it->n1 = e1.n;
+        p1_mode = 0;
+    }
+}
+
 static int assemble(Ctx* c, AsmOut* out) {
     // Every `global` must be defined; every branch target must be a .text label.
     for (int i = 0; i < c->nglob; i++) {
@@ -640,6 +688,7 @@ static int assemble(Ctx* c, AsmOut* out) {
         if (s->sec != ASM_SEC_TEXT) return fail(c, it->line, "'%s' is not a label of .text", it->target);
         it->tidx = s->item;
     }
+    pass1_sizes(c);
     c->addr = calloc((size_t)c->nit + 1, sizeof *c->addr);
     out->relax_rounds = relax(c);
     if (out->relax_rounds < 0) return fail(c, 0, "jump relaxation does not settle");
@@ -737,6 +786,7 @@ const AsmSym* asm_find_sym(const AsmOut* o, const char* name) {
     return NULL;
 }
 
+
 static int assemble_text(const char* src, AsmOut* out, char* err, size_t errsz, int obj) {
     Ctx c;
     memset(&c, 0, sizeof c);
@@ -756,6 +806,8 @@ static int assemble_text(const char* src, AsmOut* out, char* err, size_t errsz, 
     free(c.tab);
     for (long i = 0; i < c.nit; i++) { free(c.it[i].rsym); free(c.it[i].target); }
     free(c.it); free(c.pool); free(c.addr);
+    for (long i = 0; i < c.np1; i++) free(c.p1[i].text);
+    free(c.p1);
     for (int k = 0; k < ASM_NSEC; k++) free(c.dbuf[k]);
     for (size_t i = 0; i < c.ndr; i++) free(c.dr[i].sym);
     free(c.dr);

@@ -1,0 +1,130 @@
+// Enum values a call returns, kept in a field down a chain of fields and elements of a local, that
+// some path may read (0.45.30): R3 by assignment (tests/errors/memfix_enum_part_store.lap) refuses a
+// value no path reads, and allows each form here: h.s.e read, matched, copied with h.s, read as part
+// of h passed whole, stored in one branch only; a[i].e read as a[j].e (two indexes that are not two
+// different numbers may be the same element), written at a[i] twice with i changed in between,
+// filled and read by loops, read in the next turn of a loop, read as the index of another store, and
+// h.xs[i].e. Each value on its line.
+enum Look { Near, Far }
+struct S { k: i64, e: Look }
+struct H { x: i64, s: S, xs: [S; 3] }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+fn use_h(h: H) -> i64 { return h.x * 10 + use_look(h.s.e); }
+
+fn nested_read() -> i64 {
+    let h: H;
+    h.s.e = look(5);
+    return use_look(h.s.e);
+}
+
+fn nested_match() -> i64 {
+    let h: H;
+    h.s.e = look(0);
+    return match h.s.e { Near => 4, Far => 9 };
+}
+
+fn nested_copy() -> i64 {
+    let h: H;
+    h.s.k = 3;
+    h.s.e = look(5);
+    let t: S = h.s;
+    return t.k * 10 + use_look(t.e);
+}
+
+fn nested_whole() -> i64 {
+    let h: H;
+    h.x = 6;
+    h.s.e = look(1);
+    return use_h(h);
+}
+
+fn nested_branch(k: i64) -> i64 {
+    let h: H;
+    h.s.e = look(1);
+    if (k > 2) { h.s.e = look(5); }
+    return use_look(h.s.e);
+}
+
+fn element_other_index(i: i64, j: i64) -> i64 {
+    let a: [S; 3];
+    a[0].e = look(0);
+    a[1].e = look(0);
+    a[i].e = look(5);
+    return use_look(a[j].e);
+}
+
+fn element_index_changed() -> i64 {
+    let a: [S; 3];
+    let i: i64 = 1;
+    a[i].e = look(5);
+    i = 2;
+    a[i].e = look(0);
+    return use_look(a[1].e) * 10 + use_look(a[2].e);
+}
+
+fn element_loops() -> i64 {
+    let a: [S; 3];
+    let i: i64 = 0;
+    let t: i64 = 0;
+    while (i < 3) { a[i].e = look(5 - i * 2); i = i + 1; }
+    i = 0;
+    while (i < 3) { t = t * 10 + use_look(a[i].e); i = i + 1; }
+    return t;
+}
+
+fn element_next_turn() -> i64 {
+    let a: [S; 2];
+    let i: i64 = 0;
+    let t: i64 = 0;
+    a[0].e = look(1);
+    while (i < 3) {
+        t = t * 10 + use_look(a[0].e);
+        a[0].e = look(i * 4);
+        i = i + 1;
+    }
+    return t;
+}
+
+fn element_as_index() -> i64 {
+    let a: [S; 3];
+    a[2].k = 0;
+    a[0].e = look(5);
+    a[use_look(a[0].e)].k = 8;
+    return a[2].k;
+}
+
+fn field_element() -> i64 {
+    let h: H;
+    h.xs[1].e = look(5);
+    h.xs[2].e = look(0);
+    return use_look(h.xs[1].e) * 10 + use_look(h.xs[2].e);
+}
+
+fn main() -> i32 {
+    show(nested_read());               // 2
+    show(nested_match());              // 4
+    show(nested_copy());               // 32
+    show(nested_whole());              // 61
+    show(nested_branch(3));            // 2
+    show(nested_branch(1));            // 1
+    show(element_other_index(1, 1));   // 2
+    show(element_other_index(1, 0));   // 1
+    show(element_index_changed());     // 21
+    show(element_loops());             // 211
+    show(element_next_turn());         // 112
+    show(element_as_index());          // 8
+    show(field_element());             // 21
+    return 0;
+}

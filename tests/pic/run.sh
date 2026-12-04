@@ -9,7 +9,8 @@
 #    that name a construct that is fine at a fixed address).
 # 3. The assembly of tests/pic/kernel.lap (-O0, -O2): no label is used as an absolute address (an
 #    awk check, independent of the compiler's own audit; the same check does find them in the
-#    assembly built without --pic), `default rel` is there, and the assembly assembles with nasm.
+#    assembly built without --pic), `default rel` is there (and `default abs` without --pic, since
+#    0.45.30), and the assembly assembles with nasm.
 # 4. The image: tests/pic/kernel.lap built with --flat 0x10000 --pic and with --flat 0x40000 --pic is
 #    the same bytes (-O0 and -O2); built without --pic they differ.
 #    Both images must fit in the 6144 bytes the harness copies (read from tests/pic/harness.in).
@@ -139,8 +140,10 @@ for opt in -O0 -O2; do
   n=$(abs_labels "$WORK/abs$opt.asm" | wc -l | tr -d ' ')
   [ "$n" -gt 0 ] || bad "kernel $opt without --pic: the check found no absolute label; the check does not work"
   ok
-  # the assembly of a program without --pic is the same with no 'default rel'
+  # the assembly of a program without --pic is the same with 'default abs' (0.45.30: nasm 3.02
+  # deprecates leaving it implicit) instead of 'default rel'
   if grep -q 'default rel' "$WORK/abs$opt.asm"; then bad "kernel $opt without --pic has 'default rel'"; fi
+  grep -qx 'default abs' "$WORK/abs$opt.asm" || bad "kernel $opt without --pic: no 'default abs'"
   ok
   if [ $HAVE_NASM = 1 ]; then
     nasm -w-ea-absolute -f bin -o "$WORK/x.bin" "$WORK/pic$opt.asm" 2>"$WORK/err.txt" || bad "kernel $opt: nasm refused the assembly: $(head -2 "$WORK/err.txt")"

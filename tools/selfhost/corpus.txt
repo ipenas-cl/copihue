@@ -86,6 +86,7 @@ tests/lang/else_if.lap
 tests/lang/enum_drop_ok.lap
 tests/lang/enum_let_read.lap
 tests/lang/enum_opt.lap
+tests/lang/enum_part_read.lap
 tests/lang/enum_store_read.lap
 tests/lang/enum_use.lap
 tests/lang/expr_stmt.lap

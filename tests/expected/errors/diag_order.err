@@ -1,0 +1,13 @@
+tests/errors/diag_order.lap:15:18: error: use of undeclared variable 'nope'
+     15 |     let a: i64 = nope;
+        |                  ^
+tests/errors/diag_order.lap:16:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     16 |     let r = look(1);
+        |         ^
+tests/errors/diag_order.lap:17:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     17 |     gp = &t;
+        |          ^
+tests/errors/diag_order.lap:18:18: error: use of undeclared variable 'also_nope'
+     18 |     let x: i64 = also_nope;
+        |                  ^
+4 errors, compilation failed

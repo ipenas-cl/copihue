@@ -1,0 +1,22 @@
+// The errors of a function come in the order of its lines (0.45.30). The checks that walk the whole
+// body before its code is generated (where a frame address goes) reported first, and 0.45.29 printed
+// the store of line 17 before the undeclared name of line 15. A syntax error is reported alone: the
+// parser stops the compilation before any function is generated.
+enum Look { Near, Far }
+let gp: *i64 = 0;
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn f() -> i64 {
+    let t: i64 = 5;
+    let a: i64 = nope;
+    let r = look(1);
+    gp = &t;
+    let x: i64 = also_nope;
+    return a + x;
+}
+
+fn main() -> i64 { return f(); }

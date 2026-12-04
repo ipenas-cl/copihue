@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.29** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.30** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -70,6 +70,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.27): `q - k` of a frame address and any `k` that is not an address (a global, a field, a call) is followed by the frame check; an `asm` that reads `rbp` or `rsp`, one that moves data in a function that takes an address of its frame, and a frame address passed to a function with such an `asm` are errors (the check does not read assembly); an integer field of a struct passed by value brings what the caller put there; a struct passed to a call through a function pointer is a struct used as a number, an error. Allowed now: `gx = mk(&t, 0).v` when `mk` puts `&t` in another field, and `let s = k.nm();` of a function, a method or a generic that returns a slice, which is that slice (below).
 - AXE2 files of a program without `.data` (0.45.28): the image in the file holds the text pages whole (the code, then zeros up to `text_bytes`); 0.45.27 wrote only the code, so the header said text 4096 with an image of 14 bytes and the loader refused the file (below).
 - Values that were wrong in silence (0.45.29): an enum a call returns, kept in a local or in a field of a struct local, is an error when no path reads that value before it is written again, hidden by another `let` of its name, or out of scope (`let r = look(1); r = look(5);`, the last `r = look(5);` of a function, `h.e = look(5);` never read); an untyped array literal whose elements are matches that bind stored them at an offset read from freed compiler memory. Allowed now: an integer field of the struct a function returns that holds no part of what it read through a parameter (`gx = mkr(&q, 7).v`), and a struct whose pointer field holds a frame address, passed to a function that keeps or gives back only its integer fields (`fn keepv(b: S) { gx = b.v; }`) (below).
+- Values that were wrong in silence (0.45.30): the same rule for an enum kept in a field of a field or in an element in the frame (`h.s.e = look(5);`, `a[i].e = look(5);` that no path reads), which 0.45.29 counted as read. `--flat` writes `default abs` (nasm 3.02 warned on every absolute address; the bytes are the same). The errors of a function come in the order of its lines, and the frame and `--axe1`/`--axe2` messages say more exactly what is kept and how to fix it (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -2506,10 +2507,10 @@ bss_at=0x401000
 and the file is 4128 bytes, the 32-byte header and one page (0.45.27: `image=14`, a file of 46 bytes). The limit of 16 pages counts the image that way too, so a text of 16 pages and 20 bytes with no data (`pages.lap`, `_start` and sixteen `align(4096) fn`) is:
 
 ```
-copihue: error: --axe2: the image is 69632 bytes (17 pages); the limit is 65536 bytes (16 pages)
+copihue: error: --axe2: the image is 69632 bytes (17 pages); the limit is 65536 bytes (16 pages); drop an align(4096) that does not need a page of its own, make the code or the data smaller, or split the program
 ```
 
-(0.45.27 said `65556 bytes (17 pages)`.) To fix it, keep the code in 16 pages: drop an `align(4096)` from a function that does not need its own page, or split the program. `--axe1`, `--flat` and `--sizes` without `--axe2` write the same files as before. Tests: `tests/axe2/nodata.lap` and `bss_only.lap` (the sizes, the header and the zeros after the code), `tests/axe2/max_pages.lap` (its image is now exactly 65536), and `tests/memfix/kernel_axe2_load.lap`, a loader that QEMU runs with each of the two files: it checks the header, copies the image to `0x400000` and calls `_start` (0.45.27: the check "image at least the text" fails).
+(0.45.27 said `65556 bytes (17 pages)`; until 0.45.29 the message ended at `(16 pages)`.) To fix it, keep the code in 16 pages: drop an `align(4096)` from a function that does not need its own page, or split the program. `--axe1`, `--flat` and `--sizes` without `--axe2` write the same files as before. Tests: `tests/axe2/nodata.lap` and `bss_only.lap` (the sizes, the header and the zeros after the code), `tests/axe2/max_pages.lap` (its image is now exactly 65536), and `tests/memfix/kernel_axe2_load.lap`, a loader that QEMU runs with each of the two files: it checks the header, copies the image to `0x400000` and calls `_start` (0.45.27: the check "image at least the text" fails).
 
 ### An enum value that no path reads is an error (0.45.29)
 
@@ -2573,7 +2574,7 @@ dead.lap:16:5: error: the result of 'look' is kept in 'h.e', which is never read
 2 errors, compilation failed
 ```
 
-0.45.28 compiled it. Fix: read the value (`match`, an argument, a copy) before it is replaced, or drop it on purpose with `let _ = look(1);`; for the field, read `h.e` or do not store it. Measured with 0.45.28: 16 forms compiled (the last store of a function, of a loop and of a parameter; the first of `let r = f(); r = g();`, typed or not, in a generic, in a method, of `k.get()`; one hidden by an inner `let r`; one replaced in every branch of `if`/`else if`/`else`; one lost to a `return`; one hidden by a match arm that binds `r`; a field never read or written again first); 22 safe forms compile with both. One program of this repository did this: `tests/lang/enum_let_read.lap` (`let t = look(9); t = look(1);`) now reads its first value. Not followed: a store into an element, through a pointer, into a field of a field (`h.s.e`), or inside an expression's match arm (those count as read). Tests: `tests/errors/memfix_enum_dead_store.lap` (14 forms), `tests/lang/enum_store_read.lap`.
+0.45.28 compiled it. Fix: read the value (`match`, an argument, a copy) before it is replaced, or drop it on purpose with `let _ = look(1);`; for the field, read `h.e` or do not store it. Measured with 0.45.28: 16 forms compiled (the last store of a function, of a loop and of a parameter; the first of `let r = f(); r = g();`, typed or not, in a generic, in a method, of `k.get()`; one hidden by an inner `let r`; one replaced in every branch of `if`/`else if`/`else`; one lost to a `return`; one hidden by a match arm that binds `r`; a field never read or written again first); 22 safe forms compile with both. One program of this repository did this: `tests/lang/enum_let_read.lap` (`let t = look(9); t = look(1);`) now reads its first value. Not followed: a store through a pointer, or inside an expression's match arm (those count as read); a store into an element or into a field of a field (`h.s.e`) is followed since 0.45.30 (below). Tests: `tests/errors/memfix_enum_dead_store.lap` (14 forms), `tests/lang/enum_store_read.lap`.
 
 ### The integer fields of a struct, apart in a function's summary (0.45.29)
 
@@ -2616,13 +2617,13 @@ fn main() -> i32 {
 0.45.28 refused the three calls. A frame address in the integer field is still refused: with `let g: i64 = 3;`, `let s: S = S { p: &g, v: &t as i64 }; keepv(s);` in `run` is
 
 ```
-partsbad.lap:10:11: error: cannot pass s to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 9, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
+partsbad.lap:10:11: error: cannot pass s to 'keepv', which keeps the integer fields of its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 9, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; keep in the integer fields of s a number, or the address of a global or of heap memory
      10 |     keepv(s);
         |           ^
 1 error, compilation failed
 ```
 
-Fix: put the value in the field (`v: t`), not its address. Measured with 0.45.28: 15 safe forms refused, 23 unsafe forms refused; with 0.45.29 13 of the 15 compile and the 23 are still refused. Still refused although safe: a function that keeps or gives back only the pointer field of a struct whose integer field holds the frame address (the summary has no part for "the pointer fields only"). Where the summary does not keep the parts apart (a store through another parameter, a read through the parameter, a call that may give back more than one argument), the integer fields count as the whole parameter, as before. No program of this repository changes. Tests: `tests/lang/frame_int_part_ok.lap`, `tests/errors/memfix_frame_int_part.lap` (17 unsafe forms), and `tests/memfix/kernel_frame_int_part_ok.lap` under QEMU (`MEMOK` at `-O0` and `-O2`, with and without `--checked`).
+(That is the message of 0.45.30. 0.45.29 said `which keeps its parameter 'b'`, added `(this check does not follow which assignment runs last)` although `s` is set once, and ended with the fix for a pointer: `pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer`.) Fix: put the value in the field (`v: t`), not its address. Measured with 0.45.28: 15 safe forms refused, 23 unsafe forms refused; with 0.45.29 13 of the 15 compile and the 23 are still refused. Still refused although safe: a function that keeps or gives back only the pointer field of a struct whose integer field holds the frame address (the summary has no part for "the pointer fields only"). Where the summary does not keep the parts apart (a store through another parameter, a read through the parameter, a call that may give back more than one argument), the integer fields count as the whole parameter, as before. No program of this repository changes. Tests: `tests/lang/frame_int_part_ok.lap`, `tests/errors/memfix_frame_int_part.lap` (17 unsafe forms), and `tests/memfix/kernel_frame_int_part_ok.lap` under QEMU (`MEMOK` at `-O0` and `-O2`, with and without `--checked`).
 
 ### An array literal of matches (0.45.29)
 
@@ -2636,7 +2637,112 @@ Fix: put the value in the field (`v: t`), not its address. Measured with 0.45.28
 - A call that returns a struct, used as a number, no longer offers `&mk(...)` (a call has no address): `'mk(...)' is a struct P, not a number; write a field (mk(...).x), or keep it in a local (let t: P = mk(...);) to take &t or compare field by field`.
 - `x = v` points at `x` when the message is about the store (`the result of 'look' is kept in 'r', ...`).
 
-Not done: the order of the errors of the parser and of the code generation (an error of the parser stops before the generation, so they are not reported together).
+Not done in 0.45.29: the order of the errors of the parser and of the code generation (an error of the parser stops before the generation, so they are not reported together). Done in 0.45.30 for the errors of one function (below).
+
+### An enum kept in a field of a field or in an element (0.45.30)
+
+The rule of 0.45.29 (an enum a call returns, kept in a place, must be read on some path before it is written again, hidden or out of scope) now covers a field down a chain of fields and elements in the frame: `h.s.e = look(5);` with `s` a struct field, `a[i].e = look(5);` with `a` a local array of structs, `h.xs[i].e`, `a[i].s.e`. 0.45.29 counted those stores as read. A read of the chain, of what holds it (`h.s`, `h`, `a[i]`, `a` passed or copied) or of something inside it reads the value; another field (`h.s.k`) does not, nor another element at another number (`a[1].e` for `a[0].e`). Two indexes that are not two different numbers (`a[i]` and `a[j]`) may be the same element, so that read counts. The value is written again only by a store that surely writes it: the same field, or a struct that holds it (`h.s = t;`), with each index the same number. A chain through a pointer field, a pointer, a slice, a vec, a call or a global is not checked. `part.lap` prints `2` and `112`, each on its line:
+
+```copihue
+enum Look { Near, Far }
+struct S { k: i64, e: Look }
+struct H { x: i64, s: S }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn main() -> i32 {
+    let h: H;
+    h.s.e = look(5);
+    show(use_look(h.s.e));      // 2
+    let a: [S; 3];
+    let i: i64 = 0;
+    while (i < 3) { a[i].e = look(i * 2); i = i + 1; }
+    let t: i64 = 0;
+    i = 0;
+    while (i < 3) { t = t * 10 + use_look(a[i].e); i = i + 1; }
+    show(t);                    // 112
+    return 0;
+}
+```
+
+With the same declarations, this main (`partdead.lap`):
+
+```copihue
+fn main() -> i64 {
+    let h: H;
+    h.s.e = look(5);
+    h.s.e = look(1);
+    let a: [S; 2];
+    a[0].k = 1;
+    a[0].e = look(5);
+    return use_look(h.s.e) + a[0].k;
+}
+```
+
+is
+
+```
+partdead.lap:14:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     14 |     h.s.e = look(5);
+        |     ^
+partdead.lap:18:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     18 |     a[0].e = look(5);
+        |     ^
+2 errors, compilation failed
+```
+
+0.45.29 compiled it. Fix: read the value before it is replaced (`match h.s.e`, `use_look(a[0].e)`), or drop it on purpose with `let _ = look(5);`. Measured with 0.45.29: 11 forms compiled (a field of a field never read, written again, overwritten by the struct that holds it, lost to a `return`, read only next to it; an element never read, written again, read only at another number, stored in a loop and never read after; an element of an array field; a field of a field of an element); with 0.45.30 the 11 are errors and 18 safe forms compile with both. No program of this repository changes its assembly or stops compiling. Tests: `tests/errors/memfix_enum_part_store.lap` (10 forms), `tests/lang/enum_part_read.lap`.
+
+### `default abs` in a flat image (0.45.30)
+
+The assembly of `--flat` without `--pic` starts with `bits 64`, `org ADDR` and now `default abs` (with `--pic` it was and is `default rel`). nasm assembles without `default` as `default abs`, and nasm 3.02 warns `implicit DEFAULT ABS is deprecated` on every absolute address; a later nasm might refuse it. Nothing else changes: every program of `tests/`, `examples/` and `bench/` built with `--flat`, `--flat -O2`, `--flat --checked`, `--flat --pic` and `--flat --pic -O2` gives the same bytes with 0.45.29 and 0.45.30 (372 builds), and nasm 3.02's warnings of that kind go from 207 to 0 (the 6 other warnings stay). The `-S` of each `--flat` program has that one more line; the six assembly goldens of the suite have it. Nothing to change in a program. Not done: the assembly of `--freestanding` (assembled with `nasm -f elf64`) does not write it, and nasm 3.02 still warns there (23 warnings in `tests/run_tests.sh`). Test: `tests/pic/run.sh` checks the line in the assembly without `--pic`.
+
+### Messages (0.45.30)
+
+- The errors of one function come in the order of its lines. The checks that walk the whole function before its code (where a frame address goes) reported first, so `order.lap`:
+
+```copihue
+let gp: *i64 = 0;
+
+fn f() -> i64 {
+    let t: i64 = 5;
+    let a: i64 = nope;
+    gp = &t;
+    return a;
+}
+
+fn main() -> i64 { return f(); }
+```
+
+  gave line 6 before line 5 with 0.45.29. Now:
+
+```
+order.lap:5:18: error: use of undeclared variable 'nope'
+      5 |     let a: i64 = nope;
+        |                  ^
+order.lap:6:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+      6 |     gp = &t;
+        |          ^
+2 errors, compilation failed
+```
+
+  A syntax error still stops the compilation before any function is generated, so it comes alone; fix it first. Test: `tests/errors/diag_order.lap`.
+- A struct passed to a function that keeps only its integer fields: `which keeps the integer fields of its parameter 'b'` and `keep in the integer fields of s a number, or the address of a global or of heap memory` (`partsbad.lap` above).
+- A frame message ends with `(this check does not follow which assignment runs last)` only when more than one statement assigns or stores into the variable (a `let` with a literal is one; when its address is taken it stays).
+- `--axe2` and `--axe1` say how to fix a limit: `--axe2: the image with its bss is 74096 bytes (19 pages); the limit is 65536 bytes (16 pages); make the globals without an initializer smaller, or split the program`, `--axe1: ...; drop an align(4096), make the code or the data smaller, or use --axe2 for more`, and an entry outside the text, `--axe2: the entry point _start (0x401000) is outside the text (0x400000 to 0x400014); move fn _start to .text (out of its section block)`.
+
+Not done: a struct whose integer field holds a frame address, passed by value to a function that keeps or gives back only its pointer field, is still refused although safe (the summary has no part for "the pointer fields only"). No program of this repository does that (none puts a frame address in an integer field of a struct it passes by value), so it stays as it is; keep the address out of the integer field.
 
 ### A function cannot be named like a built-in (0.45.17)
 

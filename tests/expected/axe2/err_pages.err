@@ -1,1 +1,1 @@
-copihue: error: --axe2: the image is 69632 bytes (17 pages); the limit is 65536 bytes (16 pages)
+copihue: error: --axe2: the image is 69632 bytes (17 pages); the limit is 65536 bytes (16 pages); drop an align(4096) that does not need a page of its own, make the code or the data smaller, or split the program

@@ -1,5 +1,6 @@
 bits 64
 org 0x400000
+default abs
 section .data align=4096
 head: dq 5
 align 4096, db 0
