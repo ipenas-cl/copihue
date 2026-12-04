@@ -19,7 +19,7 @@ tests/errors/memfix_frame_indirect.lap:53:12: error: cannot pass &t + 8 to 'h', 
 tests/errors/memfix_frame_indirect.lap:58:7: error: cannot pass &P { ... } to 'h', a function pointer: the function it calls is not known here and may keep it after it returns: the literal lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or call the function by its name so that this check can read what it does
      58 |     h(&P { x: 1 } as *i64);
         |       ^
-tests/errors/memfix_frame_indirect.lap:67:24: error: cannot pass &t to 'call', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'call' copy the value instead of the pointer
+tests/errors/memfix_frame_indirect.lap:67:24: error: cannot pass &t to 'call', which passes its parameter 'p' to a function pointer, whose function is not known there and may keep it after it returns: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'call' call that function by its name
      67 |     return call(&keep, &t);
         |                        ^
 8 errors, compilation failed

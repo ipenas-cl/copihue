@@ -511,6 +511,7 @@ typedef struct AstNode {
     int widen_bits;       // 0.42.5: arithmetic node computed at this wider width (see widen_arith)
     int widen_sg;
     unsigned long long keeps;  // a function: bit i, it keeps parameter i's pointer past the call (frame_summary)
+    unsigned long long keeps_indirect;  // of keeps, those only passed to a call through a function pointer (0.45.21)
     unsigned long long gives;  // a function: bit i, it may return parameter i's pointer
     unsigned long long* stores;  // a function: stores[i] bit j, it stores parameter j's pointer through parameter i
     unsigned long long* stores_ints;  // the same, where an integer field may be: not only a pointer field (0.45.21)
@@ -23728,8 +23729,10 @@ typedef struct {
 
 // The call an exit is (0.45.19): the function as the call names it, its
 // parameter that gets the pointer, and, when the function stores that
-// parameter through another of its parameters, that one (by). fn NULL: not a call.
-typedef struct { const char* fn; const char* param; const char* by; } FrameCall;
+// parameter through another of its parameters, that one (by). fn NULL: not a
+// call. indirect: the function keeps param only by passing it to a call
+// through a function pointer (0.45.21, AstNode.keeps_indirect).
+typedef struct { const char* fn; const char* param; const char* by; int indirect; } FrameCall;
 
 // `return q`, a store of q into a place that outlives the frame, or q passed
 // to a function that keeps it: reported once the whole function is read, since
@@ -24721,23 +24724,29 @@ static void diag_frame_store(AstNode* at, const FrameVal* held, FrameExitKind ki
                    "or of heap memory", what, where, why);
 }
 
-// A frame address (frame_reason) passed to the parameter param of fn, which
-// keeps it after the call returns (frame_summary). An impl or a copy is named
-// as the call names it, up to the '$' of its symbol. param NULL: fn is a
-// function pointer (0.45.20), whose function is not known here.
-static void diag_frame_call(AstNode* at, const FrameVal* held, const char* fn, const char* param) {
+// A frame address (frame_reason) passed to the parameter call->param of
+// call->fn, which keeps it after the call returns (frame_summary). An impl or
+// a copy is named as the call names it, up to the '$' of its symbol. param
+// NULL: fn is a function pointer (0.45.20), whose function is not known here;
+// indirect: fn keeps it only by passing it to one (0.45.21).
+static void diag_frame_call(AstNode* at, const FrameVal* held, const FrameCall* call) {
     char what[128], why[512];
-    int shown = (int)strcspn(fn, "$");
+    int shown = (int)strcspn(call->fn, "$");
     frame_reason(at, held, what, sizeof what, why, sizeof why);
-    if (!param)
+    if (!call->param)
         diag_error(at->line, at->col, "cannot pass %s to '%s', a function pointer: the function it calls is not "
                    "known here and may keep it after it returns: %s; pass the address of a global or of heap memory, "
-                   "or call the function by its name so that this check can read what it does", what, fn, why);
+                   "or call the function by its name so that this check can read what it does", what, call->fn, why);
+    else if (call->indirect)
+        diag_error(at->line, at->col, "cannot pass %s to '%.*s', which passes its parameter '%s' to a function "
+                   "pointer, whose function is not known there and may keep it after it returns: %s; pass the "
+                   "address of a global or of heap memory, or make '%.*s' call that function by its name",
+                   what, shown, call->fn, call->param, why, shown, call->fn);
     else
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which keeps its parameter '%s' after it returns "
                    "(in a global or through one, or by passing it to a function that does): %s; pass the address "
                    "of a global or of heap memory, or make '%.*s' copy the value instead of the pointer",
-                   what, shown, fn, param, why, shown, fn);
+                   what, shown, call->fn, call->param, why, shown, call->fn);
 }
 
 // Where exit x goes: its kind and root, and, through a local pointer, that
@@ -24765,7 +24774,7 @@ static void diag_frame_exit(FrameScan* fs, FrameExit* x, const FrameVal* held) {
     const char* via;
     if (!frame_exit_place(fs, x, &kind, &root, &via)) return;
     if (kind == EXIT_RETURN) diag_frame_return(fs, x->at, held);
-    else if (kind == EXIT_CALL) diag_frame_call(x->at, held, x->call.fn, x->call.param);
+    else if (kind == EXIT_CALL) diag_frame_call(x->at, held, &x->call);
     else diag_frame_store(x->at, held, kind, root, via, &x->call);
 }
 
@@ -24999,7 +25008,7 @@ static FrameExitKind frame_arg_place(FrameScan* fs, AstNode* arg, const char** r
 static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, unsigned long long* done) {
     int refused = 0;
     for (int j = 0; j < n->child_count && j < 64 && j + 1 < fn->child_count; j++) {
-        FrameCall call = { n->name, fn->children[j]->name, NULL };
+        FrameCall call = { n->name, fn->children[j]->name, NULL, (int)((fn->keeps_indirect >> j) & 1) };
         if (!((fn->keeps >> j) & 1) || ((*done >> j) & 1)) continue;
         *done |= 1ULL << j;
         refused |= check_frame_exit(fs, n->children[j], EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
@@ -25032,7 +25041,7 @@ static int check_frame_stored(FrameScan* fs, AstNode* n, AstNode* fn, unsigned l
     int np = n->child_count < fn->child_count - 1 ? n->child_count : fn->child_count - 1;
     for (int i = 0; fn->stores && i < np && i < 64; i++) {
         for (int j = 0; j < np && j < 64; j++) {
-            FrameCall call = { n->name, fn->children[j]->name, fn->children[i]->name };
+            FrameCall call = { n->name, fn->children[j]->name, fn->children[i]->name, 0 };
             FrameStoreKind sets = (fn->stores_ints[i] >> j) & 1 ? STORE_WHOLE : STORE_POINTERS;
             if (!((fn->stores[i] >> j) & 1) || ((done[i] >> j) & 1)) continue;
             done[i] |= 1ULL << j;
@@ -25056,7 +25065,7 @@ static int atomic_stored_arg(AstNode* n) {
 // that runs is not known here, so it may keep any of them past the call
 // (FrameCall.param NULL). 1 if refused.
 static int check_frame_indirect(FrameScan* fs, AstNode* n) {
-    FrameCall call = { n->name, NULL, NULL };
+    FrameCall call = { n->name, NULL, NULL, 0 };
     int refused = 0;
     for (int j = 0; j < n->child_count; j++)
         refused |= check_frame_exit(fs, n->children[j], EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
@@ -25283,13 +25292,16 @@ static int param_index(AstNode* fn, const char* name) {
 // Since 0.45.19 fn->stores[i], those it stores through parameter i: a caller
 // whose argument i outlives its frame keeps them too (check_frame_stored);
 // since 0.45.21 fn->stores_ints[i], those of them it may store where an
-// integer field is (FrameVar.ints). 1 if the summary grew.
+// integer field is (FrameVar.ints), and fn->keeps_indirect, those it keeps
+// only by passing them to a call through a function pointer, for the message
+// (read from the last walk, which sees the callees' summaries as they end).
+// 1 if the summary grew.
 static int frame_summary(Codegen* cg, AstNode* fn) {
     static const unsigned long long none[64];
     const unsigned long long* was = fn->stores ? fn->stores : none;
     const unsigned long long* was_ints = fn->stores_ints ? fn->stores_ints : none;
     FrameScan fs;
-    unsigned long long keeps = fn->keeps, gives = fn->gives, stores[64], ints[64];
+    unsigned long long keeps = fn->keeps, gives = fn->gives, stores[64], ints[64], direct = 0, indirect = 0;
     if (!scan_function(&fs, cg, fn, 1)) return 0;
     memcpy(stores, was, sizeof stores);
     memcpy(ints, was_ints, sizeof ints);
@@ -25307,8 +25319,11 @@ static int frame_summary(Codegen* cg, AstNode* fn) {
         else if (kind != EXIT_PARAM) keeps |= params;
         else if (by >= 0) stores[by] |= params & ~(1ULL << by);
         if (by >= 0 && x->sets != STORE_POINTERS) ints[by] |= params & ~(1ULL << by);
+        if (kind == EXIT_CALL && !x->call.param) indirect |= params;
+        else if (kind != EXIT_RETURN && kind != EXIT_PARAM) direct |= params;
     }
     free_frame_scan(&fs);
+    fn->keeps_indirect = indirect & ~direct;
     if (keeps == fn->keeps && gives == fn->gives && !memcmp(stores, was, sizeof stores) &&
         !memcmp(ints, was_ints, sizeof ints))
         return 0;
