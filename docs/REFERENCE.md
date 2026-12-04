@@ -1256,7 +1256,7 @@ fwritten.lap:25:48: error: cannot store &t in the global 'gp', which outlives th
 3 errors, compilation failed
 ```
 
-Fix: store the address of a global or of heap memory through the pointer, or keep `q` inside the function. Measured with 0.45.19 (hallazgo 89): of 27 forms that let `&t` out through `q` this way, 26 compiled (the one through a global already was an error), and so did 3 atomic stores of `&t` in a global or through a parameter. A local integer, struct or array whose address is taken does not get what such a store gives (an integer gets a pointer only through a cast; the fields and elements of a struct or an array are not followed). Refused although safe: a local pointer whose address is taken and that is stored, returned or passed to a function that keeps it, in a function that also stores a frame address through some other local pointer or global (every such store counts for it). Tests: `tests/errors/memfix_frame_written.lap` (10 forms), `tests/lang/frame_written_ok.lap`, and `tests/memfix/kernel_frame_written_ok.lap` under QEMU.
+Fix: store the address of a global or of heap memory through the pointer, or keep `q` inside the function. Measured with 0.45.19 (hallazgo 89): of 27 forms that let `&t` out through `q` this way, 26 compiled (the one through a global already was an error), and so did 3 atomic stores of `&t` in a global or through a parameter. In 0.45.20 a local integer, struct or array whose address is taken did not get what such a store gives, and every such store counted for every local pointer whose address is taken, so one that is stored, returned or passed to a function that keeps it was refused when the function stored a frame address through some other pointer; since 0.45.21 a store goes only where its pointer may point, integers, structs and arrays included (A store through a pointer sets only what it may point to, below). Tests: `tests/errors/memfix_frame_written.lap` (10 forms), `tests/lang/frame_written_ok.lap`, and `tests/memfix/kernel_frame_written_ok.lap` under QEMU.
 
 **A call through a function pointer (0.45.20).** A call through a local, a parameter or a global that is not a function (`let h = &keep; h(&t);`, see Function pointers) has no summary: the function it runs is not known there. Each of its arguments goes out of the frame like one passed to a function that keeps it, unless the frame lasts as long as the program (`main`, `_start`, a function that never returns); in a summary, a parameter passed to it is kept, so its callers are checked as for `keep`. Integers, the address of a global, a pointer from the caller, and a direct call by the function's name are fine. What stays allowed (`findirect_ok.lap`) prints `42`, `40` and `7`, each on its line:
 
@@ -1302,13 +1302,13 @@ What is refused (`findirect.lap`: `let h = &keep; return h(&t);`, and `call(&kee
 findirect.lap:11:14: error: cannot pass &t to 'h', a function pointer: the function it calls is not known here and may keep it after it returns: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or call the function by its name so that this check can read what it does
      11 |     return h(&t);
         |              ^
-findirect.lap:20:24: error: cannot pass &t to 'call', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'call' copy the value instead of the pointer
+findirect.lap:20:24: error: cannot pass &t to 'call', which passes its parameter 'p' to a function pointer, whose function is not known there and may keep it after it returns: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'call' call that function by its name
      20 |     return call(&keep, &t);
         |                        ^
 2 errors, compilation failed
 ```
 
-Fix: call the function by its name (`peek(&t)` is fine: its summary says it does not keep the pointer), or pass the address of a global or of heap memory. Measured with 0.45.19: the 9 forms of this kind compiled (a local, a global and a parameter holding the function, a variable that holds `&t`, a statement, a local array, `&t + 8`, `&P { ... }`, and a function that passes its parameter on). Refused although safe: a function pointer whose functions only read what they get (a comparison callback given two locals). This is a rule, not a summary: a set of the functions whose address the program takes would not cover a pointer that comes from the firmware or from an integer. Tests: `tests/errors/memfix_frame_indirect.lap` (8 forms), `tests/lang/frame_indirect_ok.lap`, and `tests/memfix/kernel_frame_indirect_ok.lap` under QEMU.
+Since 0.45.21 a function that keeps its parameter only by passing it to a function pointer is named so (the second message; in 0.45.20 it said `which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does)`). Fix: call the function by its name (`peek(&t)` is fine: its summary says it does not keep the pointer), or pass the address of a global or of heap memory. Measured with 0.45.19: the 9 forms of this kind compiled (a local, a global and a parameter holding the function, a variable that holds `&t`, a statement, a local array, `&t + 8`, `&P { ... }`, and a function that passes its parameter on). Refused although safe: a function pointer whose functions only read what they get (a comparison callback given two locals). This is a rule, not a summary: a set of the functions whose address the program takes would not cover a pointer that comes from the firmware or from an integer. Tests: `tests/errors/memfix_frame_indirect.lap` (8 forms), `tests/lang/frame_indirect_ok.lap`, and `tests/memfix/kernel_frame_indirect_ok.lap` under QEMU.
 
 **The receiver of a method declared without a type (0.45.20).** For `k.keep(&t)` the impl is the one for the receiver's type as `expr_ty` sees it, and the check now finds that type also for a `let` without a type, from its initializer, as the compiler binds it: an integer is `i64` (also `2 as u8`, a `u8` variable, a call that returns `u8`), and a pointer keeps its type (`&t`, `&s`, `0 as *i64`, `"..."`, a pointer variable, a call of a function of the program that returns one). It also reads a receiver that is an integer literal, a string, `&v` of a variable, or such a call (`small().keep(&t)`). The type is the one the `let` saw: a name declared later that hides one of its initializer does not change it. Anything else (an arithmetic expression, a field, an element, an enum, a generic call) is still compared with every impl by that name. What stays allowed (`frecv_ok.lap`, an `impl Keep for i64` that stores `p` in `gp`, and impls for `u8` and `*P` that only read it) prints `37` and `19`, each on its line:
 
@@ -1379,16 +1379,107 @@ The same type of a `let` without a type makes it an integer offset in `q - k` (0
 
 None of these changed a program of this repository: the `-S` of `tests/`, `examples/` and `bench/` is the same in every mode, and no `.err` of `tests/errors/` changed.
 
+**A frame address kept in an element or a field of a local (0.45.21).** A local array or struct is one value for the check: it holds what any store into one of its parts gave. Such a store is `a[i] = e`, `s.f = e`, `s.arr[i] = e`, `a[i].f = e`, a literal given to it (`let s: Box = Box { p: &t, v: 0 };`, `s = Box { ... };`), a store through a pointer that may point into it (`ps.p = e` with `ps = &s`, `*pa = e` with `pa = &a[0]`), a function that stores through `&a[0]` or `&s`, and an atomic store on `&a[0]`. Reading one of its parts (`a[j]`, `s.p`, `s.arr[1]`, `a[1].p`), copying it whole (`let s2: Box = s;`, `s2 = s`), returning it by value, passing it by value to a function that keeps it, or storing it in a global gives what it holds. The integer fields of a struct are kept apart (a struct has a second value for them): `s.v` of an integer field `v` gives what was stored in an integer field (`s.v = &t as i64`), not what `s.p` holds; a store into a field through a pointer whose struct type is known (declared, or the type of a `let` without one) goes to the one or the other, and one whose part is not known goes to both. A value read through a local pointer in one step (`*pq`, `pq[i]`, `ps.p`, `*b[0]`) gives what is stored where that pointer may point (below). The message says where the address was kept: `it comes from &t (line 8, stored in an element or a field of 'a')`; returning the struct itself says `keep in 's' the value itself, or the address of a global or of heap memory`. What stays allowed (`fpart_ok.lap`) prints `50` and `11`, each on its line:
+
+```
+struct Box { p: *i64, v: i64 }
+
+let g: i64 = 40;
+
+fn elements() -> i64 {
+    let t: i64 = 10;
+    let a: [*i64; 2];
+    a[0] = &t;                   // a frame address in an element, used only here
+    a[1] = &g;
+    return *a[0] + *a[1];
+}
+
+fn fields() -> i64 {
+    let t: i64 = 3;
+    let b: Box = Box { p: &t, v: 4 };
+    let pb: *Box = &b;
+    return b.v + pb.v + *b.p;    // the integer field is read apart from p
+}
+
+fn main() -> i64 {
+    print_int(elements());       // 50
+    println("");
+    print_int(fields());         // 11
+    println("");
+    return 0;
+}
+```
+
+What is refused (`fpart.lap`: `a[0] = &t; gp = a[0];`, `s.p = &t; s.v = 0; return s;` in `fn whole() -> Box`, and `let ps: *Box = &s; ps.p = &t; gp = s.p;`):
+
+```
+fpart.lap:9:11: error: cannot store a[0] in the global 'gp', which outlives the function: it comes from &t (line 8, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+      9 |     gp = a[0];
+        |           ^
+fpart.lap:17:12: error: cannot return s: it holds &t (line 15, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); keep in 's' the value itself, or the address of a global or of heap memory
+     17 |     return s;
+        |            ^
+fpart.lap:25:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 24, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     25 |     gp = s.p;
+        |            ^
+3 errors, compilation failed
+```
+
+Fix: keep in the array or the struct the value itself, or the address of a global or of heap memory, or use what it points to only inside the function. Measured with 0.45.20 (hallazgo 94): 21 forms compiled, among them every one above, by a variable index, an array of structs, a field array, a copy, a call that keeps it, a store through a parameter, a function that stores through `&a[0]`, a literal, a whole struct copied or stored, a read through a pointer, and a store in a loop; so did 5 forms through an integer field. A store through a pointer kept in a part of a local is one through that pointer, so the local comes from where the pointer does: `h.next = out; h.next.p = &t;` and `a[0] = out; a[0].p = &t;` are `cannot store &t through 'h', which comes from the parameter 'out', whose memory the caller keeps: ...` (hallazgo 95; 4 forms compiled with 0.45.20). Tests: `tests/errors/memfix_frame_part.lap` (20 forms), `tests/lang/frame_targets_ok.lap`, and `tests/memfix/kernel_frame_targets_ok.lap` under QEMU.
+
+**A store through a pointer sets only what it may point to (0.45.21).** For each pointer the check keeps the locals it may point into: the variable of each frame address it gets (`&q`, `&a[i]`, `&s.f`, an array used as a value), and, through copies (`let p2 = p;`), calls that give back their argument and pointers read in one step through another one (`let p = *pp;`, `let n = ps.next;`), the ones those may point into; for a local array or struct, the ones the pointers kept in it may point into. A store through a pointer (`*p = e`, `p[i] = e`, `p.f = e`, `**pp = e`, a function that stores through it, an atomic builtin on it) is an assignment of those locals only, whatever their type: a pointer, an integer (`*pn = &t as i64` with `pn = &n`: `n` holds `&t`), an array or a struct (see above). A pointer whose origin is not followed (a call that does not give back its argument, a value read through two steps, a global, `&P { ... }`) still counts for every local whose address is taken and that can hold a pointer (declared as a pointer or with a type parameter, a `let` without a type that is not an integer, a struct, an array whose elements are not integers). What stays allowed (`ftargets_ok.lap`) prints `7`:
+
+```
+let g: i64 = 40;
+let h: i64 = 2;
+let gp: *i64 = 0;
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
+
+fn two() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &g;
+    let r: *i64 = &g;
+    set(&q, &t);                 // only q can get &t
+    set(&r, &h);
+    gp = r;                      // 0.45.20 refused this
+    return *q + *gp;
+}
+
+fn main() -> i64 {
+    print_int(two());            // 7
+    println("");
+    return 0;
+}
+```
+
+What is refused (`ftargets.lap`: `let pp: **i64 = &q; if (c > 0) { pp = &r; } *pp = &t; gp = r;`, so `pp` may point to `r`):
+
+```
+ftargets.lap:13:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 12, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     13 |     gp = r;
+        |          ^
+1 error, compilation failed
+```
+
+Fix: store the address of a global or of heap memory through the pointer, or keep the local inside the function. Measured with 0.45.20: 7 of 8 safe forms of a store through one pointer and an escape of another local were refused (through `*pq`, by `set(&q, ...)`, then kept, returned, stored through a parameter, after a copy of the pointer, in a branch); they compile now, and 2 forms where the pointer may point to the local that leaves (a branch, a call that gives back its argument) are still refused. An integer that gets `&t as i64` through a pointer (2 forms) compiled with 0.45.20. Tests: `tests/errors/memfix_frame_into.lap`, `tests/lang/frame_targets_ok.lap`, and `tests/memfix/kernel_frame_targets_ok.lap` under QEMU.
+
+**`&q.a[i]` below a pointer (0.45.21).** An element of an array field, or a field of a struct field, of what a pointer `q` points to comes from `q`, as `&q[i]` and `&q.f` do: `&q.a[i]`, `&q.inner.a[i]`, `&q.inner.f`, when the type of `q` is a pointer to a struct (declared, or the type of a `let` without one). `let t: Arr; let q: *Arr = &t; return &q.a[1];` is `cannot return &q.a[1]: it comes from &t (line 13), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn element(out: *i64)) and fill it`; with 0.45.20 it compiled (3 forms, `tests/errors/memfix_frame_into.lap`). `fn at(q: *Arr) -> *i64 { return &q.a[2]; }`, with `q` from the caller, is fine. A field that is a pointer is read, not stepped into: `&q.p.a[1]` is not followed.
+
+The three rules of 0.45.21 changed no program of `tests/`, `examples/` or `bench/` (the `-S` is the same in the 7 modes) and no `.err` of `tests/errors/` but the one of `memfix_frame_indirect.lap`, whose `call` case has the new message of a function pointer (above); `tests/errors/memfix_addr_of_ptr.lap` got a second error (`return *q as i32` after `let q: *i64 = &p;` returns `&x` as an integer) and returns 0 now.
+
 Not followed, and so still compiled (all measured with probes; the list is the same in DESIGN_SECURITY §2.7):
 
-- `&q.a[i]` and other addresses two or more steps below a pointer `q`;
+- `&q.p.a[i]` and other addresses below a pointer kept in a field of what `q` points to;
 - `q - k` where `k` is not a literal, a variable of an integer type or of a type parameter, or arithmetic of those (since 0.45.20 a `let` without a type whose initializer is an integer counts: `let k = 8;`, `let k = small();`);
-- a frame address inside a struct passed by value, and a pointer read from memory (`let o = q.next;` does not hold what `q` holds; `a[0] = &t; gp = a[0];` with a local array of pointers);
+- a value read through two pointers (`gp = **ppq`), through a pointer whose origin is not followed (a call's result, a global), or through `&P { ... }` (`let p = &Box { p: &t, v: 0 }; gp = p.p;`), and a function that returns what it reads through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`);
 - an argument stored through that is not a name, a field or an element of one, or `&g` (a call's result: `link(next(out), &t)`);
-- an integer local whose address is taken and that gets a frame address cast to an integer through a pointer (`*pn = &t as i64`), and what an `asm` writes;
+- an integer local that gets a frame address cast to an integer through a pointer whose origin is not followed (a call's result), and what an `asm` writes;
 - `main` called from another function (its frame is treated as lasting as long as the program).
 
-Refused although safe: a method call whose receiver has no declared type and an initializer whose type is not followed (above), when some impl by that name (not the one that runs) keeps the parameter; what the order above does not reach (a branch, a loop, a variable whose address is taken); a global set again only after a call; a local pointer whose address is taken, when some other store through a pointer in the function writes a frame address; and a frame address passed to a function pointer whose functions do not keep it.
+Refused although safe: a method call whose receiver has no declared type and an initializer whose type is not followed (above), when some impl by that name (not the one that runs) keeps the parameter; what the order above does not reach (a branch, a loop, a variable whose address is taken or set by a part or through a pointer); a global set again only after a call; the other parts of a local array or struct that holds a frame address in one of them (`a[0] = &t; a[1] = &g; gp = a[1];`, also after `a[0] = &g`), except its integer fields; a local whose address is taken, when a store through a pointer whose origin is not followed writes a frame address; and a frame address passed to a function pointer whose functions do not keep it.
 
 ### Local arrays and `&a[i]`
 
