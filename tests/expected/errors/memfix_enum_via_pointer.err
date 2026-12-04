@@ -4,10 +4,10 @@ tests/errors/memfix_enum_via_pointer.lap:22:5: error: the result of 'look' is ke
 tests/errors/memfix_enum_via_pointer.lap:30:5: error: the result of 'look' is kept in 'p.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      30 |     p.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_pointer.lap:37:5: error: the result of 'look' is kept in 'p.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_pointer.lap:37:5: error: the result of 'look' is kept in 'p.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      37 |     p.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_pointer.lap:47:9: error: the result of 'look' is kept in 'p.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_pointer.lap:47:9: error: the result of 'look' is kept in 'p.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      47 |         p.e = look(5);
         |         ^
 tests/errors/memfix_enum_via_pointer.lap:58:9: error: the result of 'look' is kept in 'p.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
@@ -16,7 +16,7 @@ tests/errors/memfix_enum_via_pointer.lap:58:9: error: the result of 'look' is ke
 tests/errors/memfix_enum_via_pointer.lap:68:5: error: the result of 'look' is kept in 'p.s.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      68 |     p.s.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_pointer.lap:74:5: error: the result of 'look' is kept in 'p.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_pointer.lap:74:5: error: the result of 'look' is kept in 'p.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      74 |     p.e = look(5);
         |     ^
 7 errors, compilation failed

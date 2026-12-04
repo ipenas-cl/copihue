@@ -1,13 +1,13 @@
-tests/errors/memfix_enum_dead_store.lap:22:13: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:22:13: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      22 |         let r = look(a);
         |             ^
-tests/errors/memfix_enum_dead_store.lap:31:5: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:31:5: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      31 |     r = look(5);
         |     ^
-tests/errors/memfix_enum_dead_store.lap:36:9: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:36:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      36 |     let r = look(1);
         |         ^
-tests/errors/memfix_enum_dead_store.lap:38:9: error: the result of 'look' is kept in 's', which is not read before it is written again, hidden by another 'let s' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:38:9: error: the result of 'look' is kept in 's', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      38 |     let s: Look = look(2);
         |         ^
 tests/errors/memfix_enum_dead_store.lap:44:9: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
@@ -16,28 +16,28 @@ tests/errors/memfix_enum_dead_store.lap:44:9: error: the result of 'look' is kep
 tests/errors/memfix_enum_dead_store.lap:55:5: error: the result of 'look' is kept in 'h.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      55 |     h.e = look(5);
         |     ^
-tests/errors/memfix_enum_dead_store.lap:62:5: error: the result of 'look' is kept in 'h.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:62:5: error: the result of 'look' is kept in 'h.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      62 |     h.e = look(5);
         |     ^
-tests/errors/memfix_enum_dead_store.lap:68:9: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:68:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      68 |     let r = look(1);
         |         ^
-tests/errors/memfix_enum_dead_store.lap:74:9: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:74:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      74 |     let r = look(1);
         |         ^
-tests/errors/memfix_enum_dead_store.lap:82:5: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:82:5: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      82 |     r = look(5);
         |     ^
-tests/errors/memfix_enum_dead_store.lap:90:21: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:90:21: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      90 |     while (i < 3) { r = look(i); i = i + 1; }
         |                     ^
-tests/errors/memfix_enum_dead_store.lap:102:9: error: the result of 'get' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = k.get(...);' to drop it on purpose
+tests/errors/memfix_enum_dead_store.lap:95:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     95 |     let r = look(1);
+        |         ^
+tests/errors/memfix_enum_dead_store.lap:102:9: error: the result of 'get' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = k.get(...);' to drop it on purpose
     102 |     let r = k.get();
         |         ^
 tests/errors/memfix_enum_dead_store.lap:109:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
     109 |     let r = look(1);
-        |         ^
-tests/errors/memfix_enum_dead_store.lap:95:9: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
-     95 |     let r = look(1);
         |         ^
 14 errors, compilation failed

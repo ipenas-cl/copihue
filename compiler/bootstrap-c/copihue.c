@@ -339,10 +339,12 @@ static void print_message_names(FILE* out, const char* msg) {
     }
 }
 
-// The errors of the function being generated (0.45.30). Its checks that walk
-// the whole body (where a frame address goes, ...) run before its code, so
-// what they found further down came out first; held, they are printed when
-// the function is done, by file (in the order each first came), line, column.
+// The errors of the code generation, held and printed by file (in the order
+// each first came), line, column. The checks that walk a whole function body
+// (where a frame address goes, ...) run before its code, so what they found
+// further down came out first (held per function since 0.45.30); and --flat
+// generates _start first, wherever it is (held for all functions since
+// 0.45.31).
 typedef struct { const char* file; int file_rank, line, col, seq; char* text; } HeldDiag;
 static HeldDiag* g_held = NULL;
 static int g_nheld = 0, g_held_cap = 0, g_holding = 0;
@@ -11144,7 +11146,8 @@ static int kept_value_read(AstNode* fn, KeptPlace* k) {
 // A call n to fn that returns an enum and drops that decision (R3): the whole
 // statement (every enum since 0.45.25, an Ok/Err one since 0.45.17), or the
 // value kept in a place (into) that is never read (0.45.26), or since 0.45.29
-// not read before it is written again, hidden or out of scope. The call is
+// not read before it is written again, hidden or out of scope (since 0.45.31
+// "hidden" only when the function declares that name again). The call is
 // named as the source writes it (k.get, not the impl's symbol); `?` is offered
 // only for the shape it takes.
 static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) {
@@ -11164,11 +11167,16 @@ static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) 
         diag_error(STMT_POS(into->at),
                    "the result of '%.*s' is kept in '%s', which is never read; match it%s, or write "
                    "'let _ = %s;' to drop it on purpose", name_len, n->name, place, try_it, call);
-    else
+    else if (fn_name_decls(g_cur_fn, into->name) > 1)
         diag_error(STMT_POS(into->at),
                    "the result of '%.*s' is kept in '%s', which is not read before it is written again, "
                    "hidden by another 'let %s' or out of scope; match it%s, or write 'let _ = %s;' to drop "
                    "it on purpose", name_len, n->name, place, into->name, try_it, call);
+    else
+        diag_error(STMT_POS(into->at),
+                   "the result of '%.*s' is kept in '%s', which is not read before it is written again or out "
+                   "of scope; match it%s, or write 'let _ = %s;' to drop it on purpose", name_len, n->name, place,
+                   try_it, call);
 }
 
 // R3 for a statement s that keeps the enum a call (value) returns in a place,
@@ -27628,16 +27636,7 @@ static void check_entry_addresses(Codegen* cg, AstNode* fn) {
     free(s.holds);
 }
 
-static void gen_func_body(Codegen* cg, AstNode* n);
-
-// One function: its code, then its errors in the order of the source (diag_hold).
 void gen_func(Codegen* cg, AstNode* n) {
-    diag_hold();
-    gen_func_body(cg, n);
-    diag_release();
-}
-
-static void gen_func_body(Codegen* cg, AstNode* n) {
     g_tail_acc = 0;
     g_tail_nparam = 0;
     g_eret_off = 0;
@@ -29203,6 +29202,9 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
     }
     g_emit_section = ".text";
     frame_summaries(&cg);
+    // The errors of the functions, the data blocks and the lets in code
+    // sections, in the order of the source (diag_hold), not of generation.
+    diag_hold();
 
     // --flat: the image starts executing at its first byte, so _start goes first.
     // A named section around _start is opened before it, so the entry is still
@@ -29303,6 +29305,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
             }
         }
     }
+    diag_release();
     emit_bound_ends(&cg);
     // The pad is in the section that holds _start, after that section's end
     // label, so the measured span excludes the signature. A boot image that
