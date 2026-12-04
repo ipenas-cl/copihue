@@ -1,0 +1,10 @@
+tests/errors/array_one_element.lap:10:13: error: an array of arrays ([[i64; 1]; 1]) is not supported; use one array of 1 element ([i64; 1]) and index it as a[i * 1 + j], or an array of structs (struct Row { c: [i64; 1] } and [Row; 1], then a[i].c[j])
+     10 |     let m: [[i64; 1]; 1];
+        |             ^
+tests/errors/array_one_element.lap:8:9: error: 's.a' is an array of 1 element; assign its elements, as in 's.a[0] = ...'
+      8 |     s.a = t.a;
+        |         ^
+tests/errors/array_one_element.lap:9:15: error: 's.a' is an array of 1 element; write 's.a[0]' for the first one or '&s.a[0]' for its address
+      9 |     let v = s.a;
+        |               ^
+3 errors, compilation failed

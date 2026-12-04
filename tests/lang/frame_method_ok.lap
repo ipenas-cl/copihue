@@ -1,0 +1,118 @@
+// What stays allowed next to the frame rules of 0.45.19 for methods, generics and a store through
+// another parameter: a method or a generic that reads what it gets, one that gives its argument
+// back when the caller keeps the result in its own frame, an impl of another type that does not
+// keep it, a link between two nodes of the caller's frame (by a method and by a function), a
+// generic that stores through a pointer to a local, a global passed to a method that keeps it, and
+// main's frame (it lasts as long as the program). tests/memfix/kernel_frame_method_ok.lap runs the
+// same operations under QEMU. Each value on its line.
+struct Node { v: i64, next: *Node }
+
+let gp: *i64 = 0;
+let g: i64 = 40;
+
+trait Rd { fn rd(a: Self, p: *i64) -> i64 }
+trait Keep { fn keep(a: Self, p: *i64) -> i64 }
+trait Give { fn give(a: Self, p: *i64) -> *i64 }
+trait Link { fn link(a: Self, b: *Node) -> i64 }
+
+impl Rd for i64 {
+    fn rd(a: Self, p: *i64) -> i64 { return a + *p; }
+}
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+impl Keep for u8 {
+    fn keep(a: Self, p: *i64) -> i64 { return *p; }
+}
+
+impl Give for i64 {
+    fn give(a: Self, p: *i64) -> *i64 { return p; }
+}
+
+impl Link for *Node {
+    fn link(a: Self, b: *Node) -> i64 {
+        a.next = b;
+        return b.v;
+    }
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn id<T>(x: T) -> T {
+    return x;
+}
+
+fn rdg<T>(p: *T) -> T {
+    return *p;
+}
+
+fn put<T>(a: *T, b: T) {
+    *a = b;
+}
+
+fn link2(a: *Node, b: *Node) {
+    a.next = b;
+}
+
+fn methods() -> i64 {
+    let t: i64 = 5;
+    let k: i64 = 2;
+    let q = k.give(&t);
+    *q = *q + 1;
+    return k.rd(&t);
+}
+
+fn other_type() -> i64 {
+    let t: i64 = 7;
+    let k: u8 = 1;
+    return k.keep(&t);
+}
+
+fn links() -> i64 {
+    let a: Node;
+    let b: Node;
+    a.v = 1;
+    b.v = 9;
+    let p: *Node = &a;
+    let w = p.link(&b);
+    link2(&b, &a);
+    return w + a.next.v + b.next.v;
+}
+
+fn generics() -> i64 {
+    let t: i64 = 3;
+    let q: *i64 = 0;
+    put(&q, &t);
+    let r = id(&t);
+    *r = *r * 10;
+    return rdg(q) + rdg(&t);
+}
+
+fn kept_global() -> i64 {
+    let k: i64 = 4;
+    let v = k.keep(&g);
+    return v + *gp;
+}
+
+fn main() -> i32 {
+    let t: i64 = 2;
+    let k: i64 = 1;
+    k.keep(&t);
+    show(*gp);                      // 2
+    show(methods());                // 8
+    show(other_type());             // 7
+    show(links());                  // 19
+    show(generics());               // 60
+    show(kept_global());            // 44
+    show(*gp);                      // 40
+    return 0;
+}

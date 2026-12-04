@@ -1,0 +1,22 @@
+tests/errors/memfix_frame_method.lap:42:19: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     42 |     return k.keep(&t);
+        |                   ^
+tests/errors/memfix_frame_method.lap:48:20: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     48 |     return keep(k, &t);
+        |                    ^
+tests/errors/memfix_frame_method.lap:54:19: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     54 |     return k.keep(&t);
+        |                   ^
+tests/errors/memfix_frame_method.lap:59:17: error: cannot pass &t to 'hold', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'hold' copy the value instead of the pointer
+     59 |     return hold(&t);
+        |                 ^
+tests/errors/memfix_frame_method.lap:65:14: error: cannot return k.give(...): it comes from &t (line 65), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn given_back(out: *i64)) and fill it
+     65 |     return k.give(&t);
+        |              ^
+tests/errors/memfix_frame_method.lap:71:12: error: cannot store k.give(...) in the global 'gp', which outlives the function: it comes from &t (line 71), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     71 |     gp = k.give(&t);
+        |            ^
+tests/errors/memfix_frame_method.lap:76:21: error: cannot pass &t to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
+     76 |     return out.link(&t);
+        |                     ^
+7 errors, compilation failed

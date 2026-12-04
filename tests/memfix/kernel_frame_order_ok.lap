@@ -1,0 +1,190 @@
+// Flat kernel at 0x8000 for QEMU (0.45.19), with and without --checked: the operations of
+// tests/lang/frame_order_ok.lap, which the frame check accepts since 0.45.19 because it follows
+// the order of a block (a pointer set to a frame address and then to a global before it is
+// returned or stored, a copy taken before that, a local pointer from a parameter set to a local
+// before the store through it, a parameter kept only in a variable set again, the same in a loop
+// body, and a global set to a frame address and set again before anything can read it). COM1 says
+// MEMOK, or FAIL and the number of the first check that failed.
+
+struct P { x: i64, y: i64 }
+struct Node { v: i64, next: *Node }
+
+let bad: i64 = 0;
+let g: P;
+let gi: i64 = 40;
+let gp: *i64 = 0;
+let g2: *i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn mk() -> *P {
+    let t: P = P { x: 1, y: 2 };
+    let q: *P = &t;
+    q.x = 5;
+    q = &g;
+    return q;
+}
+
+fn with(p: *i64) -> i64 {
+    gp = p;
+    let v = *gp;
+    gp = 0;
+    return v;
+}
+
+fn cleared() -> i64 {
+    let t: i64 = 7;
+    return with(&t);
+}
+
+fn cleared_here() -> i64 {
+    let t: i64 = 8;
+    gp = &t;
+    let v = *gp + 1;
+    gp = 0;
+    return v;
+}
+
+fn relinked(out: *Node) -> i64 {
+    let t: Node;
+    let n: Node;
+    t.v = 3;
+    let o = out;
+    o = &n;
+    o.next = &t;
+    return n.next.v;
+}
+
+fn reassigned() -> i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let v = *q;
+    q = &gi;
+    g2 = q;
+    return v + *g2;
+}
+
+fn copied() -> i64 {
+    let t: i64 = 2;
+    let q: *i64 = &t;
+    let r = q;
+    q = &gi;
+    g2 = q;
+    return *r + *g2;
+}
+
+fn keep_last(p: *i64) {
+    let q = p;
+    q = &gi;
+    gp = q;
+}
+
+fn summary() -> i64 {
+    let t: i64 = 5;
+    keep_last(&t);
+    return *gp;
+}
+
+fn in_loop(n: i64) -> i64 {
+    let t: i64 = 1;
+    let i: i64 = 0;
+    let s: i64 = 0;
+    while (i < n) {
+        let q: *i64 = &t;
+        s = s + *q;
+        q = &gi;
+        g2 = q;
+        i = i + 1;
+    }
+    return s + *g2;
+}
+
+fn kmain() -> i64 {
+    let root: Node;
+    g.x = 6;
+    let p = mk();
+    check(1, p.x == 6);
+    check(2, cleared() == 7);
+    check(3, cleared_here() == 9);
+    check(4, gp == 0);
+    check(5, relinked(&root) == 3);
+    check(6, reassigned() == 41);
+    check(7, copied() == 42);
+    check(8, summary() == 40);
+    check(9, in_loop(3) == 43);
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

@@ -100,7 +100,9 @@ tests/lang/field_ptr_call.lap
 tests/lang/field_ptr_chain.lap
 tests/lang/fn_pointer.lap
 tests/lang/frame_escape_ok.lap
+tests/lang/frame_method_ok.lap
 tests/lang/frame_ok.lap
+tests/lang/frame_order_ok.lap
 tests/lang/frame_store_ok.lap
 tests/lang/generic.lap
 tests/lang/global_arr_bound_ok.lap

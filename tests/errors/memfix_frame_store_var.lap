@@ -1,5 +1,7 @@
 // A variable that holds a frame address (set anywhere in the function, or copied from one that
 // does) cannot be stored where it outlives the function either (0.45.17). 0.45.16 compiled these.
+// Since 0.45.19 the check follows the order of a block, so `keep` sets q in a loop: the second
+// time round, q holds &a[1] when it is stored (set once after the store, it was refused before).
 struct Node { v: i64, next: *Node }
 
 let gp: *i64 = 0;
@@ -21,8 +23,11 @@ fn fill(out: **i64) {
 fn keep(i: i64) {
     let a: [i64; 4];
     let q: *i64 = 0;
-    garr[i] = q;
-    q = &a[1];
+    while (i < 4) {
+        garr[i] = q;
+        q = &a[1];
+        i = i + 1;
+    }
 }
 
 fn keep_cast() {

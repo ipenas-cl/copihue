@@ -1,0 +1,7 @@
+tests/errors/width_cmp_folded.lap:7:19: error: 'x + (2 + 3)' is computed as u8 in this comparison and can wrap around; write '((x + (2 + 3)) as u8)' to compare the wrapped value, or 'x as i64 + (2 + 3)' for the exact value
+      7 |     if (x + (2 + 3) == 255) { return 1; }
+        |                   ^
+tests/errors/width_cmp_folded.lap:8:17: error: 'x - (3 * 4)' is computed as u8 in this comparison and can wrap around; write '((x - (3 * 4)) as u8)' to compare the wrapped value, or 'x as i64 - (3 * 4)' for the exact value
+      8 |     if (x - 3 * 4 == 7) { return 2; }
+        |                 ^
+2 errors, compilation failed

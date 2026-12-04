@@ -1,4 +1,4 @@
-tests/errors/memfix_ret_lit_var.lap:7:12: error: cannot return q: it holds &P { ... } (line 6), and the literal lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); declare the function '-> P' and return P { ... }
+tests/errors/memfix_ret_lit_var.lap:7:12: error: cannot return q: it holds &P { ... } (line 6), and the literal lives in this function's frame, which is gone after the return; declare the function '-> P' and return P { ... }
       7 |     return q;
         |            ^
 1 error, compilation failed

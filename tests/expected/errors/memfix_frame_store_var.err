@@ -1,13 +1,13 @@
-tests/errors/memfix_frame_store_var.lap:11:16: error: cannot store q through the parameter 'out', whose memory the caller keeps: it holds &t (line 10), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
-     11 |     out.next = q;
+tests/errors/memfix_frame_store_var.lap:13:16: error: cannot store q through the parameter 'out', whose memory the caller keeps: it holds &t (line 12), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     13 |     out.next = q;
         |                ^
-tests/errors/memfix_frame_store_var.lap:18:12: error: cannot store r through the parameter 'out', whose memory the caller keeps: it holds &t (line 16), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
-     18 |     *out = r;
+tests/errors/memfix_frame_store_var.lap:20:12: error: cannot store r through the parameter 'out', whose memory the caller keeps: it holds &t (line 18), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     20 |     *out = r;
         |            ^
-tests/errors/memfix_frame_store_var.lap:24:15: error: cannot store q through the global 'garr', which outlives the function: it holds &a[1] (line 25), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
-     24 |     garr[i] = q;
-        |               ^
-tests/errors/memfix_frame_store_var.lap:31:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 30), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
-     31 |     gp = q as *i64;
+tests/errors/memfix_frame_store_var.lap:27:19: error: cannot store q through the global 'garr', which outlives the function: it holds &a[1] (line 28), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     27 |         garr[i] = q;
+        |                   ^
+tests/errors/memfix_frame_store_var.lap:36:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 35), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     36 |     gp = q as *i64;
         |          ^
 4 errors, compilation failed

@@ -1,0 +1,8 @@
+// An asm("...") whose text nasm refuses (0.45.19, hallazgo 80). The compiler copies the text as it
+// is written, so the message names this asm, not a compiler bug (0.45.18 said "this is a compiler
+// bug, please report it"). tests/run_tests.sh builds it with -c, where nasm assembles it; --native
+// refuses it like any asm.
+fn main() -> i32 {
+    asm("movq rax, nosuchreg");
+    return 0;
+}

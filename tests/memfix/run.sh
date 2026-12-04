@@ -89,7 +89,14 @@
 #    call ran, in order (0.45.17 generated none of them). tests/memfix/kernel_frame_calls_ok.lap
 #    (0.45.18, with and without --checked) runs what stays allowed next to the frame rules of
 #    0.45.18: calls that read, fill, link or return a pointer of the caller's frame, a local pointer
-#    to the frame, and a global kept by a function.
+#    to the frame, and a global kept by a function. tests/memfix/kernel_frame_method_ok.lap (0.45.19,
+#    with and without --checked) runs the same for methods and generics: a method or a generic that
+#    reads what it gets or gives it back into the caller's frame, an impl of another type that does
+#    not keep it, a link between two nodes of the frame, a generic that stores through a pointer to a
+#    local, and a global kept by a method. tests/memfix/kernel_frame_order_ok.lap (0.45.19, with and
+#    without --checked) runs what the check accepts since it follows the order of a block: a pointer
+#    set to a frame address and then to a global before it is returned or stored, a copy taken
+#    before that, and a global set to a frame address and set again before anything can read it.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -186,7 +193,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_signed_load.lap tests/memfix/kernel_width.lap tests/memfix/kernel_deref_width.lap \
          tests/memfix/kernel_ptr_array.lap tests/memfix/kernel_ptr_array_bound.lap \
          tests/memfix/kernel_field_ptr_array.lap tests/memfix/kernel_arr_rest.lap tests/memfix/kernel_value_rules.lap \
-         tests/memfix/kernel_expr_stmt.lap tests/memfix/kernel_frame_calls_ok.lap; do
+         tests/memfix/kernel_expr_stmt.lap tests/memfix/kernel_frame_calls_ok.lap \
+         tests/memfix/kernel_frame_method_ok.lap tests/memfix/kernel_frame_order_ok.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -267,7 +275,11 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_expr_stmt.lap -O0" "kernel_expr_stmt.lap -O2" \
               "kernel_expr_stmt.lap -O0 --checked" "kernel_expr_stmt.lap -O2 --checked" \
               "kernel_frame_calls_ok.lap -O0" "kernel_frame_calls_ok.lap -O2" \
-              "kernel_frame_calls_ok.lap -O0 --checked" "kernel_frame_calls_ok.lap -O2 --checked"; do
+              "kernel_frame_calls_ok.lap -O0 --checked" "kernel_frame_calls_ok.lap -O2 --checked" \
+              "kernel_frame_method_ok.lap -O0" "kernel_frame_method_ok.lap -O2" \
+              "kernel_frame_method_ok.lap -O0 --checked" "kernel_frame_method_ok.lap -O2 --checked" \
+              "kernel_frame_order_ok.lap -O0" "kernel_frame_order_ok.lap -O2" \
+              "kernel_frame_order_ok.lap -O0 --checked" "kernel_frame_order_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

@@ -1,0 +1,58 @@
+// A frame address passed to a function that stores it through another of its parameters, when the
+// argument for that one is a parameter or a global of the caller, or a local pointer that comes
+// from one (0.45.19, hallazgo 88): link(out, &t) is out.next = &t. The summary says which
+// parameter is stored through which, and follows a function that passes both on. With 0.45.18
+// each compiled. Both arguments from the caller's frame are fine: link(&a, &b)
+// (frame_method_ok.lap).
+struct Node { v: i64, next: *Node }
+
+let gn: *Node = 0;
+let gp: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn through_param(out: *Node) {
+    let t: Node;
+    link(out, &t);
+}
+
+fn through_global() {
+    let t: Node;
+    link(gn, &t);
+}
+
+fn in_global() {
+    let t: i64 = 1;
+    set(&gp, &t);
+}
+
+fn through_local(out: *Node) {
+    let t: Node;
+    let o = out;
+    link(o, &t);
+}
+
+fn through_function(out: *Node) {
+    let t: Node;
+    hold(out, &t);
+}
+
+fn by_variable(out: *Node) {
+    let t: Node;
+    let q: *Node = &t;
+    link(out, q);
+}
+
+fn link(a: *Node, b: *Node) {
+    a.next = b;
+}
+
+fn set(a: **i64, b: *i64) {
+    *a = b;
+}
+
+fn hold(out: *Node, b: *Node) {
+    link(out, b);
+}

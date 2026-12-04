@@ -1,0 +1,82 @@
+// A frame address passed to a method of an impl that keeps it past the call or gives it back
+// (0.45.19, hallazgo 88). A method has a summary like any function, and the call `k.keep(&t)`
+// (or `keep(k, &t)`) is resolved for it before the code is generated: the impl for the type the
+// receiver is declared with, or every impl by that name when the receiver has no declared type.
+// With 0.45.18 each compiled. A method that only reads what it gets is fine
+// (frame_method_ok.lap).
+struct Node { v: i64, next: *Node }
+
+let gp: *i64 = 0;
+
+trait Keep { fn keep(a: Self, p: *i64) -> i64 }
+trait Give { fn give(a: Self, p: *i64) -> *i64 }
+trait Link { fn link(a: Self, b: *Node) -> i64 }
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+impl Give for i64 {
+    fn give(a: Self, p: *i64) -> *i64 {
+        return p;
+    }
+}
+
+impl Link for *Node {
+    fn link(a: Self, b: *Node) -> i64 {
+        a.next = b;
+        return 0;
+    }
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn dot_call() -> i64 {
+    let t: i64 = 1;
+    let k: i64 = 2;
+    return k.keep(&t);
+}
+
+fn plain_call() -> i64 {
+    let t: i64 = 1;
+    let k: i64 = 2;
+    return keep(k, &t);
+}
+
+fn untyped_receiver() -> i64 {
+    let t: i64 = 1;
+    let k = 2;
+    return k.keep(&t);
+}
+
+fn through_function() -> i64 {
+    let t: i64 = 1;
+    return hold(&t);
+}
+
+fn given_back() -> *i64 {
+    let t: i64 = 1;
+    let k: i64 = 2;
+    return k.give(&t);
+}
+
+fn given_back_stored() {
+    let t: i64 = 1;
+    let k: i64 = 2;
+    gp = k.give(&t);
+}
+
+fn through_receiver(out: *Node) -> i64 {
+    let t: Node;
+    return out.link(&t);
+}
+
+fn hold(p: *i64) -> i64 {
+    let k: i64 = 3;
+    return k.keep(p);
+}
