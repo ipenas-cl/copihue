@@ -1,0 +1,50 @@
+// A frame address stored through a local pointer that comes from a parameter or a global outlives
+// the function (0.45.18, hallazgo 24): the local is a copy of the parameter, of a copy, of a pointer
+// read through it (out.next), of a global, or the address of a global. With 0.45.17 each compiled.
+// A local pointer to this frame is fine (frame_escape_ok.lap).
+struct Node { v: i64, next: *Node }
+
+let gn: *Node = 0;
+let gp: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn copy_param(out: *Node) {
+    let t: Node;
+    let o = out;
+    o.next = &t;
+}
+
+fn copy_typed(out: *Node) {
+    let t: Node;
+    let o: *Node = out;
+    let o2 = o;
+    o2.next = &t;
+}
+
+fn copy_var(out: **i64) {
+    let t: i64 = 1;
+    let q = &t;
+    let o = out;
+    *o = q;
+}
+
+fn read_through(out: *Node) {
+    let t: Node;
+    let o = out.next;
+    o.next = &t;
+}
+
+fn from_global() {
+    let t: Node;
+    let o = gn;
+    o.next = &t;
+}
+
+fn global_address() {
+    let t: i64 = 1;
+    let o: **i64 = &gp;
+    o[0] = &t;
+}

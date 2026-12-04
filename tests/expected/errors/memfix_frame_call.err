@@ -1,0 +1,19 @@
+tests/errors/memfix_frame_call.lap:17:10: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     17 |     keep(&t);
+        |          ^
+tests/errors/memfix_frame_call.lap:23:13: error: cannot pass q to 'keep_on', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): it holds &a[1] (line 22), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keep_on' copy the value instead of the pointer
+     23 |     keep_on(q);
+        |             ^
+tests/errors/memfix_frame_call.lap:27:15: error: cannot pass &Node { ... } to 'keep_node', which keeps its parameter 'n' after it returns (in a global or through one, or by passing it to a function that does): the literal lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep_node' copy the value instead of the pointer
+     27 |     keep_node(&Node { v: 1, next: 0 });
+        |               ^
+tests/errors/memfix_frame_call.lap:32:12: error: cannot return same(...): it comes from &t (line 32), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn return_call(out: *i64)) and fill it
+     32 |     return same(&t);
+        |            ^
+tests/errors/memfix_frame_call.lap:37:10: error: cannot store same(...) in the global 'gp', which outlives the function: it comes from &t (line 37), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     37 |     gp = same(&t);
+        |          ^
+tests/errors/memfix_frame_call.lap:43:12: error: cannot return q: it holds &t (line 42), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn return_var(out: *i64)) and fill it
+     43 |     return q;
+        |            ^
+6 errors, compilation failed

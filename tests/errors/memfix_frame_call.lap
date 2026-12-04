@@ -1,0 +1,66 @@
+// A frame address passed to a function that keeps it past the call, or given back by a function
+// that returns its argument (0.45.18, hallazgo 24). Each function has a summary: the parameters it
+// stores in a global or passes to a parameter that is kept, and those it may return; the summary
+// of a caller follows its callees'. With 0.45.17 each compiled. A function that only reads or fills
+// what it gets is fine (frame_escape_ok.lap).
+struct Node { v: i64, next: *Node }
+
+let gp: *i64 = 0;
+let gn: *Node = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn pass_addr() {
+    let t: i64 = 1;
+    keep(&t);
+}
+
+fn pass_var() {
+    let a: [i64; 4];
+    let q = &a[1];
+    keep_on(q);
+}
+
+fn pass_literal() {
+    keep_node(&Node { v: 1, next: 0 });
+}
+
+fn return_call() -> *i64 {
+    let t: i64 = 1;
+    return same(&t);
+}
+
+fn store_call() {
+    let t: i64 = 1;
+    gp = same(&t);
+}
+
+fn return_var() -> *i64 {
+    let t: i64 = 1;
+    let q = past(0, &t);
+    return q;
+}
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn keep_on(p: *i64) {
+    let q = p;
+    keep(q);
+}
+
+fn keep_node(n: *Node) {
+    let h = gn;
+    h.next = n;
+}
+
+fn same(p: *i64) -> *i64 {
+    return p;
+}
+
+fn past(n: i64, p: *i64) -> *i64 {
+    return p + n * 8;
+}

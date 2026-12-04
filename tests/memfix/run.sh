@@ -84,6 +84,12 @@
 #    tests/memfix/kernel_value_rules.lap (0.45.17, with and without --checked) runs what stays
 #    allowed next to the rules of 0.45.17: structs by value, compared field by field, `let _ = f();`
 #    repeated, a Result by match and `?`, and the frame addresses that do not outlive the function.
+#    tests/memfix/kernel_expr_stmt.lap (0.45.18, with and without --checked) runs statements that are
+#    an operation, a comparison, an index, a `*p`, a cast or a field over calls, and checks that every
+#    call ran, in order (0.45.17 generated none of them). tests/memfix/kernel_frame_calls_ok.lap
+#    (0.45.18, with and without --checked) runs what stays allowed next to the frame rules of
+#    0.45.18: calls that read, fill, link or return a pointer of the caller's frame, a local pointer
+#    to the frame, and a global kept by a function.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -179,7 +185,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_arr2.lap tests/memfix/kernel_const_size.lap tests/memfix/kernel_size_order.lap \
          tests/memfix/kernel_signed_load.lap tests/memfix/kernel_width.lap tests/memfix/kernel_deref_width.lap \
          tests/memfix/kernel_ptr_array.lap tests/memfix/kernel_ptr_array_bound.lap \
-         tests/memfix/kernel_field_ptr_array.lap tests/memfix/kernel_arr_rest.lap tests/memfix/kernel_value_rules.lap; do
+         tests/memfix/kernel_field_ptr_array.lap tests/memfix/kernel_arr_rest.lap tests/memfix/kernel_value_rules.lap \
+         tests/memfix/kernel_expr_stmt.lap tests/memfix/kernel_frame_calls_ok.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -256,7 +263,11 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_arr_rest.lap -O0" "kernel_arr_rest.lap -O2" \
               "kernel_arr_rest.lap -O0 --checked" "kernel_arr_rest.lap -O2 --checked" \
               "kernel_value_rules.lap -O0" "kernel_value_rules.lap -O2" \
-              "kernel_value_rules.lap -O0 --checked" "kernel_value_rules.lap -O2 --checked"; do
+              "kernel_value_rules.lap -O0 --checked" "kernel_value_rules.lap -O2 --checked" \
+              "kernel_expr_stmt.lap -O0" "kernel_expr_stmt.lap -O2" \
+              "kernel_expr_stmt.lap -O0 --checked" "kernel_expr_stmt.lap -O2 --checked" \
+              "kernel_frame_calls_ok.lap -O0" "kernel_frame_calls_ok.lap -O2" \
+              "kernel_frame_calls_ok.lap -O0 --checked" "kernel_frame_calls_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

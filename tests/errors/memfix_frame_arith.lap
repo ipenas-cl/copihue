@@ -1,0 +1,53 @@
+// What comes from a frame address is one too (0.45.18, hallazgo 24): `q + k`, `q - k` with an
+// integer k, `&q[i]` and `&q.f` of a pointer q that holds one, and `s.ptr` of a slice of a local
+// array, returned or stored in a global. With 0.45.17 each compiled. `p - q` of two pointers is a
+// number and is fine (frame_escape_ok.lap).
+struct P { x: i64, y: i64 }
+
+let gp: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn plus() -> *i64 {
+    let a: [i64; 4];
+    let q: *i64 = &a[0];
+    return q + 8;
+}
+
+fn direct() -> *i64 {
+    let t: i64 = 1;
+    return &t + 8;
+}
+
+fn minus(k: i64) -> *i64 {
+    let a: [i64; 4];
+    let q: *i64 = &a[3];
+    return q - k;
+}
+
+fn derived_var() -> *i64 {
+    let a: [i64; 4];
+    let q: *i64 = &a[0];
+    let r = (q as i64 + 16) as *i64;
+    return r;
+}
+
+fn element() -> *i64 {
+    let a: [i64; 4];
+    let q: *i64 = &a[0];
+    return &q[2];
+}
+
+fn field() {
+    let t: P;
+    let q: *P = &t;
+    gp = &q.y;
+}
+
+fn slice_ptr() -> *i64 {
+    let a: [i64; 4];
+    let s: []i64 = a;
+    return s.ptr;
+}

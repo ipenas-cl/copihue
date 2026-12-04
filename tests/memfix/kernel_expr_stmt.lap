@@ -1,0 +1,152 @@
+// Flat kernel at 0x8000 for QEMU (0.45.18), with and without --checked: a statement that is an
+// expression other than a call or an assignment evaluates its operands, its calls included, as
+// `let _ = e;` does. Each statement below calls bump(&n), which adds 1 to n, or step(k), which
+// appends k to the digits of trail, so the order of the calls shows. With 0.45.17 none of these
+// calls was generated (FAIL01). COM1 says MEMOK, or FAIL and the number of the first check that
+// failed.
+
+struct P { x: i64, y: i64 }
+
+let bad: i64 = 0;
+let trail: i64 = 0;
+let ga: [i64; 4];
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn bump_ptr(p: *i64) -> *i64 {
+    *p = *p + 1;
+    return p;
+}
+
+fn bump_p(p: *i64) -> P {
+    *p = *p + 1;
+    return P { x: *p, y: 0 };
+}
+
+fn step(k: i64) -> i64 {
+    trail = trail * 10 + k;
+    return k;
+}
+
+fn forms() -> i64 {
+    let n: i64 = 0;
+    let a: [i64; 4];
+    let s: P = P { x: 1, y: 2 };
+    bump(&n) + 1;
+    check(1, n == 1);
+    -bump(&n);
+    check(2, n == 2);
+    !bump(&n);
+    check(3, n == 3);
+    ~bump(&n);
+    bump(&n) == 1;
+    check(4, n == 5);
+    bump(&n) > 0 && bump(&n) > 0;
+    check(5, n == 7);
+    a[bump(&n) - 8];
+    ga[bump(&n) - 8];
+    check(6, n == 9);
+    *bump_ptr(&n);
+    &a[bump(&n) - 10];
+    check(7, n == 11);
+    bump(&n) as u8;
+    bump_p(&n).x;
+    check(8, n == 13);
+    P { x: bump(&n), y: s.y };
+    check(9, n == 14);
+    bump(&n) * (bump(&n) + 2);
+    check(10, n == 16);
+    step(1) + step(2) * step(3);
+    check(11, trail == 123);
+    0 - step(4) - step(5);
+    check(12, trail == 12345);
+    n;
+    s.x;
+    5;
+    check(13, n == 16 && s.x == 1);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    forms();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
