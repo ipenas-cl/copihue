@@ -26655,6 +26655,13 @@ void gen_func(Codegen* cg, AstNode* n) {
         emit(cg, "    xor rax, rax\n");
         emit(cg, ".Lret_%s:\n", g_fn_name);
         emit(cg, "    leave\n");
+        // Ring 3 gets rax (and rdx from -> (i64, i64)); rcx, r11 and rsp are its own,
+        // and the body keeps rbp and r12-r15. The other registers held what the body
+        // left (its arguments, the address of a local of the syscall stack): cleared
+        // (0.45.25, hallazgo 104).
+        emit(cg, "    xor ebx, ebx\n    xor esi, esi\n    xor edi, edi\n");
+        emit(cg, "    xor r8d, r8d\n    xor r9d, r9d\n    xor r10d, r10d\n");
+        if (!(n->flags & AF_PAIR)) emit(cg, "    xor edx, edx\n");
         if (param_count >= 7) {
             // Spacer and a6 sit above the saved r11. Drop them without
             // popping into rax: rax is the value sysret returns to ring 3.
