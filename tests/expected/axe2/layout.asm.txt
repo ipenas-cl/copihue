@@ -1,5 +1,6 @@
 bits 64
 org 0x400000
+default abs
 section .data align=4096
 table: db 1, 2, 3, 4
 counter: dq 7

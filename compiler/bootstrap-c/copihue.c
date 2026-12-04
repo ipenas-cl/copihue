@@ -28920,7 +28920,9 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
         free(global_symtab.vars);
         return;
     }
-    if (g_flat_org) fprintf(cg.out, "bits 64\norg %s\n%s\n", g_flat_org, g_pic ? "default rel\n" : "");
+    // The addressing mode is written either way: nasm 3.02 deprecates an
+    // implicit `default abs` (0.45.30), which is what it assembled before.
+    if (g_flat_org) fprintf(cg.out, "bits 64\norg %s\ndefault %s\n\n", g_flat_org, g_pic ? "rel" : "abs");
     if (g_flat_org) {
         // nasm counts an alignment from the start of the image, which is the
         // load address: a let is at a multiple of N only if the org is.

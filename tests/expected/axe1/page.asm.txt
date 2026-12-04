@@ -1,5 +1,6 @@
 bits 64
 org 0x400000
+default abs
 section .data
 magic: dq 1234605616436508552
 section .bss

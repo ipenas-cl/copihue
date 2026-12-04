@@ -1,5 +1,6 @@
 bits 64
 org 0x10000
+default abs
 section .data
 section .bss
 __bss_start:
