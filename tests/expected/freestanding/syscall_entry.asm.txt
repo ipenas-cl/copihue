@@ -1,3 +1,4 @@
+default abs
 section .data
 __syscall_rsp: dq 0
 __syscall_user_rsp: dq 0

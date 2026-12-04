@@ -1,3 +1,4 @@
+default abs
 section .data
 bias: dq 1
 section .text
