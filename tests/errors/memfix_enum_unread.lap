@@ -1,7 +1,8 @@
 // The enum a call returns, kept by `let` in a local that is never read, is an error (0.45.26, R3 of
 // DESIGN_SECURITY, its second half): the decision is dropped as surely as by `look(5);`. Each form
 // here compiled with 0.45.25: a plain enum, a typed let, an Ok/Err enum (which also offers '?'), a
-// generic function, a method, a local only written again, and one inside a block. A local that is
+// generic function, a method, a local only written again (since 0.45.29 each of its two values is an
+// error: tests/errors/memfix_enum_dead_store.lap), and one inside a block. A local that is
 // read anywhere (a match, an argument, a copy) stays allowed (tests/lang/enum_let_read.lap).
 enum Look { Near, Far }
 enum Res { Ok(i64), Err(i64) }

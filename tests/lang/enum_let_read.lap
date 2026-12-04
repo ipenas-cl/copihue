@@ -1,6 +1,8 @@
 // An enum a call returns, kept by `let` and read (0.45.26): a match, an argument, a copy, a local
 // written again and then read, an Ok/Err enum, and `let _` to drop one on purpose stay allowed next
-// to the R3 rule for a local never read (tests/errors/memfix_enum_unread.lap). The result of a
+// to the R3 rule for a local never read (tests/errors/memfix_enum_unread.lap). Since 0.45.29 the
+// first value of t is read too: overwriting it unread is an error (tests/errors/memfix_enum_dead_store.lap,
+// tests/lang/enum_store_read.lap). The result of a
 // method is an enum local too: with 0.45.25 `let m = k.get();` made m the address of a temporary,
 // and `match m` compared that address with the tags (ud2, or a wrong arm); a method that returns a
 // struct (`let p = k.mk();`) was an error. Each value on its line.
@@ -43,6 +45,7 @@ fn main() -> i32 {
     let s = r;
     show(use_look(s));                                  // 2
     let t = look(9);
+    show(use_look(t));                                  // 2
     t = look(1);
     show(use_look(t));                                  // 1
     let c = check(2);

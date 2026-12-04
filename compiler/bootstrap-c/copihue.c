@@ -3865,6 +3865,8 @@ AstNode* parse_primary(Parser* p) {
             advance_tok(p);
             AstNode* assign = ast_new(AST_ASSIGN);
             if (after_op) assign->flags |= AF_BAD;
+            assign->sline = t.line;
+            assign->scol = t.col;
             assign->name = strndup(t.s, t.len);
             assign->qual = qual;
             ast_add(assign, parse_expr(p));
@@ -10741,36 +10743,228 @@ static void refuse_entry_call(AstNode* n, AstNode* fn) {
 
 static void place_text(AstNode* n, char* buf, int len);
 
+// Where `let name = call;`, `name = call;` or `name.field = call;` keeps the
+// enum a call returns (R3): a local, or since 0.45.29 a field of a struct local.
+// at is that statement; live is kept_value_read's answer.
+typedef struct {
+    const char* name;
+    const char* field;   // NULL: the local itself
+    AstNode* at;
+    int live;            // its value may be read before it is written again or out of scope
+} KeptPlace;
+
+// Whether the kept place is live where a `break` and a `continue` go.
+typedef struct { int brk, cont; } LiveJumps;
+
+// 1 if n or a node under it is of type t.
+static int ast_contains(AstNode* n, AstType t) {
+    int i;
+    if (!n) return 0;
+    if (n->type == t) return 1;
+    for (i = 0; i < n->child_count; i++)
+        if (ast_contains(n->children[i], t)) return 1;
+    return 0;
+}
+
+static int is_kept_name(AstNode* n, const KeptPlace* k) {
+    return n && n->type == AST_IDENT && !n->qual && n->name && !strcmp(n->name, k->name);
+}
+
+// 1 if the match arm binds the kept name, which hides the place in its body.
+static int arm_hides_kept(AstNode* arm, const KeptPlace* k) {
+    int b;
+    for (b = 0; b < arm->array_size && b < arm->child_count; b++)
+        if (is_kept_name(arm->children[b], k)) return 1;
+    return 0;
+}
+
+// 1 if n may read the kept place: any node that carries its name (a field, an
+// element, a call through it, a shadowing local), except `name = e`, `let
+// name`, the target of `name.f = e`, a match arm that binds the name, and,
+// for a field, another field read as `name.g`. A shadowing `let` counts as a
+// read, so this never finds too few.
+static int kept_read_in(AstNode* n, const KeptPlace* k) {
+    int i;
+    if (!n) return 0;
+    if (n->type == AST_MATCH_ARM && arm_hides_kept(n, k)) return 0;
+    if (n->type == AST_FIELD_ASSIGN && n->child_count == 2 && is_kept_name(n->children[0], k))
+        return kept_read_in(n->children[1], k);
+    if (k->field && n->type == AST_FIELD_ACCESS && n->child_count == 1 && is_kept_name(n->children[0], k))
+        return !n->name || !strcmp(n->name, k->field);
+    if (n->type != AST_ASSIGN && n->type != AST_LET && n->name && !strcmp(n->name, k->name)) return 1;
+    for (i = 0; i < n->child_count; i++)
+        if (kept_read_in(n->children[i], k)) return 1;
+    return 0;
+}
+
+// 1 if n takes the address of the kept local or of a part of it: a pointer
+// may then read it anywhere after, so its stores are not followed.
+static int kept_address_taken(AstNode* n, const KeptPlace* k) {
+    int i;
+    if (!n) return 0;
+    if (n->type == AST_ADDR_OF) {
+        KeptPlace whole = { k->name, NULL, NULL, 0 };
+        return kept_read_in(n, &whole);
+    }
+    for (i = 0; i < n->child_count; i++)
+        if (kept_address_taken(n->children[i], k)) return 1;
+    return 0;
+}
+
+// Live before an expression statement e: it reads the place, the place is
+// live after it, or a `break`/`continue` in one of its match arms goes where
+// it is live (a `return` or a store there only makes this larger than needed).
+static int kept_live_expr(AstNode* e, int live, LiveJumps j, const KeptPlace* k) {
+    if (kept_read_in(e, k) || live) return 1;
+    return (ast_contains(e, AST_BREAK) && j.brk) || (ast_contains(e, AST_CONTINUE) && j.cont);
+}
+
+// 1 if s writes the whole kept place: `name = e`, or `name.field = e` for a field.
+static int kept_store(AstNode* s, const KeptPlace* k) {
+    if (s->type == AST_ASSIGN) return !s->qual && s->name && !strcmp(s->name, k->name);
+    return k->field && s->type == AST_FIELD_ASSIGN && s->child_count == 2 && s->name &&
+           !strcmp(s->name, k->field) && is_kept_name(s->children[0], k);
+}
+
+static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k);
+
+// A block, backward. A `let name` in it starts another local of that name:
+// the statements after it see that one, which is gone at the end of the block
+// and on a jump out of it; before it, the outer one is live if the `let` reads
+// it, after the block, or where a jump out of the block goes.
+static int kept_live_block(AstNode* b, int live, LiveJumps j, KeptPlace* k) {
+    LiveJumps none = { 0, 0 };
+    int i, decl = -1;
+    for (i = 0; i < b->child_count; i++) {
+        AstNode* s = b->children[i];
+        if (s && s->type == AST_LET && s->name && !strcmp(s->name, k->name)) decl = i;
+    }
+    if (decl >= 0) {
+        AstNode* let = b->children[decl];
+        int inner = 0;
+        for (i = b->child_count - 1; i > decl; i--) inner = kept_live_stmt(b->children[i], inner, none, k);
+        if (let == k->at) k->live = inner;
+        live = kept_read_in(let, k) || live || j.brk || j.cont;
+    }
+    for (i = (decl >= 0 ? decl : b->child_count) - 1; i >= 0; i--)
+        live = kept_live_stmt(b->children[i], live, j, k);
+    return live;
+}
+
+// A `while` (and a desugared `for`: cond, body, the step), to a fixed point:
+// the place is live at the head if the condition reads it, the loop may end
+// there with the place live after it, or the body may read it. Every pass
+// walks the whole body, so the last one, at the fixed point, sets k->live.
+static int kept_live_while(AstNode* w, int live, LiveJumps j, KeptPlace* k) {
+    AstNode* cond = w->children[0];
+    AstNode* body = w->child_count > 1 ? w->children[1] : NULL;
+    AstNode* step = w->child_count > 2 ? w->children[2] : NULL;
+    int head = 0;
+    for (;;) {
+        LiveJumps in = { live, kept_live_stmt(step, head, j, k) };
+        int at_head = kept_live_stmt(body, in.cont, in, k) | kept_read_in(cond, k) | live;
+        if (at_head == head) return head;
+        head = at_head;
+    }
+}
+
+// A match: each arm from the place's liveness after the match. An arm that
+// binds the name hides the place, which is live after the arm or where a jump
+// out of it goes.
+static int kept_live_match(AstNode* m, int live, LiveJumps j, KeptPlace* k) {
+    int i, any = kept_read_in(m->children[0], k);
+    for (i = 1; i < m->child_count; i++) {
+        AstNode* arm = m->children[i];
+        AstNode* body = arm->child_count > arm->array_size ? arm->children[arm->array_size] : NULL;
+        if (arm_hides_kept(arm, k)) any |= live || j.brk || j.cont;
+        else if (body && body->type == AST_BLOCK) any |= kept_live_block(body, live, j, k);
+        else any |= kept_live_expr(body, live, j, k);
+    }
+    return any;
+}
+
+// Whether the kept place is live before statement s, given live after it.
+static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k) {
+    if (!s) return live;
+    if (s == k->at) k->live = live;
+    switch (s->type) {
+    case AST_BLOCK:
+        return kept_live_block(s, live, j, k);
+    case AST_IF: {
+        int carry = (s->flags & AF_CARRY) != 0;
+        AstNode* then = s->child_count > 1 - carry ? s->children[1 - carry] : NULL;
+        AstNode* other = s->child_count > 2 - carry ? s->children[2 - carry] : NULL;
+        int in_then = kept_live_stmt(then, live, j, k);
+        int in_other = other ? kept_live_stmt(other, live, j, k) : live;
+        return in_then | in_other | (!carry && kept_read_in(s->children[0], k));
+    }
+    case AST_WHILE:
+        return kept_live_while(s, live, j, k);
+    case AST_MATCH:
+        return kept_live_match(s, live, j, k);
+    case AST_RETURN:
+        return kept_read_in(s, k);
+    case AST_BREAK:
+        return j.brk;
+    case AST_CONTINUE:
+        return j.cont;
+    case AST_ASSIGN:
+    case AST_FIELD_ASSIGN:
+        if (kept_store(s, k)) return kept_read_in(s->children[s->child_count - 1], k);
+        return kept_live_expr(s, live, j, k);
+    default:
+        return kept_live_expr(s, live, j, k);
+    }
+}
+
+// 1 if the value k->at stores in its place may be read before the place is
+// written again on every path, hidden by another `let` of its name, or out of
+// scope (R3 by assignment, 0.45.29). A function with a label or a `jmp`, or one
+// that takes the place's address, is not followed: every value counts as read.
+static int kept_value_read(AstNode* fn, KeptPlace* k) {
+    LiveJumps none = { 0, 0 };
+    if (!fn || fn->child_count < 1) return 1;
+    if (ast_contains(fn, AST_LABEL) || ast_contains(fn, AST_JMP) || kept_address_taken(fn, k)) return 1;
+    k->live = 1;
+    kept_live_stmt(fn->children[fn->child_count - 1], 0, none, k);
+    return k->live;
+}
+
 // A call n to fn that returns an enum and drops that decision (R3): the whole
 // statement (every enum since 0.45.25, an Ok/Err one since 0.45.17), or the
-// value of `let into = n;` with into never read (0.45.26). The call is named as
-// the source writes it (k.get, not the impl's symbol); `?` is offered only for
-// the shape it takes.
-static void refuse_dropped_enum(AstNode* n, AstNode* fn, AstNode* into) {
-    char call[160];
+// value kept in a place (into) that is never read (0.45.26), or since 0.45.29
+// not read before it is written again, hidden or out of scope. The call is
+// named as the source writes it (k.get, not the impl's symbol); `?` is offered
+// only for the shape it takes.
+static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) {
+    char call[160], place[160];
     int name_len = (int)strcspn(n->name, "$");
     const char* try_it = result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "";
     place_text(n, call, sizeof call);
-    if (into)
-        diag_error(into->line, into->col,
-                   "the result of '%.*s' is kept in '%s', which is never read; match it%s, or write "
-                   "'let _ = %s;' to drop it on purpose", name_len, n->name, into->name, try_it, call);
-    else
+    if (!into) {
         diag_error(n->line, n->col,
                    "the result of '%.*s' is discarded; match it%s, or write 'let _ = %s;' to drop it on purpose",
                    name_len, n->name, try_it, call);
+        return;
+    }
+    if (into->field) snprintf(place, sizeof place, "%s.%s", into->name, into->field);
+    else snprintf(place, sizeof place, "%s", into->name);
+    if (!kept_read_in(g_cur_fn, into))
+        diag_error(STMT_POS(into->at),
+                   "the result of '%.*s' is kept in '%s', which is never read; match it%s, or write "
+                   "'let _ = %s;' to drop it on purpose", name_len, n->name, place, try_it, call);
+    else
+        diag_error(STMT_POS(into->at),
+                   "the result of '%.*s' is kept in '%s', which is not read before it is written again, "
+                   "hidden by another 'let %s' or out of scope; match it%s, or write 'let _ = %s;' to drop "
+                   "it on purpose", name_len, n->name, place, into->name, try_it, call);
 }
 
-// 1 if n reads the variable name anywhere: a name, or a node that carries it
-// (a field, an element, a call through it). `name = e` and `let name` do not
-// read it. A shadowing name counts as a read, so this never finds too few.
-static int name_read_in(AstNode* n, const char* name) {
-    int i;
-    if (!n) return 0;
-    if (n->type != AST_ASSIGN && n->type != AST_LET && n->name && !strcmp(n->name, name)) return 1;
-    for (i = 0; i < n->child_count; i++)
-        if (name_read_in(n->children[i], name)) return 1;
-    return 0;
+// R3 for a statement s that keeps the enum a call (value) returns in a place:
+// an error if no path reads that value.
+static void check_kept_enum(Codegen* cg, AstNode* s, const char* name, const char* field, AstNode* value) {
+    KeptPlace k = { name, field, s, 1 };
+    if (!kept_value_read(g_cur_fn, &k)) refuse_dropped_enum(value, find_func(cg, value->name), &k);
 }
 
 static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
@@ -13206,6 +13400,15 @@ static Symbol* local_array_sym(Codegen* cg, AstNode* id) {
     if (!id || id->type != AST_IDENT || !id->name || id->qual || !cg->symtab) return NULL;
     s = symtab_lookup_symbol(cg->symtab, id->name);
     return (s && s->is_array) ? s : NULL;
+}
+
+// A struct held in the frame by value (not a pointer, an array or a slice).
+static Symbol* local_struct_sym(Codegen* cg, AstNode* id) {
+    Symbol* s;
+    if (!id || id->type != AST_IDENT || !id->name || id->qual || !cg->symtab) return NULL;
+    s = symtab_lookup_symbol(cg->symtab, id->name);
+    return (s && !s->is_pointer && !s->is_array && !s->is_slice && !s->is_vec && s->type_name &&
+            is_record(cg, s->type_name)) ? s : NULL;
 }
 
 // s[i..j] stored at a local slice slot. `j` is exclusive. Unsigned
@@ -17323,8 +17526,7 @@ static int try_enum_let(Codegen* cg, AstNode* n) {
         diag_error(n->line, n->col, "an enum local needs a value");
         return 1;
     }
-    if (call_return_enum(cg, n->children[0]) && !name_read_in(g_cur_fn, n->name))
-        refuse_dropped_enum(n->children[0], find_func(cg, n->children[0]->name), n);
+    if (call_return_enum(cg, n->children[0])) check_kept_enum(cg, n, n->name, NULL, n->children[0]);
     symtab_add_struct(cg->symtab, n, e->name, e->size > 0 ? e->size : 8, 8);
     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
     gen_enum_store(cg, &cg->symtab->symbols[cg->symtab->count - 1], n->children[0]);
@@ -17897,6 +18099,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 diag_error(n->line, n->col, "an enum is a 64-bit value");
                 return;
             }
+            if (n->child_count > 0 && call_return_enum(cg, n->children[0]))
+                check_kept_enum(cg, n, n->name, NULL, n->children[0]);
             gen_enum_store(cg, hw, n->child_count > 0 ? n->children[0] : NULL);
             return;
         }
@@ -18740,6 +18944,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     diag_error(n->line, n->col, "cannot take the address of field '%s'", field_name);
                     return;
                 }
+                if (call_return_enum(cg, value_expr) && local_struct_sym(cg, obj))
+                    check_kept_enum(cg, n, obj->name, field_name, value_expr);
                 gen_enum_store_loc(cg, ee, &loc, value_expr);
                 return;
             }

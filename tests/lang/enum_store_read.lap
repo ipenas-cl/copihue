@@ -1,0 +1,121 @@
+// Enum values a call returns, kept in a place that some path reads (0.45.29): R3 by assignment
+// (tests/errors/memfix_enum_dead_store.lap) refuses a value no path reads, and allows each form here:
+// a store in one branch only, a value read in the next turn of a loop, after a break, after a
+// continue, a `let` hidden by an inner one and read after the block, a field read with another
+// field written in between, a struct copied whole, a match arm that binds the same name, and a
+// for-in loop. Each value on its line.
+enum Look { Near, Far }
+enum Opt { None, Some(i64) }
+struct H { x: i64, e: Look }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn one_branch(k: i64) -> i64 {
+    let r = look(1);
+    if (k > 2) { r = look(5); }
+    return use_look(r);
+}
+
+fn next_turn() -> i64 {
+    let i: i64 = 0;
+    let t: i64 = 0;
+    let r = look(1);
+    while (i < 5) {
+        t = t + use_look(r);
+        r = look(i);
+        i = i + 1;
+    }
+    return t;
+}
+
+fn after_break() -> i64 {
+    let i: i64 = 0;
+    let r = look(1);
+    while (i < 5) {
+        r = look(i + 2);
+        if (i == 2) { break; }
+        r = look(0);
+        i = i + 1;
+    }
+    return use_look(r);
+}
+
+fn after_continue() -> i64 {
+    let i: i64 = 0;
+    let t: i64 = 0;
+    let r = look(1);
+    while (i < 4) {
+        i = i + 1;
+        if (i == 2) { r = look(9); continue; }
+        t = t * 10 + use_look(r);
+        r = look(0);
+    }
+    return t;
+}
+
+fn hidden_then_read() -> i64 {
+    let r = look(5);
+    if (1 == 1) {
+        let r = look(1);
+        show(use_look(r));
+    }
+    return use_look(r);
+}
+
+fn field_read() -> i64 {
+    let h: H;
+    h.x = 1;
+    h.e = look(5);
+    h.x = 4;
+    return use_look(h.e) * 10 + h.x;
+}
+
+fn field_copy() -> i64 {
+    let h: H;
+    h.x = 7;
+    h.e = look(0);
+    let g: H = h;
+    return use_look(g.e) * 10 + g.x;
+}
+
+fn arm_binds(o: Opt) -> i64 {
+    let r = look(4);
+    return match o { None => use_look(r), Some(r) => r };
+}
+
+fn for_in() -> i64 {
+    let xs: [i64; 3] = [1, 5, 2];
+    let t: i64 = 0;
+    let r = look(9);
+    for x in xs {
+        t = t * 10 + use_look(r);
+        r = look(x);
+    }
+    return t;
+}
+
+fn main() -> i32 {
+    show(one_branch(3));             // 2
+    show(one_branch(1));             // 1
+    show(next_turn());               // 5
+    show(after_break());             // 2
+    show(after_continue());          // 121
+    show(hidden_then_read());        // 1, then 2
+    show(field_read());              // 24
+    show(field_copy());              // 17
+    show(arm_binds(Opt::None));      // 2
+    show(arm_binds(Opt::Some(30)));  // 30
+    show(for_in());                  // 212
+    return 0;
+}
