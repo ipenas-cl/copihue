@@ -15289,15 +15289,18 @@ typedef enum { SV_SCALAR, SV_VALUE, SV_WHOLE } StructPlace;
 
 // Where argument i of the call c is: a parameter of a struct takes it whole
 // (check_struct_arg); one of a pointer (it asks for '&'), of a type parameter
-// or of a callee not known here, and the struct of sizeof and of vec_push,
-// take a struct value. Another builtin and a parameter of an integer type
-// take a number.
+// or of a method (resolved when it is generated), and the struct of sizeof and
+// of vec_push, take a struct value. Another builtin, a parameter of an integer
+// type and, since 0.45.27, a call through a function pointer (it has no
+// parameter types: 0.45.26 passed the struct's address as a number) take a
+// number (an ms64 one has its own message, gen_ms64_call).
 static StructPlace struct_arg_place(Codegen* cg, AstNode* c, int i) {
     AstNode* fn;
     AstNode* par;
     if (!c->name) return SV_VALUE;
     if (builtin_index(c->name) >= 0)
         return (!strcmp(c->name, "sizeof") || !strcmp(c->name, "vec_push")) ? SV_VALUE : SV_SCALAR;
+    if (call_is_indirect(cg, c)) return call_is_ms64(cg, c, 1) ? SV_VALUE : SV_SCALAR;
     fn = find_func(cg, c->name);
     if (!fn || i >= fn->child_count - 1 || !(par = fn->children[i])) return SV_VALUE;
     if (par->is_pointer & 1) return SV_VALUE;

@@ -1,0 +1,33 @@
+// A struct passed to a call through a function pointer is a struct used as a number (0.45.27, R2
+// of DESIGN_SECURITY): such a call has no parameter types, and 0.45.26 passed the struct's
+// address as an integer without a message (`lea rax, [rbp-16]` for f(p)): a local, a global, a
+// field, `*q`, a call that returns one and an element. Pass a field (f(p.x)) or the address
+// (f(&p)); an ms64 function pointer has its own message (ms64_call_struct_arg.lap).
+struct P { x: i64, y: i64 }
+struct H { p: P, n: i64 }
+
+let gp: P;
+
+fn take(n: i64) -> i64 {
+    return n;
+}
+
+fn mk() -> P {
+    return P { x: 1, y: 2 };
+}
+
+fn main() -> i64 {
+    let f = &take;
+    let p: P = P { x: 1, y: 2 };
+    let h: H;
+    let q: *P = &p;
+    let a: [P; 2];
+    let _ = f(p);
+    let _ = f(gp);
+    let _ = f(h.p);
+    let _ = f(*q);
+    let _ = f(mk());
+    let _ = f(a[1]);
+    let _ = f(p.x) + f(&p as i64);
+    return 0;
+}
