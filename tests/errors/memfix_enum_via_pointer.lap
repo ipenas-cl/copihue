@@ -1,0 +1,85 @@
+// R3 through a local pointer to a struct local (0.45.31): `let p: *H = &h;` and then `p.e = look(5);`
+// stores into h.e, so a value no path reads is an error, as `h.e = look(5);` is: never read, read only
+// in another field (also through p), written again through p or directly, lost by a `return`, the
+// last one of a loop, a field of a field (p.s.e), and h a parameter. 0.45.30 compiled each of these:
+// a store through a pointer counted as read. The forms where the value may be read are in
+// tests/lang/enum_via_pointer.lap.
+enum Look { Near, Far }
+struct S { k: i64, e: Look }
+struct H { x: i64, e: Look, f: Look, s: S }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn never() -> i64 {
+    let h: H;
+    h.x = 1;
+    let p: *H = &h;
+    p.e = look(5);
+    return h.x;
+}
+
+fn other_field() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    h.f = look(1);
+    p.e = look(5);
+    return use_look(p.f);
+}
+
+fn written_again() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    p.e = look(5);
+    h.e = look(1);
+    return use_look(p.e);
+}
+
+fn returned() -> i64 {
+    let h: H;
+    h.x = 1;
+    let p: *H = &h;
+    if (h.x > 0) {
+        p.e = look(5);
+        return 0;
+    }
+    return use_look(h.e);
+}
+
+fn last_of_loop() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let i: i64 = 0;
+    while (i < 2) {
+        p.e = look(i);
+        i = i + 1;
+    }
+    return i;
+}
+
+fn nested() -> i64 {
+    let h: H;
+    h.x = 1;
+    let p: *H = &h;
+    p.s.e = look(5);
+    return h.x;
+}
+
+fn param(h: H) -> i64 {
+    let p: *H = &h;
+    p.e = look(5);
+    return h.x;
+}
+
+fn main() -> i64 {
+    let h: H;
+    h.x = 1;
+    h.e = look(1);
+    h.f = look(1);
+    h.s.e = look(1);
+    return never() + other_field() + written_again() + returned() + last_of_loop() + nested() + param(h);
+}

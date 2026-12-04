@@ -1,0 +1,124 @@
+// R3 through a local pointer to a struct local (0.45.31): `p.e = look(5);` with `let p: *H = &h;` is a
+// store into h.e, and each form here may read it, so it compiles: read through h, through p, as the
+// whole struct, a field of a field, through a copy of p made before, by a function that gets p, in a
+// loop, with the `let p` inside the loop, with h a parameter, and with an inner `let h` (then the
+// pointer is not followed and the store counts as read). The values no path reads are refused
+// (tests/errors/memfix_enum_via_pointer.lap). Each value on its line.
+enum Look { Near, Far }
+struct S { k: i64, e: Look }
+struct H { x: i64, e: Look, f: Look, s: S }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+fn use_h(h: H) -> i64 { return h.x * 10 + use_look(h.e); }
+fn use_hp(p: *H) -> i64 { return use_look(p.e); }
+
+fn read_h() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    p.e = look(5);
+    return use_look(h.e);
+}
+
+fn read_p() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    p.e = look(1);
+    return use_look(p.e);
+}
+
+fn read_whole() -> i64 {
+    let h: H;
+    h.x = 8;
+    let p: *H = &h;
+    p.e = look(5);
+    return use_h(h);
+}
+
+fn read_nested() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    p.s.e = look(5);
+    return use_look(h.s.e) + 10;
+}
+
+fn copied_before() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    p.e = look(5);
+    return use_look(q.e) + 20;
+}
+
+fn passed() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    p.e = look(1);
+    return use_hp(p) + 30;
+}
+
+fn in_loop() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let i: i64 = 0;
+    while (i < 3) {
+        p.e = look(i + 3);
+        i = i + 1;
+    }
+    return use_look(h.e) + 40;
+}
+
+fn in_loop_let() -> i64 {
+    let h: H;
+    h.e = look(1);
+    let i: i64 = 0;
+    while (i < 2) {
+        let p: *H = &h;
+        p.e = look(i + 4);
+        i = i + 1;
+    }
+    return use_look(h.e) + 50;
+}
+
+fn param_read(h: H) -> i64 {
+    let p: *H = &h;
+    p.e = look(5);
+    return use_look(h.e) + 60;
+}
+
+fn shadowed() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    {
+        let h: H;
+        h.x = 2;
+        p.e = look(5);
+    }
+    return use_look(h.e) + 70;
+}
+
+fn main() -> i32 {
+    let h: H;
+    h.e = look(1);
+    show(read_h());                    // 2
+    show(read_p());                    // 1
+    show(read_whole());                // 82
+    show(read_nested());               // 12
+    show(copied_before());             // 22
+    show(passed());                    // 31
+    show(in_loop());                   // 42
+    show(in_loop_let());               // 52
+    show(param_read(h));               // 62
+    show(shadowed());                  // 72
+    return 0;
+}

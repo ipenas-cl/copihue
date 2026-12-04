@@ -10808,12 +10808,15 @@ static void place_text(AstNode* n, char* buf, int len);
 // Where `let name = call;`, `name = call;` or `part = call;` keeps the enum a
 // call returns (R3): a local, since 0.45.29 a field of a struct local (h.e),
 // and since 0.45.30 a field down a chain of fields and elements in the frame
-// (h.s.e, a[i].e). at is that statement; live is kept_value_read's answer.
+// (h.s.e, a[i].e), and since 0.45.31 one down a chain from a local pointer
+// that stands for a struct local (p.e with `let p: *H = &h;`, kept_alias).
+// at is that statement; live is kept_value_read's answer.
 typedef struct {
     const char* name;    // the local
-    AstNode* part;       // the field written, a chain from the local; NULL: the local itself
+    AstNode* part;       // the field written, a chain from the local or from via; NULL: the local itself
     AstNode* at;
     int live;            // its value may be read before it is written again or out of scope
+    AstNode* via;        // the `let p = &name;` whose p stands for the local (kept_alias); NULL for none
 } KeptPlace;
 
 // Whether the kept place is live where a `break` and a `continue` go.
@@ -10829,8 +10832,13 @@ static int ast_contains(AstNode* n, AstType t) {
     return 0;
 }
 
+// s names the kept local, or the pointer that stands for it (KeptPlace.via).
+static int kept_name(const char* s, const KeptPlace* k) {
+    return s && (!strcmp(s, k->name) || (k->via && !strcmp(s, k->via->name)));
+}
+
 static int is_kept_name(AstNode* n, const KeptPlace* k) {
-    return n && n->type == AST_IDENT && !n->qual && n->name && !strcmp(n->name, k->name);
+    return n && n->type == AST_IDENT && !n->qual && kept_name(n->name, k);
 }
 
 // 1 if the match arm binds the kept name, which hides the place in its body.
@@ -10905,34 +10913,104 @@ static int part_index_reads(AstNode* n, const KeptPlace* k) {
 // name`, the target of `name.f = e` and of `x.f = e` down a chain from it, a
 // match arm that binds the name, and, for a part, a chain from the local that
 // names other storage (h.x, h.s.k, a[1].e for a[0].e). A shadowing `let`
-// counts as a read, so this never finds too few.
+// counts as a read, so this never finds too few. A chain from the pointer
+// that stands for the local (KeptPlace.via) is one from the local, and the
+// `let` of that pointer only takes the address.
 static int kept_read_in(AstNode* n, const KeptPlace* k) {
     int i, depth;
     AstNode* root;
-    if (!n) return 0;
+    if (!n || n == k->via) return 0;
     if (n->type == AST_MATCH_ARM && arm_hides_kept(n, k)) return 0;
     if (n->type == AST_FIELD_ASSIGN && n->child_count == 2 && is_kept_name(part_root(n->children[0], &depth), k))
         return part_index_reads(n->children[0], k) || kept_read_in(n->children[1], k);
     root = k->part ? part_root(n, &depth) : NULL;
     if (is_kept_name(root, k)) return part_read(n, depth, k) || part_index_reads(n, k);
-    if (n->type != AST_ASSIGN && n->type != AST_LET && n->name && !strcmp(n->name, k->name)) return 1;
+    if (n->type != AST_ASSIGN && n->type != AST_LET && kept_name(n->name, k)) return 1;
     for (i = 0; i < n->child_count; i++)
         if (kept_read_in(n->children[i], k)) return 1;
     return 0;
 }
 
-// 1 if n takes the address of the kept local or of a part of it: a pointer
-// may then read it anywhere after, so its stores are not followed.
+// 1 if n takes the address of the kept local or of a part of it (also
+// through the pointer that stands for it, `&p.e`): a pointer may then read it
+// anywhere after, so its stores are not followed. The `let p = &h;` that
+// makes that pointer (KeptPlace.via) is followed instead.
 static int kept_address_taken(AstNode* n, const KeptPlace* k) {
     int i;
-    if (!n) return 0;
+    if (!n || n == k->via) return 0;
     if (n->type == AST_ADDR_OF) {
-        KeptPlace whole = { k->name, NULL, NULL, 0 };
+        KeptPlace whole = { k->name, NULL, NULL, 0, k->via };
         return kept_read_in(n, &whole);
     }
     for (i = 0; i < n->child_count; i++)
         if (kept_address_taken(n->children[i], k)) return 1;
     return 0;
+}
+
+// How many times n declares name: a `let`, a binding of a match arm.
+static int name_decls(AstNode* n, const char* name) {
+    int count = 0, i;
+    if (!n) return 0;
+    if (n->type == AST_LET && n->name && !strcmp(n->name, name)) count++;
+    for (i = 0; n->type == AST_MATCH_ARM && i < n->array_size && i < n->child_count; i++)
+        if (n->children[i] && n->children[i]->type == AST_IDENT && n->children[i]->name &&
+            !strcmp(n->children[i]->name, name))
+            count++;
+    for (i = 0; i < n->child_count; i++) count += name_decls(n->children[i], name);
+    return count;
+}
+
+// How many times fn declares name: as a parameter or in its body (name_decls).
+static int fn_name_decls(AstNode* fn, const char* name) {
+    int count = 0;
+    for (int i = 0; i + 1 < fn->child_count; i++)
+        if (fn->children[i]->name && !strcmp(fn->children[i]->name, name)) count++;
+    return count + name_decls(fn->children[fn->child_count - 1], name);
+}
+
+// The `let` of name in n; NULL for none.
+static AstNode* find_let(AstNode* n, const char* name) {
+    AstNode* let;
+    if (!n) return NULL;
+    if (n->type == AST_LET && n->name && !strcmp(n->name, name)) return n;
+    for (int i = 0; i < n->child_count; i++)
+        if ((let = find_let(n->children[i], name))) return let;
+    return NULL;
+}
+
+// 1 if every use of the pointer name under n starts a chain of fields (p.e,
+// p.s.e, `p.e = v`): no `p` alone, `*p`, `p[i]`, `p + k`, `p = e`, a call or
+// another `let p` that could copy, move or keep it.
+static int fields_only(AstNode* n, const char* name, AstNode* let) {
+    int field = n && (n->type == AST_FIELD_ACCESS || n->type == AST_FIELD_ASSIGN);
+    if (!n || n == let) return 1;
+    if (field && n->child_count >= 1 && n->children[0]->type == AST_IDENT && n->children[0]->name &&
+        !strcmp(n->children[0]->name, name))
+        return n->child_count < 2 || fields_only(n->children[1], name, let);
+    if (!field && n->name && !strcmp(n->name, name)) return 0;
+    for (int i = 0; i < n->child_count; i++)
+        if (!fields_only(n->children[i], name, let)) return 0;
+    return 1;
+}
+
+// R3 through a local pointer (0.45.31): the `let p: *H = &h;` whose p stands
+// for the struct local h, so that `p.e = f();` is a store into h.e, or NULL.
+// Only where nothing else can reach h through p: p and h are each declared
+// once in fn (no shadowing to tell apart), p is `&h` itself (not a cast to
+// another type), and every other use of p starts a chain of fields
+// (fields_only). Any other `&h` makes the check give up (kept_address_taken),
+// as before.
+static AstNode* kept_alias(AstNode* fn, AstNode* root) {
+    AstNode* let;
+    AstNode* addr;
+    if (!fn || fn->child_count < 1 || !root || root->type != AST_IDENT || root->qual || !root->name) return NULL;
+    let = find_let(fn->children[fn->child_count - 1], root->name);
+    if (!let || let->child_count < 1 || fn_name_decls(fn, root->name) != 1) return NULL;
+    addr = let->children[0];
+    if (!addr || addr->type != AST_ADDR_OF || addr->child_count != 1 || addr->children[0]->type != AST_IDENT ||
+        addr->children[0]->qual || !addr->children[0]->name || fn_name_decls(fn, addr->children[0]->name) != 1)
+        return NULL;
+    return fields_only(fn->children[fn->child_count - 1], root->name, let) ? let : NULL;
 }
 
 // Live before an expression statement e: it reads the place, the place is
@@ -11094,9 +11172,11 @@ static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) 
 }
 
 // R3 for a statement s that keeps the enum a call (value) returns in a place,
-// the local name or a part of it: an error if no path reads that value.
-static void check_kept_enum(Codegen* cg, AstNode* s, const char* name, AstNode* part, AstNode* value) {
-    KeptPlace k = { name, part, s, 1 };
+// the local name or a part of it (down a chain from the pointer of via, the
+// `let` of kept_alias, if not NULL): an error if no path reads that value.
+static void check_kept_enum(Codegen* cg, AstNode* s, const char* name, AstNode* part, AstNode* value,
+                            AstNode* via) {
+    KeptPlace k = { name, part, s, 1, via };
     if (!kept_value_read(g_cur_fn, &k)) refuse_dropped_enum(value, find_func(cg, value->name), &k);
 }
 
@@ -15130,9 +15210,12 @@ static StructField* array_field(Codegen* cg, AstNode* n) {
 // What n is, as storage of a local in this frame (R3 for a part, 0.45.30): a
 // struct (a struct local, h.s, a[i] of structs) or an array (an array local,
 // h.xs); PART_NONE through a pointer, a slice, a vec, a call or a global.
+// alias: a local pointer that stands for a struct local (0.45.31,
+// kept_alias), taken as that struct; NULL for none.
 enum { PART_NONE, PART_RECORD, PART_ARRAY };
-static int frame_part_kind(Codegen* cg, AstNode* n) {
+static int frame_part_kind(Codegen* cg, AstNode* n, AstNode* alias) {
     if (!n) return PART_NONE;
+    if (n == alias) return PART_RECORD;
     if (n->type == AST_IDENT) {
         Symbol* a = local_array_sym(cg, n);
         if (local_struct_sym(cg, n)) return PART_RECORD;
@@ -15140,18 +15223,37 @@ static int frame_part_kind(Codegen* cg, AstNode* n) {
     }
     if (n->type == AST_INDEX && n->child_count == 2) {
         char* et = index_elem_type(cg, n->children[0]);
-        return (frame_part_kind(cg, n->children[0]) == PART_ARRAY && et && et[0] != '*' && is_record(cg, et))
+        return (frame_part_kind(cg, n->children[0], alias) == PART_ARRAY && et && et[0] != '*' && is_record(cg, et))
                    ? PART_RECORD : PART_NONE;
     }
     if (n->type == AST_FIELD_ACCESS && n->child_count == 1) {
         StructField* f = access_field(cg, n);
-        if (frame_part_kind(cg, n->children[0]) != PART_RECORD || !f || f->is_pointer || f->is_slice ||
+        if (frame_part_kind(cg, n->children[0], alias) != PART_RECORD || !f || f->is_pointer || f->is_slice ||
             !f->type_name || f->type_name[0] == '*')
             return PART_NONE;
         if (f->array_len > 0) return PART_ARRAY;
         return is_record(cg, f->type_name) ? PART_RECORD : PART_NONE;
     }
     return PART_NONE;
+}
+
+// R3 for the store s of the enum a call (value) returns into the field part
+// of obj: when obj is a struct in this frame, down a chain from a struct
+// local (0.45.29, 0.45.30), or since 0.45.31 from a local pointer that
+// stands for one (kept_alias: `p.e = f();`, `p.s.e = f();`).
+static void check_kept_part(Codegen* cg, AstNode* s, AstNode* obj, AstNode* part, AstNode* value) {
+    int depth;
+    AstNode* root = part_root(obj, &depth);
+    AstNode* via;
+    AstNode* local;
+    if (frame_part_kind(cg, obj, NULL) == PART_RECORD) {
+        check_kept_enum(cg, s, root->name, part, value, NULL);
+        return;
+    }
+    via = kept_alias(g_cur_fn, root);
+    local = via ? via->children[0]->children[0] : NULL;
+    if (local && frame_part_kind(cg, local, NULL) == PART_RECORD && frame_part_kind(cg, obj, root) == PART_RECORD)
+        check_kept_enum(cg, s, local->name, part, value, via);
 }
 
 // Appends to buf (len bytes, NUL-terminated); stops quietly when full.
@@ -17691,7 +17793,7 @@ static int try_enum_let(Codegen* cg, AstNode* n) {
         diag_error(n->line, n->col, "an enum local needs a value");
         return 1;
     }
-    if (call_return_enum(cg, n->children[0])) check_kept_enum(cg, n, n->name, NULL, n->children[0]);
+    if (call_return_enum(cg, n->children[0])) check_kept_enum(cg, n, n->name, NULL, n->children[0], NULL);
     symtab_add_struct(cg->symtab, n, e->name, e->size > 0 ? e->size : 8, 8);
     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
     gen_enum_store(cg, &cg->symtab->symbols[cg->symtab->count - 1], n->children[0]);
@@ -18265,7 +18367,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 return;
             }
             if (n->child_count > 0 && call_return_enum(cg, n->children[0]))
-                check_kept_enum(cg, n, n->name, NULL, n->children[0]);
+                check_kept_enum(cg, n, n->name, NULL, n->children[0], NULL);
             gen_enum_store(cg, hw, n->child_count > 0 ? n->children[0] : NULL);
             return;
         }
@@ -19109,10 +19211,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     diag_error(n->line, n->col, "cannot take the address of field '%s'", field_name);
                     return;
                 }
-                if (call_return_enum(cg, value_expr) && frame_part_kind(cg, obj) == PART_RECORD) {
-                    int depth;
-                    check_kept_enum(cg, n, part_root(obj, &depth)->name, &fld, value_expr);
-                }
+                if (call_return_enum(cg, value_expr)) check_kept_part(cg, n, obj, &fld, value_expr);
                 gen_enum_store_loc(cg, ee, &loc, value_expr);
                 return;
             }
