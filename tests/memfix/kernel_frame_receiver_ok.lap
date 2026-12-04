@@ -1,0 +1,169 @@
+// Flat kernel at 0x8000 for QEMU (0.45.20), with and without --checked: the operations of
+// tests/lang/frame_receiver_ok.lap, method calls whose receiver is a `let` without a type and that
+// run an impl that does not keep its parameter (the frame check takes the receiver's type from the
+// initializer since 0.45.20; 0.45.19 refused them). COM1 says MEMOK, or FAIL and the number of
+// the first check that failed.
+
+struct P { x: i64 }
+
+let bad: i64 = 0;
+let gp: *i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+trait Keep {
+    fn keep(a: Self, p: *i64) -> i64
+}
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+impl Keep for u8 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return *p + 10;
+    }
+}
+
+impl Keep for *i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return *a + *p;
+    }
+}
+
+impl Keep for *P {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return a.x + *p;
+    }
+}
+
+fn small() -> u8 {
+    return 3;
+}
+
+fn address() -> i64 {
+    let t: i64 = 4;
+    let k = &t;
+    return k.keep(&t);
+}
+
+fn cast() -> i64 {
+    let t: i64 = 5;
+    let k = &t as *i64;
+    return k.keep(&t);
+}
+
+fn copy(q: *i64) -> i64 {
+    let t: i64 = 6;
+    let k = q;
+    return k.keep(&t);
+}
+
+fn of_struct() -> i64 {
+    let t: i64 = 7;
+    let s: P;
+    s.x = 30;
+    let k = &s;
+    return k.keep(&t);
+}
+
+fn of_untyped() -> i64 {
+    let t: i64 = 8;
+    let j = 1;
+    let k = &j;
+    return k.keep(&t);
+}
+
+fn by_call() -> i64 {
+    let t: i64 = 9;
+    return small().keep(&t);
+}
+
+fn kmain() -> i64 {
+    let n: i64 = 100;
+    check(1, address() == 8);
+    check(2, cast() == 10);
+    check(3, copy(&n) == 106);
+    check(4, of_struct() == 37);
+    check(5, of_untyped() == 9);
+    check(6, by_call() == 19);
+    check(7, gp == 0);
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

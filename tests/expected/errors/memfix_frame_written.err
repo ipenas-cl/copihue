@@ -1,0 +1,31 @@
+tests/errors/memfix_frame_written.lap:23:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 22, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     23 |     gp = q;
+        |          ^
+tests/errors/memfix_frame_written.lap:31:12: error: cannot return q: it holds &t (line 30, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn by_index(out: *i64)) and fill it
+     31 |     return q;
+        |            ^
+tests/errors/memfix_frame_written.lap:40:12: error: cannot store q through the parameter 'out', whose memory the caller keeps: it holds &t (line 39, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     40 |     *out = q;
+        |            ^
+tests/errors/memfix_frame_written.lap:49:10: error: cannot pass q to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 48, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     49 |     keep(q);
+        |          ^
+tests/errors/memfix_frame_written.lap:56:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 55, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     56 |     gp = q;
+        |          ^
+tests/errors/memfix_frame_written.lap:64:12: error: cannot return q: it holds &t (line 63, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn by_call_on(out: *i64)) and fill it
+     64 |     return q;
+        |            ^
+tests/errors/memfix_frame_written.lap:71:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 70, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     71 |     gp = q;
+        |          ^
+tests/errors/memfix_frame_written.lap:76:48: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     76 |     atomic_store_release(&gp as *volatile u64, &t as u64);
+        |                                                ^
+tests/errors/memfix_frame_written.lap:81:15: error: cannot store &t through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     81 |     swap(out, &t as u64);
+        |               ^
+tests/errors/memfix_frame_written.lap:91:14: error: cannot store &t through 'o', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     91 |     o.next = &t;
+        |              ^
+10 errors, compilation failed

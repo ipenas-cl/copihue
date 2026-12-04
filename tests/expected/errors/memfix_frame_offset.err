@@ -1,0 +1,10 @@
+tests/errors/memfix_frame_offset.lap:18:16: error: cannot return q - k: it comes from &t (line 16), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn returned(out: *i64)) and fill it
+     18 |     return q - k;
+        |                ^
+tests/errors/memfix_frame_offset.lap:24:18: error: cannot store &a[3] - k in the global 'gp', which outlives the function: it comes from &a[3] (line 24), and 'a' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     24 |     gp = &a[3] - k;
+        |                  ^
+tests/errors/memfix_frame_offset.lap:31:17: error: cannot return &t - k: it comes from &t (line 31), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn copied(out: *i64)) and fill it
+     31 |     return &t - k;
+        |                 ^
+3 errors, compilation failed

@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.19** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.20** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Values that were wrong in silence (0.45.20): a frame address stored in a local pointer through a pointer to it (`*pq = &t` with `pq = &q`, `set(&q, &t)`, an atomic store on `&q`) counts as an assignment of that local, so `gp = q` after it is an error; an atomic store of a frame address in a global or through a parameter is an error; a frame address passed to a function pointer is an error outside `main`, `_start` and a function that never returns; and a method call on a `let` without a type reads only the impl for the type the compiler gives it (below).
 - Values that were wrong in silence (0.45.19): a frame address passed to a method of an `impl` or to a generic function that keeps it or returns it, or to a function that stores it through another parameter whose argument outlives the caller (`link(out, &t)`), is an error; and the frame check follows the order of a block, so a pointer set to a local and then to a global before it is stored or returned, or a global reset before anything reads it, is no longer refused (below).
 - Values that were wrong in silence (0.45.18): a statement that is an expression other than a call or an assignment (`bump(&x) + 1;`, `-f();`, `a[f()];`) evaluates its operands and its calls, as `let _ = e;` does (it generated nothing, not even the calls); a frame address that leaves through a local pointer copied from a parameter or a global, through a function that keeps it or returns it, or through arithmetic (`q + 8`, `&q[i]`, `s.ptr`) is an error (below).
 - Values that were wrong in silence (0.45.17): a function named like a built-in (`fn read`) is an error where it is declared (the built-in took every call); the rest of a local array with fewer values than `N` is 0, as in a global; a frame address stored in a global or through a parameter's pointer is an error; a struct used as a number (`let x: i64 = p`, `p + 1`, `if (p)`) and `==` between two structs are errors (they used the struct's address); a call that drops a `Result` is an error, and `let _ = f();` drops it on purpose (below).
@@ -1062,7 +1063,7 @@ fmeth.lap:36:15: error: cannot pass &t to 'link', which stores its parameter 'b'
 3 errors, compilation failed
 ```
 
-Before 0.45.19 all three compiled. Fix: pass the address of a global or of heap memory, or the value; give `link` two nodes of one frame. Still not followed: an indirect call, a frame address stored through a pointer to a local pointer (`*pq = &t` with `pq = &q`), and the forms listed in [REFERENCE](docs/REFERENCE.md), Storing a pointer into the frame. A method call whose receiver has no declared type may be refused although the impl that runs does not keep the pointer. No program of this repository changed.
+Before 0.45.19 all three compiled. Fix: pass the address of a global or of heap memory, or the value; give `link` two nodes of one frame. Still not followed: the forms listed in [REFERENCE](docs/REFERENCE.md), Storing a pointer into the frame. Until 0.45.19 also an indirect call and a frame address stored through a pointer to a local pointer (`*pq = &t` with `pq = &q`) were not followed, and a method call whose receiver had no declared type could be refused although the impl that ran did not keep the pointer; 0.45.20 handles the three (sections below). No program of this repository changed.
 
 ### The frame check follows the order of a block (0.45.19)
 
@@ -1131,6 +1132,192 @@ forder.lap:27:10: error: cannot store &t in the global 'gp', which outlives the 
 
   (the last line was `assembler (nasm) failed; this is a compiler bug, please report it`). Fix the instruction in the asm text (here `mov rax, rbx`, or a register that exists); `-S` writes the assembly with that line.
 - `an array of 1 element` (it said `1 elements`), the comparison-width message quotes the expression as written at `-O1` and `-O2` too (`'x + (2 + 3)'`, not `'x + 5'`), and a function named like a built-in without `->` gets the suggestion `'free_fn'` (it said `'free_i64'`).
+
+### A store through a pointer to a local pointer is an assignment of it (0.45.20)
+
+`let pq: **i64 = &q; *pq = &t;` sets `q`: after it, `q` holds `&t`. The frame check now counts such a store as one more assignment of every local whose address is taken (`&q`) and that can hold a pointer (declared as a pointer, or a `let` without a type that is not an integer): a store through a local pointer (`*pq = e`, `pq[0] = e`, `*b.p = e`, `**ppq = e`), through a global, a frame address given to a function that stores through that parameter (`set(&q, &t)` with `fn set(pp: **i64, v: *i64) { *pp = v; }`), and `atomic_store_release`, `atomic_store_seq_cst`, `swap` and `compare_exchange` on `&q`. Since the address of `q` is taken, which assignment runs last is not followed. An atomic store of `&t` in a global or through a parameter is an error like `gp = &t`. `fwritten_ok.lap` prints `40` and `6`, each on its line:
+
+```
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
+
+fn to_global() -> i64 {
+    let q: *i64 = 0;
+    let pq: **i64 = &q;
+    *pq = &g;                    // a global's address
+    gp = q;
+    return *gp;
+}
+
+fn local_use() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &g;
+    set(&q, &t);                 // q holds &t now, used only here
+    *q = *q + 1;
+    return t;
+}
+
+fn main() -> i64 {
+    print_int(to_global());      // 40
+    println("");
+    print_int(local_use());      // 6
+    println("");
+    return 0;
+}
+```
+
+`fwritten.lap` stores `&t` in `q` through `pq` and then `gp = q`, does the same with `set(&q, &t)` and `return q`, and stores `&t` in `gp` with `atomic_store_release(&gp as *volatile u64, &t as u64)`:
+
+```
+fwritten.lap:13:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 12, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     13 |     gp = q;
+        |          ^
+fwritten.lap:20:12: error: cannot return q: it holds &t (line 19, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn through_call(out: *i64)) and fill it
+     20 |     return q;
+        |            ^
+fwritten.lap:25:48: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     25 |     atomic_store_release(&gp as *volatile u64, &t as u64);
+        |                                                ^
+3 errors, compilation failed
+```
+
+With 0.45.19 all three compiled (hallazgo 89), and `gp` and the returned pointer pointed into a dead frame. Fix: store the address of a global or of heap memory through the pointer, or keep `q` inside the function. Refused although safe: a local pointer whose address is taken and that is stored or returned, in a function that also stores a frame address through some other local pointer (every such store counts for it). No program of this repository changed.
+
+### A frame address is not passed to a function pointer (0.45.20)
+
+A call through a local, a parameter or a global that holds a function's address (`let h = &keep; h(&t);`) runs a function that is not known where the call is, so it may keep a pointer it gets. A frame address passed to it, or a variable that holds one, is an error, except in `main`, `_start` and a function that never returns, whose frame lasts as long as the program; a function that passes its pointer parameter to such a call keeps it. `findirect_ok.lap` prints `42`, `40` and `7`, each on its line:
+
+```
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn peek(p: *i64) -> i64 {
+    return *p;
+}
+
+fn values() -> i64 {
+    let a: i64 = 20;
+    let h = &add;
+    return h(a, 22);             // integers
+}
+
+fn global_addr() -> i64 {
+    let h = &peek;
+    return h(&g);                // a global's address
+}
+
+fn main() -> i64 {
+    let t: i64 = 7;
+    let h = &peek;
+    print_int(values());         // 42
+    println("");
+    print_int(global_addr());    // 40
+    println("");
+    print_int(h(&t));            // 7: main's frame lasts as long as the program
+    println("");
+    return 0;
+}
+```
+
+`findirect.lap` passes `&t` to `h` (`let h = &keep;`, and `keep` stores its parameter in `gp`), and to `fn call(h: i64, p: *i64) -> i64 { return h(p); }`:
+
+```
+findirect.lap:11:14: error: cannot pass &t to 'h', a function pointer: the function it calls is not known here and may keep it after it returns: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or call the function by its name so that this check can read what it does
+     11 |     return h(&t);
+        |              ^
+findirect.lap:20:24: error: cannot pass &t to 'call', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'call' copy the value instead of the pointer
+     20 |     return call(&keep, &t);
+        |                        ^
+2 errors, compilation failed
+```
+
+With 0.45.19 both compiled. Fix: call the function by its name (`peek(&t)`: its summary is read, and one that does not keep the pointer is fine), or pass the address of a global or of heap memory. Refused although safe: a function pointer whose function only reads what it gets. No program of this repository passes a frame address to a function pointer outside `main`.
+
+### The receiver of a method declared without a type (0.45.20)
+
+For `k.keep(&t)` with `let k = e` and no type, the frame check takes the type of `k` from `e` as the compiler binds it: an integer is `i64` (also `2 as u8`, a `u8` variable or a call that returns `u8`), a pointer keeps its type (`&t`, `&s`, `0 as *i64`, a pointer variable or a call that returns one). It then reads only the impl that runs; before, it read every impl named `keep` and refused the call if any of them kept the parameter. A receiver that is a call (`small().keep(&t)`) is read the same way. `frecv_ok.lap` has `impl Keep for i64` that stores `p` in `gp`, and impls for `u8` and `*P` that only read it; it prints `37` and `19`, each on its line:
+
+```
+struct P { x: i64 }
+
+let gp: *i64 = 0;
+
+trait Keep { fn keep(a: Self, p: *i64) -> i64 }
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+impl Keep for u8 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return *p + 10;
+    }
+}
+
+impl Keep for *P {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return a.x + *p;
+    }
+}
+
+fn small() -> u8 {
+    return 3;
+}
+
+fn of_struct() -> i64 {
+    let t: i64 = 7;
+    let s: P;
+    s.x = 30;
+    let k = &s;                  // k is a *P: the impl for *P runs
+    return k.keep(&t);
+}
+
+fn by_call() -> i64 {
+    let t: i64 = 9;
+    return small().keep(&t);     // a u8: the impl for u8 runs
+}
+
+fn main() -> i64 {
+    print_int(of_struct());      // 37
+    println("");
+    print_int(by_call());        // 19
+    println("");
+    return 0;
+}
+```
+
+0.45.19 refused both calls. `frecv.lap` has the same `i64` and `u8` impls and calls `k.keep(&t)` with `let k = 2 as u8;`, which runs the impl for `i64` (an untyped `let` of an integer is an `i64`):
+
+```
+frecv.lap:21:19: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     21 |     return k.keep(&t);
+        |                   ^
+1 error, compilation failed
+```
+
+Fix: declare the type you mean (`let k: u8 = 2;` runs the impl for `u8`), or pass the address of a global or of heap memory. A receiver whose type is not followed (an arithmetic expression, a field, an element, an enum) is still compared with every impl by that name.
+
+The same type makes a `let` without a type an integer offset in pointer arithmetic: `foffset.lap` has `let q: *i64 = &t; let k = 8; return q - k;` in `fn below() -> *i64`, which 0.45.19 compiled (it only took a declared integer type as an offset, so `q - k` did not come from `q`):
+
+```
+foffset.lap:5:16: error: cannot return q - k: it comes from &t (line 3), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
+      5 |     return q - k;
+        |                ^
+1 error, compilation failed
+```
+
+Fix: as for `return &t`, return the value or fill a pointer the caller gives. No program of this repository changed.
 
 ### A function cannot be named like a built-in (0.45.17)
 

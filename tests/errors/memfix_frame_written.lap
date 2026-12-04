@@ -1,0 +1,104 @@
+// A frame address stored in a local pointer variable through a pointer to it (0.45.20, hallazgo
+// 89): `let pq: **i64 = &q; *pq = &t;` sets q, so q holds &t after it. A variable whose address is
+// taken may get what any store through a local pointer, through a global, or through a frame
+// address given to a function that stores through that parameter puts in memory; so may an atomic
+// store. Each compiled with 0.45.19; so did an atomic store of &t in a global or through a
+// parameter. What stays in the frame is fine (frame_written_ok.lap).
+struct Node { v: i64, next: *Node }
+struct Box { p: **i64 }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gnn: **Node = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn by_deref() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let pq: **i64 = &q;
+    *pq = &t;
+    gp = q;
+}
+
+fn by_index() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let pq = &q;
+    pq[0] = &t;
+    return q;
+}
+
+fn by_two_levels(out: **i64) {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    **ppq = &t;
+    *out = q;
+}
+
+fn by_field() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let b: Box;
+    b.p = &q;
+    *b.p = &t;
+    keep(q);
+}
+
+fn by_call() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    set(&q, &t);
+    gp = q;
+}
+
+fn by_call_on() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let pq: **i64 = &q;
+    hold(pq, &t);
+    return q;
+}
+
+fn by_atomic() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    atomic_store_release(&q as *volatile u64, &t as u64);
+    gp = q;
+}
+
+fn atomic_in_global() {
+    let t: i64 = 1;
+    atomic_store_release(&gp as *volatile u64, &t as u64);
+}
+
+fn swap_through_param(out: *volatile u64) {
+    let t: i64 = 1;
+    swap(out, &t as u64);
+}
+
+fn through_global_window(out: *Node) {
+    let t: Node;
+    let n: Node;
+    let o: *Node = &n;
+    gnn = &o;
+    *gnn = out;
+    gnn = 0;
+    o.next = &t;
+}
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
+
+fn hold(pp: **i64, v: *i64) {
+    set(pp, v);
+}

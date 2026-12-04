@@ -1,0 +1,98 @@
+// A method call whose receiver is a `let` without a type (0.45.20): the frame check takes its type
+// from the initializer, as the compiler binds it (an integer is i64, a pointer keeps its type),
+// and reads only the impl that runs. Here the impl for i64 keeps its parameter and the others do
+// not; every call below runs one of the others, so &t stays in the frame. With 0.45.19 each was
+// compared with every impl named keep and refused. memfix_frame_receiver.lap has the calls that
+// run the impl for i64. tests/memfix/kernel_frame_receiver_ok.lap runs the same operations under
+// QEMU. Each value on its line.
+struct P { x: i64 }
+
+let gp: *i64 = 0;
+
+trait Keep {
+    fn keep(a: Self, p: *i64) -> i64
+}
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+impl Keep for u8 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return *p + 10;
+    }
+}
+
+impl Keep for *i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return *a + *p;
+    }
+}
+
+impl Keep for *P {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return a.x + *p;
+    }
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn small() -> u8 {
+    return 3;
+}
+
+fn address() -> i64 {
+    let t: i64 = 4;
+    let k = &t;
+    return k.keep(&t);
+}
+
+fn cast() -> i64 {
+    let t: i64 = 5;
+    let k = &t as *i64;
+    return k.keep(&t);
+}
+
+fn copy(q: *i64) -> i64 {
+    let t: i64 = 6;
+    let k = q;
+    return k.keep(&t);
+}
+
+fn of_struct() -> i64 {
+    let t: i64 = 7;
+    let s: P;
+    s.x = 30;
+    let k = &s;
+    return k.keep(&t);
+}
+
+fn of_untyped() -> i64 {
+    let t: i64 = 8;
+    let j = 1;
+    let k = &j;
+    return k.keep(&t);
+}
+
+fn by_call() -> i64 {
+    let t: i64 = 9;
+    return small().keep(&t);
+}
+
+fn main() -> i32 {
+    let n: i64 = 100;
+    show(address());                // 8
+    show(cast());                   // 10
+    show(copy(&n));                 // 106
+    show(of_struct());              // 37
+    show(of_untyped());             // 9
+    show(by_call());                // 19
+    return 0;
+}

@@ -1,0 +1,68 @@
+// A frame address passed to a call through a function pointer (0.45.20): the function that runs is
+// not known where the call is, so it may keep the pointer after it returns, and the call is refused
+// unless the frame lasts as long as the program (main, _start, a function that never returns). A
+// function that passes its parameter to such a call keeps it. With 0.45.19 each compiled.
+// Integers, a global's address, and a pointer from the caller are fine (frame_indirect_ok.lap).
+struct P { x: i64 }
+
+let gp: *i64 = 0;
+let gh: i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn keep(p: *i64) -> i64 {
+    gp = p;
+    return 0;
+}
+
+fn by_local() -> i64 {
+    let t: i64 = 1;
+    let h = &keep;
+    return h(&t);
+}
+
+fn by_global() {
+    let t: i64 = 1;
+    gh = &keep;
+    gh(&t);
+}
+
+fn by_param(h: i64) -> i64 {
+    let t: i64 = 1;
+    return h(&t);
+}
+
+fn by_variable() -> i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let h = &keep;
+    return h(q);
+}
+
+fn an_array() {
+    let a: [i64; 4];
+    let h = &keep;
+    h(a);
+}
+
+fn arithmetic() {
+    let t: i64 = 1;
+    let h = &keep;
+    h(&t + 8);
+}
+
+fn literal() {
+    let h = &keep;
+    h(&P { x: 1 } as *i64);
+}
+
+fn call(h: i64, p: *i64) -> i64 {
+    return h(p);
+}
+
+fn through_function() -> i64 {
+    let t: i64 = 1;
+    return call(&keep, &t);
+}

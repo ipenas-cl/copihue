@@ -1,0 +1,67 @@
+// A method call whose receiver is a `let` without a type runs the impl for the type the compiler
+// binds from the initializer (0.45.20): an integer is i64, even `2 as u8`, a u8 variable or a call
+// that returns u8. Here that impl keeps its parameter, so each call is refused (also with 0.45.19,
+// which compared the receiver with every impl named keep). The type is the one the `let` saw: a
+// later name that hides the initializer's does not change it. frame_receiver_ok.lap has the calls
+// that run another impl.
+let gp: *i64 = 0;
+
+trait Keep {
+    fn keep(a: Self, p: *i64) -> i64
+}
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+impl Keep for u8 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return *p;
+    }
+}
+
+impl Keep for *i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        return *p;
+    }
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn small() -> u8 {
+    return 3;
+}
+
+fn cast() -> i64 {
+    let t: i64 = 1;
+    let k = 2 as u8;
+    return k.keep(&t);
+}
+
+fn copied() -> i64 {
+    let t: i64 = 1;
+    let j: u8 = 2;
+    let k = j;
+    return k.keep(&t);
+}
+
+fn called() -> i64 {
+    let t: i64 = 1;
+    let k = small();
+    return k.keep(&t);
+}
+
+fn hidden() -> i64 {
+    let t: i64 = 1;
+    let n: u8 = 2;
+    let k = n;
+    {
+        let n: *i64 = &t;
+        return k.keep(&t);
+    }
+}
