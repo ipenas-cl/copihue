@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.25** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.26** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -66,6 +66,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
 - Values that were wrong in silence (0.45.25): a call statement that drops any enum is an error (`look(5);`; before, only an enum with `Ok` and `Err`), and so is a statement that only computes a value (`x == 1;`, which almost always meant `x = 1;`, or a `for` step `i + 1`); `let _ = e;` drops a value on purpose. Every frame slot is whole qwords, so a local after a struct of 17 or 3 bytes stays 8-aligned (an atomic on it is one access), and a local of an `align(16)` type starts 16-aligned. A `syscall fn` clears the registers it does not return before `sysret` (ring 3 got its arguments and the address of a local of the kernel's stack). The address of a function that returns an enum, a struct or a slice is an error (a call through the pointer made it write where its first argument pointed) (below).
+- Values that were wrong in silence (0.45.26): a local, a parameter copy or a temporary of a type that asks for more than `align(16)` is an error (the frame is 16-aligned, so it was not), and an array local of an `align(16)` type starts 16-aligned. A `syscall fn` or `interrupt fn` writes no `xmm` register (hosted `-O2` byte loops left kernel bytes there). `let r = f();` of an enum with `r` never read is an error, and `let m = k.get();` of a method that returns an enum is that enum (it was the address of a temporary, so `match m` reached `ud2`). The address of a `syscall` or `interrupt` function may go to an IDT gate or an MSR, not where it could be called, and an `interrupt fn` cannot be called (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -1854,7 +1855,7 @@ scall.lap:6:13: error: 'sys_call' is a syscall function: the syscall instruction
 1 error, compilation failed
 ```
 
-(For a function of one value it ends `ring 3 reads its value with syscall(nr, ...)`.) Fix: put what the kernel also needs in a plain function that the syscall function calls. `&sys_call` (for `LSTAR`) stays allowed.
+(For a function of one value it ends `ring 3 reads its value with syscall(nr, ...)`.) Fix: put what the kernel also needs in a plain function that the syscall function calls. `&sys_call` (for `LSTAR`) stays allowed; since 0.45.26 the address may not go where it could be called (below), and a call to an `interrupt fn` is the same error.
 
 `syscall`, `syscall6` and `syscall2` are one builtin in every mode. In a hosted program 0.45.23 emitted nothing for `syscall()` with no arguments, so `naked fn yield_raw() { rax = 24; syscall(); }` gave back 24; it is the instruction now, as in `--freestanding`, and `tests/lang/syscall_bare.lap` prints `0` and `0`, each on its line. A seventh argument, which a hosted program dropped, is an error; `shosted7.lap` has `let r = syscall(1, 1, 0, 0, 0, 0, 0, 99);`:
 
@@ -1898,7 +1899,7 @@ edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let
 1 error, compilation failed
 ```
 
-0.45.24 compiled it (also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic, `k.get();` of a method, and the same in an `if` or a loop). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for an enum with `Ok` and `Err`. A method is named as the source writes it (`write 'let _ = k.get(...);'`; 0.45.24 named the symbol of the impl, `chk$Chk$i64`, also for a `Result`). Not covered: `let r = look(0);` with `r` never read (another analysis). No program of `tests/`, `examples/` or `bench/` dropped an enum ([REFERENCE](docs/REFERENCE.md), A discarded enum).
+0.45.24 compiled it (also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic, `k.get();` of a method, and the same in an `if` or a loop). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for an enum with `Ok` and `Err`. A method is named as the source writes it (`write 'let _ = k.get(...);'`; 0.45.24 named the symbol of the impl, `chk$Chk$i64`, also for a `Result`). `let r = look(0);` with `r` never read is the same error since 0.45.26 (below). No program of `tests/`, `examples/` or `bench/` dropped an enum ([REFERENCE](docs/REFERENCE.md), A discarded enum).
 
 ### A statement that only computes a value is an error (0.45.25)
 
@@ -1961,7 +1962,7 @@ fn main() -> i64 {
 }
 ```
 
-With 0.45.24 `cnt` was at `rbp-25` and `v` at `rbp-41`: it printed `7` and `7`. There is no error to fix: the layout changes. No struct changes its size, its alignment or the offsets of its fields; only frame offsets move. A slot is aligned to at most 16 (`rbp` is not aligned further): a local of a type that asks for `align(64)` is 16-aligned, and a global keeps 64 (no program of this repository has such a local). Of `tests/`, `examples/` and `bench/`, 20 programs change their assembly (frame offsets only; CHANGELOG lists them), and two flat images move with them (`tests/expected/flat/min_kernel.hex`, `ptr_keep.hex`), as do the QEMU images of `tests/usermode` and `tests/ctx`. Tests: `tests/lang/frame_align.lap`, and `tests/memfix/kernel_frame_align.lap` under QEMU (`FAIL01` with 0.45.24).
+With 0.45.24 `cnt` was at `rbp-25` and `v` at `rbp-41`: it printed `7` and `7`. There is no error to fix: the layout changes. No struct changes its size, its alignment or the offsets of its fields; only frame offsets move. A slot is aligned to at most 16 (`rbp` is not aligned further): in 0.45.25 a local of a type that asks for `align(64)` was 16-aligned, and since 0.45.26 it is an error (below); a global keeps 64. Of `tests/`, `examples/` and `bench/`, 20 programs change their assembly (frame offsets only; CHANGELOG lists them), and two flat images move with them (`tests/expected/flat/min_kernel.hex`, `ptr_keep.hex`), as do the QEMU images of `tests/usermode` and `tests/ctx`. Tests: `tests/lang/frame_align.lap`, and `tests/memfix/kernel_frame_align.lap` under QEMU (`FAIL01` with 0.45.24).
 
 ### A syscall function clears what it does not return (0.45.25)
 
@@ -1983,7 +1984,7 @@ The epilogue of a `syscall fn` restored `rcx`, `r11` and `rsp` and wrote `rax` (
     o64 sysret
 ```
 
-Nothing to fix in a program: those registers held what the kernel left, never what ring 3 put there, so nothing that worked depended on them. Every program with a `syscall fn` changes its assembly by those lines. Not covered: the `xmm` registers. Test: `tests/memfix/kernel_syscall_clear.lap` under QEMU (`FAILA` with 0.45.24).
+Nothing to fix in a program: those registers held what the kernel left, never what ring 3 put there, so nothing that worked depended on them. Every program with a `syscall fn` changes its assembly by those lines. The `xmm` registers: since 0.45.26 no syscall function writes one (below). Test: `tests/memfix/kernel_syscall_clear.lap` under QEMU (`FAILA` with 0.45.24).
 
 ### The address of a function that returns an enum, a struct or a slice (0.45.25)
 
@@ -2020,6 +2021,159 @@ fnaddr.lap:9:14: error: cannot take the address of 'look': it returns the enum L
 ```
 
 Fix: call it by name, or wrap it in a function that returns a number (as `look_n`) or fills a pointer it gets. No program of this repository took such an address. Test: `tests/errors/memfix_fn_addr_sret.lap`.
+
+### A frame slot of a type that asks for more than 16 is an error (0.45.26)
+
+`rbp` is 16-aligned and no more, so a slot of the frame cannot be aligned further. Until 0.45.25 a local, the copy of a parameter, or a temporary (a struct literal, the result of a call) of a type that asks for `align(32)` or `align(64)` was 16-aligned only: measured under QEMU with 0.45.25, an `align(64)` local at `0x30` and a parameter copy at `0x20` (mod 64). Realigning the frame would mean addressing the locals and the stack arguments from another register; no program of this repository has such a slot, so it is an error, which says what to write instead: a global keeps its alignment, and a function fills one through a pointer. In the same change, an array local of a type that asks for `align(16)` starts 16-aligned (it took a qword's alignment: `[V; 2]` after an `i64` was at `rbp-40`). `fwide_ok.lap` prints `0`, `0` and `14`, each on its line:
+
+```
+align(64) struct Line { a: i64, b: i64 }
+align(16) struct V { lo: u64, hi: u64 }
+
+let g: Line;
+
+fn fill(out: *Line, x: i64) -> i64 {
+    out.a = x;
+    out.b = x + 1;
+    return 0;
+}
+
+fn main() -> i64 {
+    let k: i64 = 3;
+    let m: [V; 2];
+    m[1].hi = k as u64;
+    fill(&g, 5);
+    print_int((&g) as i64 & 63);        // 0
+    println("");
+    print_int((&m[0]) as i64 & 15);     // 0
+    println("");
+    print_int(g.a + g.b + m[1].hi as i64);  // 14
+    println("");
+    return 0;
+}
+```
+
+With 0.45.25 `m` was at `rbp-40`, and the second line was `8`. A local of `Line` (`fwide.lap`):
+
+```
+fwide.lap:4:9: error: 't' is a Line, which asks for align(64), and the frame is aligned to 16 at most (so is rbp); declare it outside the function, where it keeps align(64)
+      4 |     let t: Line = Line { a: 1, b: 2 };
+        |         ^
+1 error, compilation failed
+```
+
+0.45.25 compiled it. Fix: a global (`let t: Line;` outside the function), filled through a pointer as `fill` does. A struct that holds a `Line`, an array of `Line`, a parameter `l: Line` (take a `*Line`), a literal `Line { ... }` built in the frame (`&Line { ... }`, `return Line { ... }`) and the `Line` a call returns into a temporary (`g = mk();`, `mk().a`) are the same error, each with its message. No struct changes its size or its alignment, and no program of `tests/`, `examples/` or `bench/` changes. Tests: `tests/errors/memfix_frame_align_wide.lap`, `tests/lang/frame_align_arr.lap`, and `tests/memfix/kernel_frame_align_wide.lap` under QEMU (`FAIL01` with 0.45.25).
+
+### A syscall or interrupt function writes no xmm register (0.45.26)
+
+Copihue has no floating-point type; the only code the compiler emits on `xmm` registers is two byte loops of hosted `-O2` (`(buf[i] + i + r) & 255` is `paddb`; `sum = sum + a[i]` with `b[i] = (b[i] + imm) & 255` is `psadbw` and `paddb`, on `xmm0`-`xmm4`). Measured with 0.45.25: in a `syscall fn` or an `interrupt fn` built hosted `-O2` or `-c -O2`, those loops wrote `xmm0`-`xmm4` (11 and 15 instructions), so a syscall function gave ring 3 kernel bytes and a running sum in them, and an interrupt function overwrote the `xmm` registers of the code it interrupted (it saves only the general registers). Now those two functions take the scalar loop; every other function keeps its `xmm` loop. `--freestanding` and `--flat` never emitted them: measured under QEMU, ring 3 gets `xmm0`-`xmm4` back as it set them after a syscall whose body runs both loops, copies a 64-byte struct and copies bytes. Nothing to fix in a program, and no program of this repository changes. An `asm("...")` in such a function that writes an `xmm` register is the program's own. Tests: `tests/memfix/syscall_xmm.lap` (its `-S` at `-O0` and `-O2`, hosted and `-c`: no `xmm` instruction in the syscall and interrupt functions, the loop kept in `main`; 0.45.25 fails it), and `tests/memfix/kernel_syscall_xmm.lap` under QEMU.
+
+### An enum a `let` keeps and never reads is an error (0.45.26)
+
+The rule of the dropped enum (above) covers its second half: `let r = look(5);` with `r` never read drops the decision as surely as `look(5);`. Any read of `r` keeps it (a `match`, an argument, a copy, a field), and a local only written again (`r = look(1);`) is not read. The result of a method is an enum local too: with 0.45.25 `let m = k.get();` of a method that returns an enum made `m` the address of a temporary, and `match m` compared that address with the tags, so no arm matched and the program stopped at `ud2`; a method that returns a struct (`let p = k.mk();`) was an error. `eunread_ok.lap` prints `90`:
+
+```
+enum Look { Hit(i64), Miss }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Hit(n * 10); }
+    return Look::Miss;
+}
+
+trait Get { fn get(a: Self) -> Look }
+impl Get for i64 { fn get(a: Self) -> Look { return look(a); } }
+
+fn main() -> i64 {
+    let r = look(5);
+    let k: i64 = 4;
+    let m = k.get();
+    let v = match r { Hit(x) => x, Miss => 0 };
+    let w = match m { Hit(x) => x, Miss => 0 };
+    print_int(v + w);            // 90
+    println("");
+    return 0;
+}
+```
+
+With `r` never read (`eunread.lap`):
+
+```
+eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+      9 |     let r = look(5);
+        |         ^
+1 error, compilation failed
+```
+
+0.45.25 compiled it (also with a type, an `Ok`/`Err` enum, where `use '?'` is offered, a generic, a method, and inside a block). Fix: `match` it, or `let _ = look(5);`. A read by another local of the same name counts as a read, so a local that is read is never refused. No program of this repository changes. Tests: `tests/errors/memfix_enum_unread.lap`, `tests/lang/enum_let_read.lap`, and `tests/memfix/kernel_enum_method.lap` under QEMU (with 0.45.25 it stops at the `ud2`).
+
+### The address of a syscall or interrupt function, and a call to an interrupt function (0.45.26)
+
+The CPU enters such a function (the `syscall` instruction, an IDT gate) and it returns with `sysret` or `iretq`, so a call through a pointer to it does not come back, and the type of a function pointer does not say what it points to. Its address may be used as a number: in arithmetic (the fields of an IDT gate), by a built-in (`wrmsr`), held by a local, or passed to a parameter whose function does only that. A call through it, a `return` of it, a store of it as it is (a table read back and called), and passing it where it may be called (an indirect call, `thread_spawn`, a method, a generic, a function without a body here, a parameter whose function calls, returns, stores or passes it on) are errors. A call to an interrupt function by name is the error of a syscall function (0.45.24): `tick();` compiled, and `iretq` took the return address as `rip` and the caller's frame as `cs`, `rflags`, `rsp` and `ss`. `eaddr_ok.lap` builds with `--freestanding`:
+
+```
+packed struct Gate { lo: u16, sel: u16, ist: u8, typ: u8, mid: u16, hi: u32, zero: u32 }
+
+let idt: [Gate; 64];
+let ticks: i64 = 0;
+
+interrupt fn tick() {
+    ticks = ticks + 1;
+}
+
+syscall fn sys_call(nr: i64, a1: i64) -> i64 {
+    return a1;
+}
+
+fn set_gate(n: i64, handler: i64) -> i64 {
+    idt[n].lo = (handler & 0xFFFF) as u16;
+    idt[n].sel = 0x08;
+    idt[n].typ = 0x8E;
+    idt[n].mid = ((handler >> 16) & 0xFFFF) as u16;
+    idt[n].hi = (handler >> 32) as u32;
+    return 0;
+}
+
+fn _start() -> i64 {
+    let h = &tick;
+    set_gate(32, h);
+    wrmsr(0xC0000082, &sys_call);
+    return 0;
+}
+```
+
+`eaddr.lap` (`--freestanding`) calls through a local, by name, and through a parameter:
+
+```
+let ticks: i64 = 0;
+
+interrupt fn tick() {
+    ticks = ticks + 1;
+}
+
+fn run(f: i64) -> i64 { return f(); }
+
+fn _start() -> i64 {
+    let h = &tick;
+    h();
+    tick();
+    return run(&tick);
+}
+```
+
+```
+eaddr.lap:11:5: error: the address of 'tick' is called through 'h'; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     11 |     h();
+        |     ^
+eaddr.lap:13:16: error: the address of 'tick' goes to parameter 'f' of 'run', which calls it; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     13 |     return run(&tick);
+        |                ^
+eaddr.lap:12:5: error: 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so it cannot be called; the CPU runs it for its vector (asm("int N") raises one)
+     12 |     tick();
+        |     ^
+3 errors, compilation failed
+```
+
+0.45.25 compiled all three. Fix: write the address into an IDT gate or an MSR, directly or through a parameter used only that way; let the CPU run an interrupt function for its vector. A local that holds the address is followed wherever it is used in the function, whatever is assigned to it later. A `data` block that names a function is not followed. The 16 places of this repository that took such an address (`set_gate(n, &isr)` 9 times in 6 programs, `wrmsr(0xC0000082, &sys)` in 3, `program_syscall(&sys_write)` in 2, `let h = &timer;` read as a number in 1) build as before, and no program changes. Tests: `tests/errors/memfix_entry_address.lap`, `memfix_interrupt_fn_call.lap`, and `tests/memfix/kernel_entry_address_ok.lap` under QEMU (gates through a local, `label_addr`, a cast and a chain of parameters, then `int 32` to `int 34`).
 
 ### A function cannot be named like a built-in (0.45.17)
 
@@ -2710,7 +2864,7 @@ Copihue is slower on recursive code (`fib`), on the matching engine, and on a gr
 - `examples/`: example programs; `examples/lowlat/` has the low-latency cases
 - `bench/`: benchmarks outside `make test`
 - `docs/REFERENCE.md`: language reference; `docs/DESIGN_*.md`: one note per feature
-- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17), and R3, a discarded enum (`Ok`/`Err` in 0.45.17, every enum in 0.45.25) and `let _`: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
+- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17), and R3, a discarded enum (`Ok`/`Err` in 0.45.17, every enum in 0.45.25, a `let` that keeps one and never reads it in 0.45.26) and `let _`: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
 - `docs/STATUS.md`, `docs/KERNELS.md`: detailed limits, test inventory and kernel modes
 - `compiler/native/x64.c`: x86-64 instruction encoder, the first piece of writing the ELF without `nasm` and `ld`; `make native-test` compares it with `nasm`. Inventory and design: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)
 - `compiler/native/asm.c`: assembler for the NASM text the compiler emits (labels, jump relaxation, `call`, `.data`/`.rodata`/`.bss`, `extern` in `-c` objects); `make native-test` checks the bytes, the `.bss` size and the relocations against `nasm -f elf64` on all the corpus programs. Used by `copihue`: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)

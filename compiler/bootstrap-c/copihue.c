@@ -18,7 +18,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.25"
+#define LANG_VERSION  "0.45.26"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -1442,7 +1442,8 @@ static void refuse_frame_align(AstNode* at, const char* type, int align);
 // where a lock xadd can split a cache line). rbp is 16-aligned when the function
 // is entered as System V calls it (rsp + 8 a multiple of 16), and no more, so a
 // type that asks for more is refused (refuse_frame_align); at is what needs the
-// slot (a let, a parameter, a literal, a call) and type the type it holds.
+// slot (a let, a parameter, a literal, a call; NULL only for qwords, from
+// symtab_add) and type the type it holds.
 static int frame_slot(SymbolTable* st, AstNode* at, const char* type, int size, int align) {
     if (align > 16) refuse_frame_align(at, type, align);
     st->stack_size = align_up(st->stack_size + align_up(size, 8), align >= 16 ? 16 : 8);
@@ -1466,10 +1467,7 @@ int symtab_add_struct(SymbolTable* st, AstNode* at, char* type_name, int size_by
 // only 16-aligned). A declaration already refused reports nothing more.
 static void refuse_frame_align(AstNode* at, const char* type, int align) {
     const char* frame = "the frame is aligned to 16 at most (so is rbp)";
-    if (!at) {
-        diag_error(0, 0, "a %s in the frame asks for align(%d) and %s (this is a compiler bug, please report it)",
-                   type, align, frame);
-    } else if (at->flags & AF_BAD) {
+    if (at->flags & AF_BAD) {
         return;
     } else if (at->type == AST_CALL) {
         diag_error(at->line, at->col,
@@ -26286,9 +26284,10 @@ static int fn_has_variable(AstNode* fn, const char* name) {
 // The syscall or interrupt function id names, unless a variable of fn has that name.
 static AstNode* entry_named(EntryScan* s, AstNode* id) {
     AstNode* f;
-    if (!id || id->type != AST_IDENT || !id->name || fn_has_variable(s->fn, id->name)) return NULL;
+    if (!id || id->type != AST_IDENT || !id->name) return NULL;
     f = find_func(s->cg, id->name);
-    return f && (f->flags & (AF_SYSCALL | AF_INTERRUPT)) ? f : NULL;
+    if (!f || !(f->flags & (AF_SYSCALL | AF_INTERRUPT)) || fn_has_variable(s->fn, id->name)) return NULL;
+    return f;
 }
 
 static int entry_name_index(EntryScan* s, const char* name) {
@@ -26419,7 +26418,8 @@ static int entry_escapes(EntryScan* s, AstNode* n) {
 // What fn's parameter i lets happen to an address it gets, once per pair: 1
 // if it may be called (entry_escapes), with how in *use. A call back into a
 // pair still being scanned counts as safe: that path does nothing else with it.
-typedef struct { AstNode* fn; int param; int state; EntryUse use; } EntryParam;  // state 1 scanning, 2 safe, 3 escapes
+typedef enum { PARAM_SCANNING, PARAM_SAFE, PARAM_ESCAPES } EntryParamState;
+typedef struct { AstNode* fn; int param; EntryParamState state; EntryUse use; } EntryParam;
 static EntryParam* g_entry_params;
 static int g_nentry_params;
 
@@ -26429,25 +26429,21 @@ static int entry_param_escapes(Codegen* cg, AstNode* fn, int i, EntryUse* use) {
     for (k = 0; k < g_nentry_params; k++) {
         if (g_entry_params[k].fn != fn || g_entry_params[k].param != i) continue;
         *use = g_entry_params[k].use;
-        return g_entry_params[k].state == 3;
+        return g_entry_params[k].state == PARAM_ESCAPES;
     }
     g_entry_params = safe_realloc(g_entry_params, sizeof(EntryParam) * (size_t)(g_nentry_params + 1));
     k = g_nentry_params++;
-    g_entry_params[k] = (EntryParam){ fn, i, 1, ENTRY_CALLED };
+    g_entry_params[k] = (EntryParam){ fn, i, PARAM_SCANNING, ENTRY_CALLED };
     memset(&s, 0, sizeof s);
     s.cg = cg;
     s.fn = fn;
     entry_follow(&s, fn->children[i]->name);
-    if (entry_escapes(&s, fn->children[fn->child_count - 1])) {
-        g_entry_params[k].state = 3;
-        g_entry_params[k].use = s.use;
-    } else {
-        g_entry_params[k].state = 2;
-    }
+    g_entry_params[k].state = entry_escapes(&s, fn->children[fn->child_count - 1]) ? PARAM_ESCAPES : PARAM_SAFE;
+    g_entry_params[k].use = s.use;
     free(s.names);
     free(s.holds);
     *use = g_entry_params[k].use;
-    return g_entry_params[k].state == 3;
+    return g_entry_params[k].state == PARAM_ESCAPES;
 }
 
 // The address of a syscall or interrupt function used where it may be called.

@@ -2254,7 +2254,7 @@ A field's `align(N)` replaces its natural alignment, including inside `packed st
 
 A global is placed with NASM `align` when it says `align(N)` or when its type's alignment is stricter than 8. In `.bss` the pad is `resb`. Two `align(64)` globals do not share a 64-byte line: their addresses differ by at least 64 and each is 0 mod 64. `tests/lang/align64.lap` prints the offsets, the sizes, the gap, and the low 6 bits of the addresses.
 
-A local is a frame slot below `rbp`. Since 0.45.25 every slot (a local, the copy of a struct parameter, a temporary for a struct literal or a call's result) is whole qwords, so every local is 8-aligned whatever comes before it, and the slot of a type that asks for `align(16)` or more starts 16-aligned from `rbp` (hallazgo 7 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7). Before, a struct took exactly its size: after a `packed struct` of 17 bytes the next `i64` was at `rbp-25`, where an atomic (`lock xadd`) could cross a cache line, a split lock, and an atomic load was not one access for another thread. `rbp` is 16-aligned when the function is entered as System V calls it (`rsp + 8` a multiple of 16): always in a hosted program, and in a kernel whose entry stack follows that rule (`tests/memfix/kernel_frame_align.lap` leaves `rsp` at `0x5FF8` before it jumps to `kmain`). A slot is not aligned beyond 16: a local of a type that asks for `align(64)` is 16-aligned (a global keeps 64). The size, the alignment and the field offsets of a struct do not change. `falign_ok.lap` prints `0`, `0` and `9`, each on its line (0.45.24 printed `7` and `7`: `cnt` was at `rbp-25`, `v` at `rbp-41`):
+A local is a frame slot below `rbp`. Since 0.45.25 every slot (a local, the copy of a struct parameter, a temporary for a struct literal or a call's result) is whole qwords, so every local is 8-aligned whatever comes before it, and the slot of a type that asks for `align(16)` or more starts 16-aligned from `rbp` (hallazgo 7 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7). Before, a struct took exactly its size: after a `packed struct` of 17 bytes the next `i64` was at `rbp-25`, where an atomic (`lock xadd`) could cross a cache line, a split lock, and an atomic load was not one access for another thread. `rbp` is 16-aligned when the function is entered as System V calls it (`rsp + 8` a multiple of 16): always in a hosted program, and in a kernel whose entry stack follows that rule (`tests/memfix/kernel_frame_align.lap` leaves `rsp` at `0x5FF8` before it jumps to `kmain`). A slot is not aligned beyond 16: since 0.45.26 a slot of a type that asks for more is an error (below; 0.45.25 left it 16-aligned), and a global keeps its alignment. The size, the alignment and the field offsets of a struct do not change. `falign_ok.lap` prints `0`, `0` and `9`, each on its line (0.45.24 printed `7` and `7`: `cnt` was at `rbp-25`, `v` at `rbp-41`):
 
 ```
 packed struct Rec { a: u8, b: u64, c: u64 }
@@ -2276,6 +2276,46 @@ fn main() -> i64 {
 ```
 
 There is no message: only frame offsets move. Tests: `tests/lang/frame_align.lap` and `tests/memfix/kernel_frame_align.lap` under QEMU (`FAIL01` with 0.45.24).
+
+Since 0.45.26 a slot of the frame for a type that asks for more than 16 is an error (hallazgo 106): a local (also an array of that type, or a struct that holds one), the copy of a parameter of that type, a struct literal built in the frame (`&Line { ... }`, `return Line { ... }`), and the temporary for a call that returns it (`g = mk();`, `mk().a`). `rbp` is 16-aligned and no more, so such a slot was 16-aligned only (measured under QEMU with 0.45.25: an `align(64)` local at `0x30` and a parameter copy at `0x20`, mod 64). A global keeps its alignment; a function fills one through a pointer. In the same change an array local of an `align(16)` type starts 16-aligned (0.45.25 gave it a qword's alignment: `[V; 2]` after an `i64` was at `rbp-40`). `fwide_ok.lap` prints `0`, `0` and `14`, each on its line (0.45.25 printed `0`, `8` and `14`):
+
+```
+align(64) struct Line { a: i64, b: i64 }
+align(16) struct V { lo: u64, hi: u64 }
+
+let g: Line;
+
+fn fill(out: *Line, x: i64) -> i64 {
+    out.a = x;
+    out.b = x + 1;
+    return 0;
+}
+
+fn main() -> i64 {
+    let k: i64 = 3;
+    let m: [V; 2];
+    m[1].hi = k as u64;
+    fill(&g, 5);
+    print_int((&g) as i64 & 63);        // 0
+    println("");
+    print_int((&m[0]) as i64 & 15);     // 0
+    println("");
+    print_int(g.a + g.b + m[1].hi as i64);  // 14
+    println("");
+    return 0;
+}
+```
+
+`fwide.lap` declares `let t: Line = Line { a: 1, b: 2 };` in `main`:
+
+```
+fwide.lap:4:9: error: 't' is a Line, which asks for align(64), and the frame is aligned to 16 at most (so is rbp); declare it outside the function, where it keeps align(64)
+      4 |     let t: Line = Line { a: 1, b: 2 };
+        |         ^
+1 error, compilation failed
+```
+
+The other slots say what they are: `parameter 'l' is a Line, which asks for align(64), and the frame is aligned to 16 at most (so is rbp); take a *Line, and pass the address of a global Line`; `this Line { ... } is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); set the fields of a global Line instead`; `the Line that 'mk' returns is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); give 'mk' a *Line to fill, and pass the address of a global Line`; and `'a' is an array of Line, ...`. Fix: a global, filled through a pointer. 0.45.25 compiled each one; no program of this repository had one. Tests: `tests/errors/memfix_frame_align_wide.lap`, `tests/lang/frame_align_arr.lap`, `tests/memfix/kernel_frame_align_wide.lap` under QEMU (`FAIL01` with 0.45.25).
 
 In a `--flat` image (and so `--axe1` and `--axe2`) nasm counts `align N` from the start of the section, so before 0.44.3 an `align(4096) let` was aligned only relative to its section, and the section started wherever the previous one ended (4 bytes granularity for `.data`, right after the data for `.bss`): the let was on a multiple of 4096 in memory only when its section happened to start on one. Now, when a `--flat` program has an `align(N)` global (or a type stricter than 8) in `.data` or in `.bss`, the compiler starts that section on an `N` boundary too (`section .data align=N`, `section .bss align=N`), counted from the load address. The first aligned global of a section is therefore on a multiple of `N`, and so is every later one that asks for it. No hand padding is needed to get the `.bss` on a page of its own: make an `align(4096) let` the first uninitialized global.
 
@@ -2350,7 +2390,7 @@ f(20, 22);
 set_gate(32, &timer);
 ```
 
-The address can be stored in an integer, a global, or an array element and called later. An indirect call does not check the argument count. Its arguments have no parameter type, so their arithmetic keeps the operands' width (a direct call takes the parameter's width since 0.45.13; see Type checking). `f((a + b) as i64)` still adds at the operands' width, because the cast comes after the sum; `f(a as i64 + b)` is the exact sum. Since 0.45.20 an indirect call does not take a frame address outside `main`, `_start` and a function that never returns: the function it runs is not known there (see Storing a pointer into the frame, A call through a function pointer).
+The address can be stored in an integer, a global, or an array element and called later (not the address of a `syscall` or `interrupt` function, below). An indirect call does not check the argument count. Its arguments have no parameter type, so their arithmetic keeps the operands' width (a direct call takes the parameter's width since 0.45.13; see Type checking). `f((a + b) as i64)` still adds at the operands' width, because the cast comes after the sum; `f(a as i64 + b)` is the exact sum. Since 0.45.20 an indirect call does not take a frame address outside `main`, `_start` and a function that never returns: the function it runs is not known there (see Storing a pointer into the frame, A call through a function pointer).
 
 **The address of a function that returns an enum, a struct or a slice (0.45.25).** Such a function writes its result where its caller points `rdi` (see Enums, Returning a struct). An indirect call does not know that: it passes its first argument in `rdi`, and the function writes through it. 0.45.24 compiled `let f = &look; f(5);`, which wrote the enum at address 5; also `let f = look;`, `label_addr(look)`, `t[0] = &mkp;` and `apply(&look, 5)` with `fn apply(f: i64, n: i64) -> i64 { return f(n); }` (of 11 forms measured, with an enum, a struct and a slice, 10 compiled; the other was refused for another reason). Taking that address is an error now, by `&f`, by the name as a value and by `label_addr`. `fnaddr_ok.lap` prints `50`:
 
@@ -2385,6 +2425,73 @@ fnaddr.lap:9:14: error: cannot take the address of 'look': it returns the enum L
 ```
 
 For a struct it says `the struct P`, for `str` or `[]T` `a slice`. Fix: call it by name, or wrap it in a function that returns a number (as `look_n`) or fills a pointer it gets. No program of this repository took such an address. Test: `tests/errors/memfix_fn_addr_sret.lap`.
+
+**The address of a syscall or interrupt function (0.45.26).** The CPU enters such a function (the `syscall` instruction, an IDT gate) and it returns with `sysret` or `iretq`, so a call through a pointer to it does not come back, and an `i64` that holds an address does not say what it points to. The address may be used as a number: in arithmetic (the fields of an IDT gate), by a built-in (`wrmsr`), held by a local, or passed to a parameter whose function does only that, at any depth. A call through it, a `return` of it, a store of it as it is (in a global, an element, a field, a literal, through a pointer), and passing it where it may be called (an indirect call, `thread_spawn`, a method, a generic, a function without a body in this program, or a parameter whose function calls, returns, stores or passes it on) are errors. Before each function is generated, the compiler follows `&f`, `f` as a value and `label_addr(f)` (under casts) and every local that receives one; a local that holds it is followed in the whole function, whatever is assigned to it later. A `data` block that names a function is not followed. Measured with 0.45.25: the 14 forms of the address measured all compiled, and so did a call by name to an interrupt function (a call by name to a syscall function was already an error). `eaddr_ok.lap` (`--freestanding`) writes a gate through a local and LSTAR:
+
+```
+packed struct Gate { lo: u16, sel: u16, ist: u8, typ: u8, mid: u16, hi: u32, zero: u32 }
+
+let idt: [Gate; 64];
+let ticks: i64 = 0;
+
+interrupt fn tick() {
+    ticks = ticks + 1;
+}
+
+syscall fn sys_call(nr: i64, a1: i64) -> i64 {
+    return a1;
+}
+
+fn set_gate(n: i64, handler: i64) -> i64 {
+    idt[n].lo = (handler & 0xFFFF) as u16;
+    idt[n].sel = 0x08;
+    idt[n].typ = 0x8E;
+    idt[n].mid = ((handler >> 16) & 0xFFFF) as u16;
+    idt[n].hi = (handler >> 32) as u32;
+    return 0;
+}
+
+fn _start() -> i64 {
+    let h = &tick;
+    set_gate(32, h);
+    wrmsr(0xC0000082, &sys_call);
+    return 0;
+}
+```
+
+`eaddr.lap` (`--freestanding`):
+
+```
+let ticks: i64 = 0;
+
+interrupt fn tick() {
+    ticks = ticks + 1;
+}
+
+fn run(f: i64) -> i64 { return f(); }
+
+fn _start() -> i64 {
+    let h = &tick;
+    h();
+    tick();
+    return run(&tick);
+}
+```
+
+```
+eaddr.lap:11:5: error: the address of 'tick' is called through 'h'; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     11 |     h();
+        |     ^
+eaddr.lap:13:16: error: the address of 'tick' goes to parameter 'f' of 'run', which calls it; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     13 |     return run(&tick);
+        |                ^
+eaddr.lap:12:5: error: 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so it cannot be called; the CPU runs it for its vector (asm("int N") raises one)
+     12 |     tick();
+        |     ^
+3 errors, compilation failed
+```
+
+The first part of each message says what happens to the address: `is called through 'h'`; `goes to parameter 'f' of 'run', which calls it` (or `passes it where it may be called`, `returns it`, `stores it as it is`); `goes to 'thread_spawn', which may call it` (also an indirect call, a method, a generic); `is returned, and the caller may call it`; `is stored as it is, and what reads it back may call it`. For a syscall function it says `a syscall function: the syscall instruction enters it and it returns with sysret to ring 3` and offers `an MSR (wrmsr(0xC0000082, &sys_call))`. Fix: write the address into an IDT gate or an MSR, directly or through a parameter used only that way. The places of this repository that take such an address (`set_gate(n, &isr)`, `wrmsr(0xC0000082, &sys)`, `program_syscall(&sys_write)`, `let h = &timer;` read as a number) build as before. Tests: `tests/errors/memfix_entry_address.lap`, `tests/memfix/kernel_entry_address_ok.lap` under QEMU.
 
 ### Microsoft x64 convention (`ms64`)
 
@@ -2480,7 +2587,7 @@ This is safe because the compiler, not the user, names `rsp` and `rbp`. In a fun
 
 `tests/lang/context.lap` runs this under Linux, at `-O0` and `-O2`: one resume lands on a label, then two tasks switch until both have continued, and a local kept across the switch is still 42. `tests/ctx` boots under QEMU. A `#PF` handler rewrites `rip` and `rsp`, an `int 0x80` handler switches to another stack, and `restore_context` comes back. COM1 shows `COPIHUE`.
 
-`syscall fn` is a `syscall` entry. Arguments arrive in the Linux convention and are presented to the body as ordinary parameters: `nr` from `rax`, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`. At most seven parameters. The prologue switches to the stack last stored by `set_syscall_stack(top)` (the top must be 16-byte aligned; the kernel sets this before any entry) and the epilogue returns with `o64 sysret`. NASM has no `sysretq` mnemonic; `o64 sysret` is REX.W SYSRET (encoding `48 0F 07`). It loads RIP from `rcx` and RFLAGS from `r11`, forces ring 3, and takes `CS`/`SS` from `STAR`. The value in `rax` is the return value. With seven parameters the epilogue drops the spacer and the seventh argument with `add rsp, 16` so that drop does not overwrite `rax`. Since 0.45.25 the epilogue clears `rbx`, `rsi`, `rdi`, `r8`, `r9`, `r10` and `rdx` (not for a function of two values) before `sysret` (hallazgo 104): before, ring 3 got what the body left there, its arguments and the address of a local of the syscall stack (measured under QEMU with 0.45.24: `0x3333` in `rdx`, `0x2222` in `rsi`, `0x1111` in `rdi`, `0x5555` in `r8`, `0x6666` in `r9` and `rbx` after a body that called `six(0x1111, ..., 0x6666)`; `0x5fc8`, a stack address, in `rdi` and `rbx` after one that called `fill(&buf)`). Ring 3 gets `rax` (and `rdx`), its own `rcx`, `r11` and `rsp`, and `rbp` and `r12`–`r15` as it left them (the body keeps them); the `xmm` registers are not cleared. `tests/memfix/kernel_syscall_clear.lap` checks it under QEMU (`FAILA` with 0.45.24). The `syscall` instruction does not consult the TSS; `set_syscall_stack` is the stack switch. The compiler does not write `STAR`, `LSTAR`, `SFMASK`, or `EFER`; do that with `wrmsr`.
+`syscall fn` is a `syscall` entry. Arguments arrive in the Linux convention and are presented to the body as ordinary parameters: `nr` from `rax`, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`. At most seven parameters. The prologue switches to the stack last stored by `set_syscall_stack(top)` (the top must be 16-byte aligned; the kernel sets this before any entry) and the epilogue returns with `o64 sysret`. NASM has no `sysretq` mnemonic; `o64 sysret` is REX.W SYSRET (encoding `48 0F 07`). It loads RIP from `rcx` and RFLAGS from `r11`, forces ring 3, and takes `CS`/`SS` from `STAR`. The value in `rax` is the return value. With seven parameters the epilogue drops the spacer and the seventh argument with `add rsp, 16` so that drop does not overwrite `rax`. Since 0.45.25 the epilogue clears `rbx`, `rsi`, `rdi`, `r8`, `r9`, `r10` and `rdx` (not for a function of two values) before `sysret` (hallazgo 104): before, ring 3 got what the body left there, its arguments and the address of a local of the syscall stack (measured under QEMU with 0.45.24: `0x3333` in `rdx`, `0x2222` in `rsi`, `0x1111` in `rdi`, `0x5555` in `r8`, `0x6666` in `r9` and `rbx` after a body that called `six(0x1111, ..., 0x6666)`; `0x5fc8`, a stack address, in `rdi` and `rbx` after one that called `fill(&buf)`). Ring 3 gets `rax` (and `rdx`), its own `rcx`, `r11` and `rsp`, and `rbp` and `r12`–`r15` as it left them (the body keeps them). The `xmm` registers are not cleared, and since 0.45.26 no syscall or interrupt function writes one: the only code the compiler emits on them, the two byte loops of hosted `-O2` (`paddb`, `psadbw` on `xmm0`-`xmm4`), is not used in such a function, which takes the scalar loop (with 0.45.25 a syscall function built hosted `-O2` or `-c -O2` left kernel bytes there for ring 3, and an interrupt function overwrote the `xmm` registers of the code it interrupted, since it saves only the general registers). `--freestanding` and `--flat` never emitted those loops; `tests/memfix/kernel_syscall_xmm.lap` checks under QEMU that ring 3 gets `xmm0`-`xmm4` back, and `tests/memfix/syscall_xmm.lap` (`-S` at `-O0` and `-O2`, hosted and `-c`) that no `xmm` instruction is in those functions. An `asm("...")` that writes one is the program's own. `tests/memfix/kernel_syscall_clear.lap` checks it under QEMU (`FAILA` with 0.45.24). The `syscall` instruction does not consult the TSS; `set_syscall_stack` is the stack switch. The compiler does not write `STAR`, `LSTAR`, `SFMASK`, or `EFER`; do that with `wrmsr`.
 
 **Two values (0.45.24).** `syscall fn name(nr: i64, ...) -> (i64, i64)` returns two values, `rax` and `rdx`, which ring 3 reads with `let (a, b) = syscall2(nr, ...)` (Loose instructions, below). Every `return` gives both, `return (a, b);`: `a` is computed and pushed, then `b`, then the drops, then `pop rdx` / `pop rax` and the jump to the `sysret` epilogue, which writes neither register. Off the end the function gives `(0, 0)` (`xor rdx, rdx` before the `xor rax, rax` that a function of one value has). `skernel_ok.lap` compiles with `--freestanding`:
 
@@ -2523,7 +2630,17 @@ scall.lap:6:13: error: 'sys_call' is a syscall function: the syscall instruction
 1 error, compilation failed
 ```
 
-For a function of one value the end is `ring 3 reads its value with syscall(nr, ...)`. Fix: what the kernel also needs goes in a plain function that the syscall function calls. A call through a function pointer to a syscall function is not detected.
+For a function of one value the end is `ring 3 reads its value with syscall(nr, ...)`. Fix: what the kernel also needs goes in a plain function that the syscall function calls. Since 0.45.26 a call through a function pointer to a syscall or interrupt function is refused where the address is taken (Function pointers, The address of a syscall or interrupt function).
+
+**A call to an interrupt function (0.45.26).** The same error as a syscall function (hallazgo 108): an interrupt function returns with `iretq`, which takes a call's return address as `rip` and the caller's frame as `cs`, `rflags`, `rsp` and `ss`; 0.45.25 compiled `tick();`. `tick();` in `_start` of `eaddr.lap` (Function pointers):
+
+```
+eaddr.lap:12:5: error: 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so it cannot be called; the CPU runs it for its vector (asm("int N") raises one)
+     12 |     tick();
+        |     ^
+```
+
+Fix: let the CPU run it for its vector, or put what the kernel also needs in a plain function that both call. No program of this repository called one. Test: `tests/errors/memfix_interrupt_fn_call.lap`.
 
 ### Naked functions and `bits`
 
@@ -2933,7 +3050,7 @@ sscalar.lap:7:14: error: cannot compare structs with '=='; compare the fields (a
 
 `*q` is spelled `q.x` and `q` in the message. Before 0.45.17 both compiled: `n` held the address of `a` (a global struct gave its first 8 bytes), and `a == b` compared the two addresses, so two locals were never equal whatever their fields held (rule R2 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md)). Fix: a field, `&a` where the address is meant, or a function that compares the fields (`same` above). `&a == &b` compares addresses on purpose. A destination struct given `a + b` keeps its own message (`... with a + b on struct P; a struct has no '+'; ...`). A use of `u` after a refused `let u = s` (no type) does not report again. Measured with 0.45.16: 27 of 29 forms compiled (`return p` from a function of another type was already an error). No program of this repository used a struct as a number. Tests: `tests/errors/memfix_struct_scalar.lap`, `memfix_struct_eq.lap`, `tests/lang/struct_value_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
 
-### A discarded enum (0.45.17, 0.45.25)
+### A discarded enum (0.45.17, 0.45.25, 0.45.26)
 
 A call whose result is an enum cannot be a statement on its own (rule R3 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md)): an enum returned is a decision, and the error it may carry would be lost. Since 0.45.17 this held for an enum with the variants `Ok(T)` and `Err(E)` (one field each: the shape `?` takes, whatever the enum is called); since 0.45.25 it holds for every enum, with or without fields, generic or not, returned by a function, a generic function or a method (option (b) of R3). `let _ = f(...);` drops it on purpose. `let _ = e;` with no type evaluates `e` and declares no name: it can be repeated in a block, and `_` is not a variable after it (before 0.45.17 `let _` was a local named `_`, and a second one was `redeclaration of '_' in the same block`). A call there is generated as the call on its own. `rdisc_ok.lap` prints `20`:
 
@@ -2994,7 +3111,43 @@ edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let
 1 error, compilation failed
 ```
 
-0.45.24 compiled it, and also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic `-> Option<T>`, `k.get();` of a method, `(look(5));`, and each inside an `if`, a `while` or a `for` (9 forms measured). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for the `Ok`/`Err` shape. A method or a generic is named as the source writes it (`'get'`, `write 'let _ = k.get(...);'`); 0.45.24 named their symbols (`chk$Chk$i64`, `gen<i64>`), also for a `Result`. Not under this rule: `let r = look(0);` with `r` never read (another analysis, still open), and a call through a function pointer, which does not know what it calls (and since 0.45.25 cannot reach a function that returns an enum: see Function pointers). No program of this repository discarded an enum. Tests: `tests/errors/memfix_result_discard.lap`, `tests/errors/memfix_enum_discard.lap`, `tests/lang/let_discard.lap`, `tests/lang/enum_drop_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
+0.45.24 compiled it, and also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic `-> Option<T>`, `k.get();` of a method, `(look(5));`, and each inside an `if`, a `while` or a `for` (9 forms measured). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for the `Ok`/`Err` shape. A method or a generic is named as the source writes it (`'get'`, `write 'let _ = k.get(...);'`); 0.45.24 named their symbols (`chk$Chk$i64`, `gen<i64>`), also for a `Result`. Not under this rule: a call through a function pointer, which does not know what it calls (and since 0.45.25 cannot reach a function that returns an enum: see Function pointers). No program of this repository discarded an enum. Tests: `tests/errors/memfix_result_discard.lap`, `tests/errors/memfix_enum_discard.lap`, `tests/lang/let_discard.lap`, `tests/lang/enum_drop_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
+
+**A `let` that keeps the enum and never reads it (0.45.26).** `let r = look(5);` with `r` never read in the function is the same error: the decision is dropped as surely as by `look(5);`. Any read of `r` keeps it (a `match`, an argument, a copy, a field); writing it again (`r = look(1);`) is not a read. A read of another local with the same name counts, so a local that is read is never refused. The result of a method is an enum local too: with 0.45.25 `let m = k.get();` of a method that returns an enum made `m` the address of a temporary, and `match m` compared that address with the tags, so no arm matched and the program stopped at `ud2` (hallazgo 107; a method that returns a struct, `let p = k.mk();`, was an error, and now is that struct). `eunread_ok.lap` prints `90`:
+
+```
+enum Look { Hit(i64), Miss }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Hit(n * 10); }
+    return Look::Miss;
+}
+
+trait Get { fn get(a: Self) -> Look }
+impl Get for i64 { fn get(a: Self) -> Look { return look(a); } }
+
+fn main() -> i64 {
+    let r = look(5);
+    let k: i64 = 4;
+    let m = k.get();
+    let v = match r { Hit(x) => x, Miss => 0 };
+    let w = match m { Hit(x) => x, Miss => 0 };
+    print_int(v + w);            // 90
+    println("");
+    return 0;
+}
+```
+
+With `let r = look(5);` and `r` never read (`eunread.lap`):
+
+```
+eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+      9 |     let r = look(5);
+        |         ^
+1 error, compilation failed
+```
+
+0.45.25 compiled it, and also with a type (`let r: Look = ...`), an `Ok`/`Err` enum (the message adds `use '?'`), a generic, a method (`write 'let _ = k.get(...);'`), a local only written again, and one inside a block (7 forms measured). Fix: `match` it, or `let _ = look(5);`. No program of this repository changes. Tests: `tests/errors/memfix_enum_unread.lap`, `tests/lang/enum_let_read.lap`, and `tests/memfix/kernel_enum_method.lap` under QEMU.
 
 ## Built-ins (hosted mode)
 
@@ -3398,7 +3551,7 @@ The regression suite compares the hexdump at `-O0` and `-O2`. When `qemu-system-
 - A generic function or struct is one monomorphized copy per used combination of integer, pointer, or struct arguments. The copy is an ordinary function or struct. A trait bound (`T: Ord`) is checked on that copy and the call is the impl symbol. There is no vtable (see Traits). An operation with no trait is still `cannot apply '+' to 'Point' in 'add<Point>'`. A type argument cannot be an enum, a slice, an array, a `vec`, or `own *T`. Two `-c` objects that emit the same copy still collide at `ld`. `vec` is not a generic type. `enum Option<T>` is one test, not a rewrite of every `Option`. `Result<T, E>` is a user enum on the same copy, and `?` does not convert `E`. See Generics, Traits, and Errors.
 - Direct calls check the function name, the argument count, and argument types. Assignments and integer or pointer returns are checked. Indirect calls are not. `*i8` and `*u8` match. An integer literal converts to any pointer; a variable does not, without `as`.
 - `&P { ... }` and the locals of a function live until it returns: `return` of a pointer into the frame, directly or through a local that holds one there, is an error (0.45.5; see Returning a pointer into the frame), and so is `&P { ... }` in a loop (0.45.3) and a store of one in a global or through a pointer a parameter or a global gives (0.45.17, outside `main`, `_start` and a function that never returns; see Storing a pointer into the frame). Since 0.45.18 it also follows a local pointer that comes from a parameter or a global, a call to a function that keeps or returns its argument, and arithmetic (`q + 8`, `&q[i]`, `&q.f`, `s.ptr`); since 0.45.19 a method, a generic, a function that stores one parameter through another, and the order of a block (`q = &t; q = &g; return q` compiles; a loop or a branch is still judged by every assignment). An indirect call and the other forms listed under Storing a pointer into the frame are still not followed. A statement that is an expression is evaluated, operands and calls, since 0.45.18, and is an error since 0.45.25 unless it is written `let _ = e;` (see Expression statements). A struct is not a number and two structs are not compared with `==` (0.45.17), and a call that drops an enum is an error (a Result since 0.45.17, any enum since 0.45.25; see A discarded enum). The index of a local array (the store `a[i] = v` of an integer or a pointer since 0.45.7), of a `[T; N]` field (0.45.4) and of a global array (0.45.6) is checked against `N`. A constant index out of range is a compile error in a store, a read and `&` of any of them, also in `unsafe` and without `--checked` (a read or `&a[3]` of a local array since 0.45.8; before, it was checked when the program ran); a constant in range has no check at run time. An array of length 0 (`[T; 0]`, local, global or field) is a compile error (0.45.8). `a[i] += v` and `a[i]++` are refused (compound assignment applies to a variable only); write `a[i] = a[i] + v`. An array literal with more values than `N` is an error, global (since 0.45.16) or local; with fewer, the rest is 0 in both (a local since 0.45.17). An untyped `let u = e` of a struct other than a call or a literal is an error that asks for the type (0.45.5); a literal or a call given to a `let` or a variable of another type is an error since 0.45.6 (see Struct values).
-- Struct fields use their real width. Ordinary structs add natural alignment; `packed struct` does not, unless `align(N)` says so. `align(N)` is a power of two from 1 to 4096 on a struct, a field, or a global. Locals are not aligned that way. An array field is `N * sizeof(T)` or a compile error. `sizeof` and `offsetof` are compile-time integers. A narrow integer operator truncates to that type; `i64` and `u64` stay 64-bit. Scalar locals and globals still occupy 8-byte slots. Struct assignment copies the whole value; it does not assign field by field in the source. Nested fields (`r.b.x`) use the real offset.
+- Struct fields use their real width. Ordinary structs add natural alignment; `packed struct` does not, unless `align(N)` says so. `align(N)` is a power of two from 1 to 4096 on a struct, a field, or a global. A frame slot is aligned to at most 16, so a local, a parameter copy or a temporary of a type that asks for more is an error (0.45.26). An array field is `N * sizeof(T)` or a compile error. `sizeof` and `offsetof` are compile-time integers. A narrow integer operator truncates to that type; `i64` and `u64` stay 64-bit. Scalar locals and globals still occupy 8-byte slots. Struct assignment copies the whole value; it does not assign field by field in the source. Nested fields (`r.b.x`) use the real offset.
 - `str` is `[]u8`: a pointer and a length, 16 bytes. A literal is that slice only in a `str` or `[]u8` destination. `a == b` compares the bytes. `s[i..j]` is a local slice. `print(s)` is `write` of the pointer and the length, with no libc. There is no UTF-8, no heap string, and no returning a `str`. An enum field cannot be a `str`. See Strings.
 - Indexing a local array in hosted mode inserts a bounds check that exits the process; `&a[i]` of a local array is checked the same way, against the declared length (0.45.1). Since 0.45.2 that length is also the bound of an array of structs (it was the count of 8-byte slots), and a store to a field of an element (`a[i].x = v`) is checked like the read; since 0.45.7 so is the store `a[i] = v` of an integer or a pointer, which before was not checked in any mode. A constant index has no check at run time: in range it is not needed, out of range it is a compile error (0.45.8). Every check shares one copy of its text, `Array bounds error`, per program or `-c` object (0.45.8; before, one copy per check). The time the checks cost is not measured yet; the method and the sizes are in [BENCH_BOUNDS.md](BENCH_BOUNDS.md). `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { a[i] }` omits it. `for i in 0..N` omits it when the array has at least `N` elements, including under `--checked`. `bits 16` and `bits 32` do not insert it. Pointer indexing is never checked. A slice `s[i]` is checked in hosted code and writes `index out of range` before exiting with code 1. `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { s[i] }` and `s.ptr[i]` omit it in every mode. `for x in s` and `for i in 0..s.len` omit it when the bound is the loop itself.
 - Several files on one command, and `import`, are one assembly unit and one object. Modules, `pub`, and `mod__item` are described under Modules. `-c` writes one relocatable object for that unit; `ld` links objects and there is no libc. `bits 16` and `bits 32` exist only as naked functions. A scalar or pointer `let` there is a slot in the image; an array or a struct local is rejected. Named registers are readable and writable only inside `naked`. `bx`, `bp`, `ebx`, `ebp`, `esi`, and `edi` are naked lvalues in `bits 16` and `bits 32`, and rejected in 64-bit code. An `interrupt fn` cannot name `rbp`; it receives a pointer to the CPU frame instead. `save_context` / `restore_context` capture `rsp`, `rbp`, the callee-saved registers, and a resume address without naming those registers. Integer expressions in `bits 16` and `bits 32` use `eax`. A call in those modes uses the naked parameter registers (`ax`/`cx`/`dx`/`si` or `eax`/`ecx`/`edx`/`esi`), at most four, and only a callee of the same bits mode. `jmp reg` and `jmp [name]` are naked-only. The hosted suite assembles `iretq`, `sysret`, `ltr`, and the 64-bit control-register moves and does not execute them; it does execute `cpuid` and `int_carry`. The multi-file tests run as a Linux process. `tests/lang/context.lap` runs the framed switch as a Linux process. `tests/ctx` runs a `#PF` handler and an IRQ handler that rewrite the frame, under QEMU. The boot-sector tests execute real mode and protected mode under QEMU, including `lgdt(&gdtr)`, `write_cr0`, `if carry`, and `outb` on `tests/boot/realmode_builtins.lap`, `ds = 0` plus a local on `tests/boot/seg_local.lap`, and `sp` plus `jmp` on `tests/boot/jmp_sp.lap`. `tests/boot/call16.lap` and `tests/boot/call32.lap` call another function and jump through memory. `tests/boot/rax_keep.lap` executes the `ax` compare and the immediate store under QEMU. `tests/boot/edx_keep.lap` executes `idiv`, a `u32` `div`, a store through `bp+di`, and `lgdt` of a register under QEMU. `tests/freestanding/edx_keep.lap` assembles the remainder, a zero divisor, `lidt`, `invlpg`, and the `bits 32` forms, and is not booted. `tests/freestanding/rax_branch.lap` assembles `syscall`, `while (rax == 0)`, and `let r = syscall(8)`, and is not booted. `tests/freestanding/bits32_regs.lap` assembles `write_cr4`, `rdmsr` / `wrmsr`, and `cpuid` in `bits 32` and is not booted. `tests/freestanding/naked_local.lap` assembles the slot and the segment write and is not booted. `tests/freestanding/naked_regs.lap` assembles the named registers, the sized store, `jmp 0x8200`, and `far_jump` / `retfq`, and is not booted. `tests/freestanding/insns.lap` assembles `lodsb`, `rep stos`, `push`/`pop`, `syscall`, and a load of `__syscall_rsp`, and is not booted. `tests/freestanding/jmp_call.lap` assembles the indirect jump, the bits 16/32 call, and `syscall` with arguments, and is not booted. `tests/freestanding/sections.lap` assembles a named section, `vstart`, and `section_start` / `section_end`, and is not booted. `tests/boot/stc_carry.lap` executes `stc` and `if carry` under QEMU. `tests/boot/section.lap` executes one named section at `0x7C00` under QEMU. `tests/lang/naked_param.lap` runs the 64-bit register parameters. `tests/lang/extern_data.lap` runs a load of an `extern` qword. `tests/link` links two hosted `-c` objects and runs them, and links two freestanding `bits 32` objects that QEMU boots. `tests/usermode` executes long mode, `ltr`, the syscall MSRs, `iretq` to ring 3, `syscall`/`sysret`, and `iretq` from an interrupt, also under QEMU.
