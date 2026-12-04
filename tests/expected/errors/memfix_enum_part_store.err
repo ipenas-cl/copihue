@@ -1,0 +1,31 @@
+tests/errors/memfix_enum_part_store.lap:23:5: error: the result of 'look' is kept in 'h.s.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     23 |     h.s.e = look(5);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:29:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     29 |     h.s.e = look(5);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:39:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     39 |     h.s.e = look(5);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:46:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again, hidden by another 'let h' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     46 |     h.s.e = look(1);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:55:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     55 |     a[0].e = look(5);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:61:5: error: the result of 'look' is kept in 'a[1].e', which is not read before it is written again, hidden by another 'let a' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     61 |     a[1].e = look(5);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:69:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     69 |     a[0].e = look(5);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:78:9: error: the result of 'look' is kept in 'a[i].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     78 |         a[i].e = look(i);
+        |         ^
+tests/errors/memfix_enum_part_store.lap:87:5: error: the result of 'look' is kept in 'h.xs[2].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     87 |     h.xs[2].e = look(5);
+        |     ^
+tests/errors/memfix_enum_part_store.lap:94:5: error: the result of 'look' is kept in 'a[1].s.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     94 |     a[1].s.e = look(5);
+        |     ^
+10 errors, compilation failed
