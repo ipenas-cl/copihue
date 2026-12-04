@@ -23838,8 +23838,9 @@ static int frame_type_param(FrameScan* fs, const char* name) {
     return 0;
 }
 
-// An integer offset of pointer arithmetic: a literal, a variable declared with
-// an integer type (or a type parameter), or arithmetic of those.
+// An integer offset of pointer arithmetic: a literal, a variable of an integer
+// type (or a type parameter): declared, or, since 0.45.20, a `let` without a
+// type whose initializer is an integer (FrameVar.type); or arithmetic of those.
 static int frame_offset(FrameScan* fs, AstNode* n) {
     int bits, sg, i;
     n = strip_casts(n);
@@ -23847,9 +23848,8 @@ static int frame_offset(FrameScan* fs, AstNode* n) {
     if (n->type == AST_NUMBER) return 1;
     if (n->type == AST_IDENT) {
         int v = held_var(fs, n);
-        AstNode* d = v >= 0 ? fs->vars[v].decl : NULL;
-        return d && !(d->is_pointer & 1) && !is_marker(d->struct_type) &&
-               (int_name(d->value, &bits, &sg) || frame_type_param(fs, d->value));
+        const char* t = v >= 0 ? fs->vars[v].type : NULL;
+        return t && (int_name(t, &bits, &sg) || frame_type_param(fs, t));
     }
     if ((n->type != AST_BINOP && n->type != AST_UNARY) || n->child_count < 1) return 0;
     for (i = 0; i < n->child_count; i++)

@@ -1,0 +1,32 @@
+// `q - k` where k is a `let` without a type whose initializer is an integer (0.45.20): k is an
+// i64, so q - k comes from what q holds, as with `let k: i64`. With 0.45.19 each compiled (it only
+// read a declared integer type), and the pointer left the frame.
+let gp: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn small() -> u8 {
+    return 8;
+}
+
+fn returned() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let k = 8;
+    return q - k;
+}
+
+fn stored() {
+    let a: [i64; 4];
+    let k = small();
+    gp = &a[3] - k;
+}
+
+fn copied() -> *i64 {
+    let t: i64 = 1;
+    let j = 2 as u8;
+    let k = j;
+    return &t - k;
+}
