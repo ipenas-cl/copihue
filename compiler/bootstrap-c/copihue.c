@@ -24132,6 +24132,23 @@ static AstNode* frame_callee(FrameScan* fs, AstNode* call, int k) {
 
 static FrameSource frame_source(FrameScan* fs, AstNode* e);
 
+// Where the address &x comes from when x is a field or an element of what a
+// pointer variable q points to: `&q[i]`, `&q.f`, and since 0.45.21 also
+// through fields that are arrays or structs in it (`&q.a[i]`, `&q.s.f`),
+// which frame_field knows. A field that is a pointer is read, not stepped
+// into: not followed here.
+static FrameSource frame_place_source(FrameScan* fs, AstNode* x) {
+    FrameSource s = { NULL, -1 };
+    AstNode* b = (x && (x->type == AST_INDEX || x->type == AST_FIELD_ACCESS) && x->child_count >= 1)
+                     ? x->children[0] : NULL;
+    StructField* f = (b && b->type == AST_FIELD_ACCESS && b->child_count == 1)
+                         ? frame_field(fs, b->children[0], b->name) : NULL;
+    if (f && !f->is_pointer && (f->array_len > 0 || is_record(fs->cg, f->type_name)))
+        return frame_place_source(fs, b);
+    s.var = b ? held_var(fs, b) : -1;
+    return s;
+}
+
 // The argument a call may give back (the summaries of the functions it may run).
 static FrameSource returned_arg(FrameScan* fs, AstNode* call) {
     FrameSource s = { NULL, -1 };
@@ -24166,10 +24183,8 @@ static FrameSource frame_source(FrameScan* fs, AstNode* e) {
         int plus = !strcmp(e->op, "+");
         if (plus || frame_offset(fs, e->children[1]))
             s = frame_source(fs, e->children[plus && frame_offset(fs, e->children[0]) ? 1 : 0]);
-    } else if (e->type == AST_ADDR_OF && e->child_count == 1 && e->children[0] &&
-               (e->children[0]->type == AST_INDEX || e->children[0]->type == AST_FIELD_ACCESS) &&
-               e->children[0]->child_count >= 1) {
-        s.var = held_var(fs, e->children[0]->children[0]);
+    } else if (e->type == AST_ADDR_OF && e->child_count == 1) {
+        s = frame_place_source(fs, e->children[0]);
     } else if (e->type == AST_FIELD_ACCESS && e->name && !strcmp(e->name, "ptr") && e->child_count == 1) {
         int v = held_var(fs, e->children[0]);
         AstNode* d = v >= 0 ? fs->vars[v].decl : NULL;
