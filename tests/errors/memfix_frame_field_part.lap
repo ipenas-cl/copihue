@@ -1,0 +1,131 @@
+// What stays refused next to the fields of a local struct kept apart (0.45.31; the allowed forms are
+// in tests/lang/frame_field_part.lap): a frame address in the field that is read (stored, through a
+// pointer to the struct or to a field, by a pointer one field over, by a call, in a branch or a
+// loop), in a struct copied or given whole, in a field copied into another, in the integer field of
+// a struct held in line, and in a field that a function keeps or gives back. A function that keeps
+// only the fields that are not integers of its struct parameter now says so; 0.45.30 said "keeps its
+// parameter" for those five calls and refused the same programs.
+struct S { p: *i64, q: *i64, v: i64 }
+struct W { s: S, r: *i64 }
+let g: i64 = 3;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+trait Keep { fn keep(a: Self) -> i64 }
+impl Keep for S { fn keep(a: Self) -> i64 { gp = a.p; return 0; } }
+
+fn keepp(p: *i64) -> i64 { gp = p; return 0; }
+fn keepptr(b: S) -> i64 { gp = b.p; return 0; }
+fn keepq(b: S) -> i64 { gp = b.q; return 0; }
+fn keepv(b: S) -> i64 { gx = b.v; return 0; }
+fn relayp(b: S) -> i64 { return keepptr(b); }
+fn keepsp(b: S) -> i64 { return keepp(b.p); }
+fn getp(b: S) -> *i64 { return b.p; }
+fn setp(o: *S, x: *i64) -> i64 { o.p = x; return 0; }
+
+fn read_field() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    s.p = &t;
+    gp = s.p;
+    return 0;
+}
+
+fn through_struct() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    let ps: *S = &s;
+    ps.p = &t;
+    gp = s.p;
+    return 0;
+}
+
+fn one_field_over() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    let pq: **i64 = &s.q;
+    *(pq - 1) = &t;
+    gp = s.p;
+    return 0;
+}
+
+fn by_call() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    setp(&s, &t);
+    gp = s.p;
+    return 0;
+}
+
+fn in_branch() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    if (g > 2) {
+        s.p = &t;
+    }
+    keepp(s.p);
+    return 0;
+}
+
+fn in_loop() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    let i: i64 = 0;
+    while (i < 2) {
+        gp = s.p;
+        s.p = &t;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn copied() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    let x: S = S { p: &t, q: &g, v: 0 };
+    s = x;
+    gp = s.p;
+    return 0;
+}
+
+fn moved() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    s.q = &t;
+    s.p = s.q;
+    gp = s.p;
+    return 0;
+}
+
+fn whole() -> S {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    s.q = &t;
+    return s;
+}
+
+fn in_line_int() -> i64 {
+    let t: i64 = 1;
+    let w: W = W { s: S { p: &g, q: &g, v: 0 }, r: &g };
+    w.s.v = &t as i64;
+    let s2: S = w.s;
+    keepv(s2);
+    return 0;
+}
+
+fn kept_parts() -> i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &g, q: &t, v: 0 };
+    keepptr(s);
+    keepq(s);
+    relayp(s);
+    s.keep();
+    keepsp(s);
+    gp = getp(s);
+    return 0;
+}
+
+fn main() -> i64 {
+    return read_field() + through_struct() + one_field_over() + by_call() + in_branch() + in_loop() +
+           copied() + moved() + whole().v + in_line_int() + kept_parts();
+}

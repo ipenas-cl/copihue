@@ -1,0 +1,49 @@
+tests/errors/memfix_frame_field_part.lap:30:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 29, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     30 |     gp = s.p;
+        |            ^
+tests/errors/memfix_frame_field_part.lap:39:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 38, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     39 |     gp = s.p;
+        |            ^
+tests/errors/memfix_frame_field_part.lap:48:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 47, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     48 |     gp = s.p;
+        |            ^
+tests/errors/memfix_frame_field_part.lap:56:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 55, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     56 |     gp = s.p;
+        |            ^
+tests/errors/memfix_frame_field_part.lap:66:13: error: cannot pass s.p to 'keepp', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): it comes from &t (line 64, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepp' copy the value instead of the pointer
+     66 |     keepp(s.p);
+        |             ^
+tests/errors/memfix_frame_field_part.lap:75:16: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 76, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     75 |         gp = s.p;
+        |                ^
+tests/errors/memfix_frame_field_part.lap:87:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 85, stored in an element or a field of 'x'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     87 |     gp = s.p;
+        |            ^
+tests/errors/memfix_frame_field_part.lap:96:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 94, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     96 |     gp = s.p;
+        |            ^
+tests/errors/memfix_frame_field_part.lap:104:12: error: cannot return s: it holds &t (line 103, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); keep in 's' the value itself, or the address of a global or of heap memory
+    104 |     return s;
+        |            ^
+tests/errors/memfix_frame_field_part.lap:112:11: error: cannot pass s2 to 'keepv', which keeps the integer fields of its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 110, stored in an element or a field of 'w'), and 't' lives in this function's frame, which is gone after the return; keep in the integer fields of s2 a number, or the address of a global or of heap memory
+    112 |     keepv(s2);
+        |           ^
+tests/errors/memfix_frame_field_part.lap:119:13: error: cannot pass s to 'keepptr', which keeps the fields of its parameter 'b' that are not integers after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; keep in those fields of s the address of a global or of heap memory
+    119 |     keepptr(s);
+        |             ^
+tests/errors/memfix_frame_field_part.lap:120:11: error: cannot pass s to 'keepq', which keeps the fields of its parameter 'b' that are not integers after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; keep in those fields of s the address of a global or of heap memory
+    120 |     keepq(s);
+        |           ^
+tests/errors/memfix_frame_field_part.lap:121:12: error: cannot pass s to 'relayp', which keeps the fields of its parameter 'b' that are not integers after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; keep in those fields of s the address of a global or of heap memory
+    121 |     relayp(s);
+        |            ^
+tests/errors/memfix_frame_field_part.lap:122:5: error: cannot pass s to 'keep', which keeps the fields of its parameter 'a' that are not integers after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; keep in those fields of s the address of a global or of heap memory
+    122 |     s.keep();
+        |     ^
+tests/errors/memfix_frame_field_part.lap:123:12: error: cannot pass s to 'keepsp', which keeps the fields of its parameter 'b' that are not integers after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; keep in those fields of s the address of a global or of heap memory
+    123 |     keepsp(s);
+        |            ^
+tests/errors/memfix_frame_field_part.lap:124:10: error: cannot store getp(...) in the global 'gp', which outlives the function: it comes from &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    124 |     gp = getp(s);
+        |          ^
+16 errors, compilation failed
