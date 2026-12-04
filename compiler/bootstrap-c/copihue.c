@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.30"
+#define LANG_VERSION  "0.45.31"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -10954,10 +10954,10 @@ static int name_decls(AstNode* n, const char* name) {
     int count = 0, i;
     if (!n) return 0;
     if (n->type == AST_LET && n->name && !strcmp(n->name, name)) count++;
-    for (i = 0; n->type == AST_MATCH_ARM && i < n->array_size && i < n->child_count; i++)
-        if (n->children[i] && n->children[i]->type == AST_IDENT && n->children[i]->name &&
-            !strcmp(n->children[i]->name, name))
-            count++;
+    if (n->type == AST_MATCH_ARM) {
+        KeptPlace binding = { name, NULL, NULL, 0, NULL };
+        count += arm_hides_kept(n, &binding);
+    }
     for (i = 0; i < n->child_count; i++) count += name_decls(n->children[i], name);
     return count;
 }
@@ -10966,7 +10966,7 @@ static int name_decls(AstNode* n, const char* name) {
 static int fn_name_decls(AstNode* fn, const char* name) {
     int count = 0;
     for (int i = 0; i + 1 < fn->child_count; i++)
-        if (fn->children[i]->name && !strcmp(fn->children[i]->name, name)) count++;
+        if (fn->children[i] && fn->children[i]->name && !strcmp(fn->children[i]->name, name)) count++;
     return count + name_decls(fn->children[fn->child_count - 1], name);
 }
 
@@ -10985,9 +10985,9 @@ static AstNode* find_let(AstNode* n, const char* name) {
 // another `let p` that could copy, move or keep it.
 static int fields_only(AstNode* n, const char* name, AstNode* let) {
     int field = n && (n->type == AST_FIELD_ACCESS || n->type == AST_FIELD_ASSIGN);
+    AstNode* base = field && n->child_count >= 1 ? n->children[0] : NULL;
     if (!n || n == let) return 1;
-    if (field && n->child_count >= 1 && n->children[0]->type == AST_IDENT && n->children[0]->name &&
-        !strcmp(n->children[0]->name, name))
+    if (base && base->type == AST_IDENT && base->name && !strcmp(base->name, name))
         return n->child_count < 2 || fields_only(n->children[1], name, let);
     if (!field && n->name && !strcmp(n->name, name)) return 0;
     for (int i = 0; i < n->child_count; i++)
@@ -26931,7 +26931,7 @@ static int check_frame_arg_store(FrameScan* fs, AstNode* n, int i, AstNode* e, i
     FrameExitKind kind = frame_arg_place(fs, n->children[i], &root, &through);
     FrameGoing v = kinds ? frame_going_read(fs, e, kinds) : frame_going(fs, e);
     if (kind != EXIT_PARAM && kind != EXIT_GLOBAL) {
-        FrameStored read = { v.src.var, -1 };
+        FrameStored read = { v.src.var, -1, NULL, NULL };
         note_pointer_write(fs, n->children[i], kinds ? read : frame_stored(fs, e), 1, sets);
     }
     return check_frame_through(fs, n->children[i], v, call, sets);

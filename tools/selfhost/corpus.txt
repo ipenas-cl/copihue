@@ -89,6 +89,7 @@ tests/lang/enum_opt.lap
 tests/lang/enum_part_read.lap
 tests/lang/enum_store_read.lap
 tests/lang/enum_use.lap
+tests/lang/enum_via_pointer.lap
 tests/lang/expr_stmt.lap
 tests/lang/extern_data.lap
 tests/lang/field_arr_bound_ok.lap
@@ -107,6 +108,7 @@ tests/lang/fn_pointer.lap
 tests/lang/frame_align_arr.lap
 tests/lang/frame_align.lap
 tests/lang/frame_escape_ok.lap
+tests/lang/frame_field_part.lap
 tests/lang/frame_indirect_ok.lap
 tests/lang/frame_int_part_ok.lap
 tests/lang/frame_keeps_ok.lap
