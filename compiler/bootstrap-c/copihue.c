@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.26"
+#define LANG_VERSION  "0.45.27"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -25887,32 +25887,9 @@ static FrameExitKind frame_arg_place(FrameScan* fs, AstNode* arg, const char** r
     return store_place(fs, a, frame_object(fs, a, &rec, &elem) && (rec || elem), root, through);
 }
 
-// The word t (n bytes) is a frame or stack pointer register, in any width.
-static int frame_register(const char* t, size_t n) {
-    static const char* const names[] = { "rbp", "rsp", "ebp", "esp", "bp", "sp", "bpl", "spl" };
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (strlen(names[i]) == n && !strncasecmp(t, names[i], n)) return 1;
-    return 0;
-}
-
-// The first word of t (n bytes) that is a frame register (frame_register), as
-// *len bytes from the return; NULL for none.
-static const char* frame_register_in(const char* t, size_t n, size_t* len) {
-    size_t i = 0;
-    while (i < n) {
-        size_t j = i;
-        while (j < n && (isalnum((unsigned char)t[j]) || t[j] == '_' || t[j] == '.')) j++;
-        if (j > i && frame_register(t + i, j - i)) {
-            *len = j - i;
-            return t + i;
-        }
-        i = j > i ? j : i + 1;
-    }
-    return NULL;
-}
-
-// The first word of one instruction of an asm text (t, n bytes), its
-// mnemonic or a label: where it starts (*at) and its length.
+// The first word of an asm text (t, n bytes) after its spaces, a mnemonic, a
+// register or a label: where it starts (*at) and its length (0 when t starts
+// with something else, such as '[' or ',').
 static size_t asm_word(const char* t, size_t n, size_t* at) {
     size_t i = 0, w = 0;
     while (i < n && isspace((unsigned char)t[i])) i++;
@@ -25924,6 +25901,29 @@ static size_t asm_word(const char* t, size_t n, size_t* at) {
 // The word of w bytes at t is name, in any case.
 static int asm_is(const char* t, size_t w, const char* name) {
     return strlen(name) == w && !strncasecmp(t, name, w);
+}
+
+// The word t (w bytes) is a frame or stack pointer register, in any width.
+static int frame_register(const char* t, size_t w) {
+    static const char* const names[] = { "rbp", "rsp", "ebp", "esp", "bp", "sp", "bpl", "spl" };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (asm_is(t, w, names[i])) return 1;
+    return 0;
+}
+
+// The first word of t (n bytes) that is a frame register (frame_register), as
+// *len bytes from the return; NULL for none.
+static const char* frame_register_in(const char* t, size_t n, size_t* len) {
+    size_t i = 0;
+    while (i < n) {
+        size_t at, w = asm_word(t + i, n - i, &at);
+        if (w && frame_register(t + i + at, w)) {
+            *len = w;
+            return t + i + at;
+        }
+        i += at + (w ? w : 1);
+    }
+    return NULL;
 }
 
 // The frame register one instruction of an asm text (t, n bytes) reads as a
