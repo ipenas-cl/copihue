@@ -1,0 +1,196 @@
+// Flat kernel at 0x8000 for QEMU (0.45.21), with and without --checked: the operations of
+// tests/lang/frame_targets_ok.lap, which the frame check accepts since it follows where each
+// pointer may point: a store through a pointer sets only the locals that pointer may point to, a
+// frame address kept in an element or a field of a local array or struct and used only inside the
+// frame, integer fields read next to a pointer field that holds one, and `&q.a[i]` of a pointer
+// from the caller. COM1 says MEMOK, or FAIL and the number of the first check that failed.
+struct Box { p: *i64, v: i64 }
+struct Arr { a: [i64; 4], n: i64 }
+struct Node { v: i64, next: *Node }
+
+let bad: i64 = 0;
+let g: i64 = 40;
+let h: i64 = 2;
+let gp: *i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn other() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &g;
+    let r: *i64 = &g;
+    let pq: **i64 = &q;
+    let pr: **i64 = &r;
+    *pq = &t;
+    *pr = &h;
+    gp = r;
+    return *q + *gp;
+}
+
+fn by_calls() -> i64 {
+    let t: i64 = 6;
+    let q: *i64 = &g;
+    let r: *i64 = &g;
+    set(&q, &t);
+    set(&r, &h);
+    keep(r);
+    return *q + *gp;
+}
+
+fn returned() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let r: *i64 = &h;
+    let pq: **i64 = &q;
+    let pr: **i64 = &r;
+    *pq = &t;
+    *q = 3;
+    return r;
+}
+
+fn to_param(out: **i64) -> i64 {
+    let t: i64 = 4;
+    let q: *i64 = &g;
+    let r: *i64 = &h;
+    let pr: **i64 = &r;
+    set(&q, &t);
+    *out = r;
+    return *q;
+}
+
+fn parts() -> i64 {
+    let t: i64 = 10;
+    let a: [*i64; 2];
+    a[0] = &t;
+    a[1] = &g;
+    gp = &g;
+    return *a[0] + *a[1];
+}
+
+fn int_fields() -> i64 {
+    let t: i64 = 3;
+    let b: Box;
+    b.p = &t;
+    b.v = 4;
+    let pb: *Box = &b;
+    return b.v + pb.v + *b.p;
+}
+
+fn nodes() -> i64 {
+    let m: Node;
+    let n: Node;
+    m.v = 7;
+    n.v = 8;
+    let pn: *Node = &n;
+    pn.next = &m;
+    return n.v + n.next.v;
+}
+
+fn literal() -> i64 {
+    let t: i64 = 9;
+    let b: Box = Box { p: &t, v: 5 };
+    return b.v + *b.p;
+}
+
+fn element(q: *Arr) -> *i64 {
+    return &q.a[2];
+}
+
+fn kmain() -> i64 {
+    let o: *i64 = 0;
+    let arr: Arr;
+    arr.a[2] = 12;
+    check(1, other() == 7);
+    check(2, by_calls() == 8);
+    check(3, *returned() == 2);
+    check(4, to_param(&o) == 4);
+    check(5, *o == 2);
+    check(6, parts() == 50);
+    check(7, int_fields() == 11);
+    check(8, nodes() == 15);
+    check(9, literal() == 14);
+    check(10, *element(&arr) == 12);
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

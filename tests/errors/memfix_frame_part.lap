@@ -1,0 +1,177 @@
+// A frame address kept in an element or a field of a local array or struct (0.45.21, hallazgo 94):
+// `a[0] = &t; gp = a[0];` reads &t back out of the frame's storage. Each part of a local array or
+// struct may hold what any store into one of its parts gave (an integer field apart from the
+// rest), through a pointer to it too, by a function that stores through that pointer, and by a
+// literal; a value read through a pointer to it gets that as well. Also (hallazgo 95) a store
+// through a pointer kept in a part of a local, which comes from where that pointer does. Each
+// compiled with 0.45.20. What stays in the frame is fine (frame_targets_ok.lap).
+struct Box { p: *i64, v: i64 }
+struct Pair { arr: [*i64; 2], n: i64 }
+struct Holder { next: *Box }
+
+let g: i64 = 40;
+let gn: i64 = 0;
+let gp: *i64 = 0;
+let gs: Box;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn element() {
+    let t: i64 = 1;
+    let a: [*i64; 2];
+    a[0] = &t;
+    gp = a[0];
+}
+
+fn element_by_index(i: i64, j: i64) {
+    let t: i64 = 1;
+    let a: [*i64; 4];
+    a[i] = &t;
+    gp = a[j];
+}
+
+fn field() -> *i64 {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    return s.p;
+}
+
+fn whole_struct() -> Box {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    s.v = 0;
+    return s;
+}
+
+fn field_array() {
+    let t: i64 = 1;
+    let s: Pair;
+    s.arr[1] = &t;
+    gp = s.arr[1];
+}
+
+fn array_of_structs() {
+    let t: i64 = 1;
+    let a: [Box; 2];
+    a[1].p = &t;
+    gp = a[1].p;
+}
+
+fn copied_out() {
+    let t: i64 = 1;
+    let a: [*i64; 2];
+    a[0] = &t;
+    let x = a[0];
+    keep(x);
+}
+
+fn through_param(out: **i64) {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    *out = s.p;
+}
+
+fn through_pointer_to_element() {
+    let t: i64 = 1;
+    let a: [*i64; 2];
+    let pa: **i64 = &a[0];
+    *pa = &t;
+    gp = a[0];
+}
+
+fn through_pointer_to_struct() {
+    let t: i64 = 1;
+    let s: Box;
+    let ps: *Box = &s;
+    ps.p = &t;
+    gp = s.p;
+}
+
+fn by_call() {
+    let t: i64 = 1;
+    let a: [*i64; 2];
+    set(&a[0], &t);
+    gp = a[0];
+}
+
+fn literal() {
+    let t: i64 = 1;
+    let s: Box = Box { p: &t, v: 0 };
+    gp = s.p;
+}
+
+fn struct_copy() {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    gs = s;
+}
+
+fn read_through_pointer() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let pq: **i64 = &q;
+    *pq = &t;
+    gp = *pq;
+}
+
+fn read_field_through_pointer() {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    let ps: *Box = &s;
+    gp = ps.p;
+}
+
+fn in_a_loop(n: i64) {
+    let t: i64 = 1;
+    let a: [*i64; 4];
+    let i: i64 = 0;
+    while (i < n) {
+        a[i] = &t;
+        i = i + 1;
+    }
+    gp = a[2];
+}
+
+fn integer_field() {
+    let t: i64 = 1;
+    let s: Box;
+    s.v = &t as i64;
+    gn = s.v;
+}
+
+fn integer_field_through_pointer() {
+    let t: i64 = 1;
+    let s: Box;
+    let ps: *Box = &s;
+    ps.v = &t as i64;
+    gn = s.v;
+}
+
+fn pointer_in_field(out: *Box) {
+    let t: i64 = 1;
+    let h: Holder;
+    h.next = out;
+    h.next.p = &t;
+}
+
+fn pointer_in_element(out: *Box) {
+    let t: i64 = 1;
+    let a: [*Box; 2];
+    a[0] = out;
+    a[0].p = &t;
+}
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
