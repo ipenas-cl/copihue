@@ -10657,6 +10657,18 @@ static void gen_ms64_call(Codegen* cg, AstNode* n, int indirect) {
     if (argc) emit(cg, "    add rsp, %d\n", 8 * argc);
 }
 
+// A syscall function is entered by the syscall instruction and leaves with sysret
+// to the ring 3 address in rcx, so a call never comes back (0.45.24; before, it
+// compiled). Ring 3 reaches it with syscall(nr, ...), or with
+// let (a, b) = syscall2(nr, ...) when it returns two values.
+static void refuse_syscall_fn_call(AstNode* n, AstNode* fn) {
+    diag_error(n->line, n->col,
+               "'%s' is a syscall function: the syscall instruction enters it and it returns with sysret "
+               "to ring 3, so it cannot be called; ring 3 reads %s",
+               n->name, (fn->flags & AF_PAIR) ? "its two values with let (a, b) = syscall2(nr, ...)"
+                                              : "its value with syscall(nr, ...)");
+}
+
 static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     if (!monomorphize_call(cg, n)) {
         emit(cg, "    xor rax, rax\n");
@@ -10734,7 +10746,9 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
                 diag_error(n->line, n->col, "unknown function '%s'", n->name ? n->name : "(call)");
         } else {
             int want = fn->child_count - 1;
-            if (argc != want) {
+            if (fn->flags & AF_SYSCALL) {
+                refuse_syscall_fn_call(n, fn);
+            } else if (argc != want) {
                 diag_error(n->line, n->col, "function '%s' takes %d argument%s, not %d",
                            n->name, want, want == 1 ? "" : "s", argc);
             } else {
