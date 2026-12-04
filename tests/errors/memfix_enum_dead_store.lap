@@ -1,0 +1,118 @@
+// The enum a call returns, kept in a place whose value no path reads, is an error (0.45.29, R3 of
+// DESIGN_SECURITY by assignment): the value of `r = f();` not read before the end, the first of
+// `let r = f(); r = g();`, a `let r` hidden by another `r` of an inner block, an enum kept in a field
+// of a struct local that is never read or written again first, and the same in each branch, a loop,
+// a parameter, a generic, a method and a match arm that binds the name. Each form compiled with
+// 0.45.28 (the rule looked for the name anywhere in the function). A value that some path reads stays
+// allowed (tests/lang/enum_store_read.lap).
+enum Look { Near, Far }
+enum Opt { None, Some(i64) }
+struct H { x: i64, e: Look }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+trait Get { fn get(a: Self) -> Look }
+impl Get for i64 {
+    fn get(a: Self) -> Look {
+        let r = look(a);
+        r = look(5);
+        return r;
+    }
+}
+
+fn last_store() -> i64 {
+    let r = look(1);
+    let a = use_look(r);
+    r = look(5);
+    return a;
+}
+
+fn overwritten() -> i64 {
+    let r = look(1);
+    r = look(5);
+    let s: Look = look(2);
+    s = look(6);
+    return use_look(r) + use_look(s);
+}
+
+fn hidden() -> i64 {
+    let r = look(1);
+    if (1 == 1) {
+        let r = look(2);
+        return use_look(r);
+    }
+    return 0;
+}
+
+fn field_never() -> i64 {
+    let h: H;
+    h.x = 1;
+    h.e = look(5);
+    h.x = 4;
+    return h.x;
+}
+
+fn field_overwritten() -> i64 {
+    let h: H;
+    h.e = look(5);
+    h.e = look(1);
+    return use_look(h.e);
+}
+
+fn every_branch(k: i64) -> i64 {
+    let r = look(1);
+    if (k > 5) { r = look(5); } else if (k > 1) { r = look(2); } else { r = look(0); }
+    return use_look(r);
+}
+
+fn returns_first(k: i64) -> i64 {
+    let r = look(1);
+    if (k > 2) { return 7; }
+    r = look(5);
+    return use_look(r);
+}
+
+fn param(r: Look) -> i64 {
+    let a = use_look(r);
+    r = look(5);
+    return a;
+}
+
+fn in_loop() -> i64 {
+    let i: i64 = 0;
+    let r = look(1);
+    let s: i64 = use_look(r);
+    while (i < 3) { r = look(i); i = i + 1; }
+    return s;
+}
+
+fn generic<T>(v: T) -> i64 {
+    let r = look(1);
+    r = look(5);
+    return use_look(r);
+}
+
+fn method_result() -> i64 {
+    let k: i64 = 2;
+    let r = k.get();
+    r = look(5);
+    return use_look(r);
+}
+
+fn arm_binds() -> i64 {
+    let o = Opt::Some(3);
+    let r = look(1);
+    let v = match o { None => 0, Some(r) => r };
+    return v;
+}
+
+fn main() -> i64 {
+    return last_store() + overwritten() + hidden() + field_never() + field_overwritten() +
+           every_branch(3) + returns_first(3) + param(Look::Far) + in_loop() + generic(3) +
+           method_result() + arm_binds();
+}

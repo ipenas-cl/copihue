@@ -10,7 +10,7 @@ tests/errors/memfix_struct_indirect_arg.lap:27:17: error: 'h.p' is a struct P, n
 tests/errors/memfix_struct_indirect_arg.lap:28:15: error: '*q' is a struct P, not a number; write a field (q.x), q for its address, or compare field by field
      28 |     let _ = f(*q);
         |               ^
-tests/errors/memfix_struct_indirect_arg.lap:29:15: error: 'mk(...)' is a struct P, not a number; write a field (mk(...).x), &mk(...) for its address, or compare field by field
+tests/errors/memfix_struct_indirect_arg.lap:29:15: error: 'mk(...)' is a struct P, not a number; write a field (mk(...).x), or keep it in a local (let t: P = mk(...);) to take &t or compare field by field
      29 |     let _ = f(mk());
         |               ^
 tests/errors/memfix_struct_indirect_arg.lap:30:16: error: 'a[1]' is a struct P, not a number; write a field (a[1].x), &a[1] for its address, or compare field by field

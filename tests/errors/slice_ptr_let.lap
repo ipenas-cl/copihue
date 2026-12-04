@@ -1,0 +1,7 @@
+// A slice given to a pointer local is one error (0.45.29): 0.45.28 also said "a slice is not a
+// scalar; read .ptr or .len" at the same place.
+fn main() -> i64 {
+    let s: []u8 = "hello";
+    let p: *u8 = s;
+    return 0;
+}

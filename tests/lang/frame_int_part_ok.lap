@@ -1,0 +1,81 @@
+// The integer fields of a struct, apart in what a function gives back that it reads through a
+// parameter, and in what it keeps or gives back of a struct parameter (0.45.29). Each form here was
+// refused by 0.45.28 although no frame address leaves `run`: a function that returns what it reads
+// through pp in the pointer field and n in the integer one (`gx = mkr(&q, 7).v`, by a let, through
+// another function, from an integer field read through a pointer, from a struct built field by
+// field), and a function that keeps or gives back only the integer fields of a struct whose pointer
+// field holds &t (directly, passed on, nested, generic, a method, a literal). The unsafe forms stay
+// refused (tests/errors/memfix_frame_int_part.lap). Each value on its line.
+struct S { p: *i64, v: i64 }
+struct W { s: S, k: i64 }
+let gx: i64 = 0;
+
+trait Keep { fn keep(a: Self) -> i64 }
+impl Keep for S { fn keep(a: Self) -> i64 { gx = a.v; return 0; } }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn mkr(pp: **i64, n: i64) -> S { return S { p: *pp, v: n }; }
+fn mkb(b: *S) -> S { return S { p: b.p, v: b.v }; }
+fn pass(pp: **i64) -> i64 { return mkr(pp, 9).v; }
+
+fn built(pp: **i64, n: i64) -> S {
+    let r: S = S { p: 0 as *i64, v: 0 };
+    r.p = *pp;
+    r.v = n;
+    return r;
+}
+
+fn keepv(b: S) -> i64 { gx = b.v; return 0; }
+fn relayv(b: S) -> i64 { return keepv(b); }
+fn getv(b: S) -> i64 { return b.v; }
+fn keepk(w: W) -> i64 { gx = w.k + w.s.v; return 0; }
+fn keepg<T>(b: S, x: T) -> i64 { gx = b.v; return 0; }
+
+fn run() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    let s: S = S { p: &t, v: 4 };
+    gx = mkr(&q, 7).v;
+    show(gx);                          // 7
+    let r: S = mkr(&q, 8);
+    gx = r.v;
+    show(gx);                          // 8
+    gx = pass(&q);
+    show(gx);                          // 9
+    gx = mkb(&s).v;
+    show(gx);                          // 4
+    gx = built(&q, 6).v;
+    show(gx);                          // 6
+    s.v = 10;
+    keepv(s);
+    show(gx);                          // 10
+    s.v = 11;
+    relayv(s);
+    show(gx);                          // 11
+    s.v = 12;
+    gx = getv(s);
+    show(gx);                          // 12
+    let w: W = W { s: S { p: &t, v: 1 }, k: 2 };
+    keepk(w);
+    show(gx);                          // 3
+    s.v = 13;
+    keepg(s, 1);
+    show(gx);                          // 13
+    s.v = 14;
+    s.keep();
+    show(gx);                          // 14
+    keepv(S { p: &t, v: 15 });
+    show(gx);                          // 15
+    show(*mkr(&q, 0).p);               // 5
+    return 0;
+}
+
+fn main() -> i32 {
+    run();
+    return 0;
+}

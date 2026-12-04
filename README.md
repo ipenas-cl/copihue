@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.28** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.29** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,10 +65,11 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
-- Values that were wrong in silence (0.45.25): a call statement that drops any enum is an error (`look(5);`; before, only an enum with `Ok` and `Err`), and so is a statement that only computes a value (`x == 1;`, which almost always meant `x = 1;`, or a `for` step `i + 1`); `let _ = e;` drops a value on purpose. Every frame slot is whole qwords, so a local after a struct of 17 or 3 bytes stays 8-aligned (an atomic on it is one access), and a local of an `align(16)` type starts 16-aligned. A `syscall fn` clears the registers it does not return before `sysret` (ring 3 got its arguments and the address of a local of the kernel's stack). The address of a function that returns an enum, a struct or a slice is an error (a call through the pointer made it write where its first argument pointed) (below).
-- Values that were wrong in silence (0.45.26): a local, a parameter copy or a temporary of a type that asks for more than `align(16)` is an error (the frame is 16-aligned, so it was not), and an array local of an `align(16)` type starts 16-aligned. A `syscall fn` or `interrupt fn` writes no `xmm` register (hosted `-O2` byte loops left kernel bytes there). `let r = f();` of an enum with `r` never read is an error, and `let m = k.get();` of a method that returns an enum is that enum (it was the address of a temporary, so `match m` reached `ud2`). The address of a `syscall` or `interrupt` function may go to an IDT gate or an MSR, not where it could be called, and an `interrupt fn` cannot be called (below).
+- Values that were wrong in silence (0.45.25): a call statement that drops any enum is an error (`look(5);`; before, only an enum with `Ok` and `Err`), and so is a statement that only computes a value (`x == 1;`, which almost always meant `x = 1;`, or a `for` step `i + 1`); `let _ = e;` drops a value on purpose. Every frame slot is whole qwords, so a local after a struct of 17 or 3 bytes stays 8-aligned (an atomic on it is one access), and a local of an `align(16)` type starts 16-aligned. A `syscall fn` clears the general registers it does not return before `sysret` (not the `xmm` registers; ring 3 got its arguments and the address of a local of the kernel's stack). The address of a function that returns an enum, a struct or a slice is an error (a call through the pointer made it write where its first argument pointed) (below).
+- Values that were wrong in silence (0.45.26): a local, a parameter copy or a temporary of a type that asks for more than `align(16)` is an error (the frame is 16-aligned, so it was not), and an array local of an `align(16)` type starts 16-aligned. The compiler emits no `xmm` instruction in a `syscall fn` or `interrupt fn` (hosted `-O2` byte loops left kernel bytes there); their epilogue does **not** clear the `xmm` registers, so a value the body writes there with its own `asm` reaches ring 3 or the interrupted code (below). `let r = f();` of an enum with `r` never read is an error, and `let m = k.get();` of a method that returns an enum is that enum (it was the address of a temporary, so `match m` reached `ud2`). The address of a `syscall` or `interrupt` function may go to an IDT gate or an MSR, not where it could be called, and an `interrupt fn` cannot be called (below).
 - Values that were wrong in silence (0.45.27): `q - k` of a frame address and any `k` that is not an address (a global, a field, a call) is followed by the frame check; an `asm` that reads `rbp` or `rsp`, one that moves data in a function that takes an address of its frame, and a frame address passed to a function with such an `asm` are errors (the check does not read assembly); an integer field of a struct passed by value brings what the caller put there; a struct passed to a call through a function pointer is a struct used as a number, an error. Allowed now: `gx = mk(&t, 0).v` when `mk` puts `&t` in another field, and `let s = k.nm();` of a function, a method or a generic that returns a slice, which is that slice (below).
 - AXE2 files of a program without `.data` (0.45.28): the image in the file holds the text pages whole (the code, then zeros up to `text_bytes`); 0.45.27 wrote only the code, so the header said text 4096 with an image of 14 bytes and the loader refused the file (below).
+- Values that were wrong in silence (0.45.29): an enum a call returns, kept in a local or in a field of a struct local, is an error when no path reads that value before it is written again, hidden by another `let` of its name, or out of scope (`let r = look(1); r = look(5);`, the last `r = look(5);` of a function, `h.e = look(5);` never read); an untyped array literal whose elements are matches that bind stored them at an offset read from freed compiler memory. Allowed now: an integer field of the struct a function returns that holds no part of what it read through a parameter (`gx = mkr(&q, 7).v`), and a struct whose pointer field holds a frame address, passed to a function that keeps or gives back only its integer fields (`fn keepv(b: S) { gx = b.v; }`) (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -1966,7 +1967,7 @@ fn main() -> i64 {
 
 With 0.45.24 `cnt` was at `rbp-25` and `v` at `rbp-41`: it printed `7` and `7`. There is no error to fix: the layout changes. No struct changes its size, its alignment or the offsets of its fields; only frame offsets move. A slot is aligned to at most 16 (`rbp` is not aligned further): in 0.45.25 a local of a type that asks for `align(64)` was 16-aligned, and since 0.45.26 it is an error (below); a global keeps 64. Of `tests/`, `examples/` and `bench/`, 20 programs change their assembly (frame offsets only; CHANGELOG lists them), and two flat images move with them (`tests/expected/flat/min_kernel.hex`, `ptr_keep.hex`), as do the QEMU images of `tests/usermode` and `tests/ctx`. Tests: `tests/lang/frame_align.lap`, and `tests/memfix/kernel_frame_align.lap` under QEMU (`FAIL01` with 0.45.24).
 
-### A syscall function clears what it does not return (0.45.25)
+### A syscall function clears the general registers it does not return (0.45.25)
 
 The epilogue of a `syscall fn` restored `rcx`, `r11` and `rsp` and wrote `rax` (and `rdx` for `-> (i64, i64)`), and left every other register as the body left it, so ring 3 got kernel data: measured under QEMU with 0.45.24, after a body that called `six(0x1111, ..., 0x6666)` ring 3 read `0x3333` in `rdx`, `0x2222` in `rsi`, `0x1111` in `rdi`, `0x5555` in `r8`, `0x6666` in `r9` and `rbx`, and after one that called `fill(&buf)` it read the address of `buf` on the kernel's syscall stack (`0x5fc8`) in `rdi` and `rbx`. Now the epilogue clears `rbx`, `rsi`, `rdi`, `r8`, `r9`, `r10` and `rdx` (not for a function of two values) before `sysret`; `rbp` and `r12` to `r15` are kept by the body as always. The end of `sclear_ok.lap` (`--freestanding`) is:
 
@@ -1986,7 +1987,7 @@ The epilogue of a `syscall fn` restored `rcx`, `r11` and `rsp` and wrote `rax` (
     o64 sysret
 ```
 
-Nothing to fix in a program: those registers held what the kernel left, never what ring 3 put there, so nothing that worked depended on them. Every program with a `syscall fn` changes its assembly by those lines. The `xmm` registers: since 0.45.26 no syscall function writes one (below). Test: `tests/memfix/kernel_syscall_clear.lap` under QEMU (`FAILA` with 0.45.24).
+Nothing to fix in a program: those registers held what the kernel left, never what ring 3 put there, so nothing that worked depended on them. Every program with a `syscall fn` changes its assembly by those lines. The epilogue does not clear the `xmm` registers: since 0.45.26 the compiler emits no `xmm` instruction in a syscall function, but one the body's own `asm` writes reaches ring 3 (below). Test: `tests/memfix/kernel_syscall_clear.lap` under QEMU (`FAILA` with 0.45.24).
 
 ### The address of a function that returns an enum, a struct or a slice (0.45.25)
 
@@ -2066,9 +2067,27 @@ fwide.lap:4:9: error: 't' is a Line, which asks for align(64), and the frame is 
 
 0.45.25 compiled it. Fix: a global (`let t: Line;` outside the function), filled through a pointer as `fill` does. A struct that holds a `Line`, an array of `Line`, a parameter `l: Line` (take a `*Line`), a literal `Line { ... }` built in the frame (`&Line { ... }`, `return Line { ... }`) and the `Line` a call returns into a temporary (`g = mk();`, `mk().a`) are the same error, each with its message. No struct changes its size or its alignment, and no program of `tests/`, `examples/` or `bench/` changes. Tests: `tests/errors/memfix_frame_align_wide.lap`, `tests/lang/frame_align_arr.lap`, and `tests/memfix/kernel_frame_align_wide.lap` under QEMU (`FAIL01` with 0.45.25).
 
-### A syscall or interrupt function writes no xmm register (0.45.26)
+### The compiler emits no xmm code in a syscall or interrupt function (0.45.26)
 
-Copihue has no floating-point type; the only code the compiler emits on `xmm` registers is two byte loops of hosted `-O2` (`(buf[i] + i + r) & 255` is `paddb`; `sum = sum + a[i]` with `b[i] = (b[i] + imm) & 255` is `psadbw` and `paddb`, on `xmm0`-`xmm4`). Measured with 0.45.25: in a `syscall fn` or an `interrupt fn` built hosted `-O2` or `-c -O2`, those loops wrote `xmm0`-`xmm4` (11 and 15 instructions), so a syscall function gave ring 3 kernel bytes and a running sum in them, and an interrupt function overwrote the `xmm` registers of the code it interrupted (it saves only the general registers). Now those two functions take the scalar loop; every other function keeps its `xmm` loop. `--freestanding` and `--flat` never emitted them: measured under QEMU, ring 3 gets `xmm0`-`xmm4` back as it set them after a syscall whose body runs both loops, copies a 64-byte struct and copies bytes. Nothing to fix in a program, and no program of this repository changes. An `asm("...")` in such a function that writes an `xmm` register is the program's own. Tests: `tests/memfix/syscall_xmm.lap` (its `-S` at `-O0` and `-O2`, hosted and `-c`: no `xmm` instruction in the syscall and interrupt functions, the loop kept in `main`; 0.45.25 fails it), and `tests/memfix/kernel_syscall_xmm.lap` under QEMU.
+Copihue has no floating-point type; the only code the compiler emits on `xmm` registers is two byte loops of hosted `-O2` (`(buf[i] + i + r) & 255` is `paddb`; `sum = sum + a[i]` with `b[i] = (b[i] + imm) & 255` is `psadbw` and `paddb`, on `xmm0`-`xmm4`). Measured with 0.45.25: in a `syscall fn` or an `interrupt fn` built hosted `-O2` or `-c -O2`, those loops wrote `xmm0`-`xmm4` (11 and 15 instructions), so a syscall function gave ring 3 kernel bytes and a running sum in them, and an interrupt function overwrote the `xmm` registers of the code it interrupted (it saves only the general registers). Now those two functions take the scalar loop; every other function keeps its `xmm` loop. `--freestanding` and `--flat` never emitted them: measured under QEMU, ring 3 gets `xmm0`-`xmm4` back as it set them after a syscall whose body runs both loops, copies a 64-byte struct and copies bytes. Nothing to fix in a program, and no program of this repository changes. Tests: `tests/memfix/syscall_xmm.lap` (its `-S` at `-O0` and `-O2`, hosted and `-c`: no `xmm` instruction in the syscall and interrupt functions, the loop kept in `main`; 0.45.25 fails it), and `tests/memfix/kernel_syscall_xmm.lap` under QEMU.
+
+What 0.45.26 does **not** do: the epilogue of a `syscall fn` or an `interrupt fn` does not clear or restore the `xmm` registers. It only keeps the compiler's own code out of them, which mattered only in hosted `-O2` and `-c -O2`. A value the body writes in an `xmm` register with its own `asm` reaches ring 3 after `sysret`, or the interrupted code after `iretq`, and the compiler does not check it. Measured under QEMU with 0.45.28 at `-O0` and `-O2`: `tests/memfix/kernel_syscall_xmm.lap` with `asm("pxor xmm1, xmm1");` added to the body of call 7 prints `FAILC` (ring 3 gets 0 in `xmm1`, not the pattern it set). Fix: save the register before your `asm` writes it and put it back before the function returns. With these lines in that body the same kernel prints `MEMOK`:
+
+```copihue
+let xkeep: [u8; 16];
+
+syscall fn sys_one(nr: i64, a1: i64) -> i64 {
+    if (nr == 7) {
+        asm("movdqu [xkeep], xmm1");
+        asm("pxor xmm1, xmm1");          // the body's own use of xmm1
+        asm("movdqu xmm1, [xkeep]");
+        return 70;
+    }
+    return a1;
+}
+```
+
+One global save area serves one CPU and one entry at a time; an interrupt function that can be entered again while it runs needs its own area per entry (not measured here).
 
 ### An enum a `let` keeps and never reads is an error (0.45.26)
 
@@ -2491,6 +2510,133 @@ copihue: error: --axe2: the image is 69632 bytes (17 pages); the limit is 65536 
 ```
 
 (0.45.27 said `65556 bytes (17 pages)`.) To fix it, keep the code in 16 pages: drop an `align(4096)` from a function that does not need its own page, or split the program. `--axe1`, `--flat` and `--sizes` without `--axe2` write the same files as before. Tests: `tests/axe2/nodata.lap` and `bss_only.lap` (the sizes, the header and the zeros after the code), `tests/axe2/max_pages.lap` (its image is now exactly 65536), and `tests/memfix/kernel_axe2_load.lap`, a loader that QEMU runs with each of the two files: it checks the header, copies the image to `0x400000` and calls `_start` (0.45.27: the check "image at least the text" fails).
+
+### An enum value that no path reads is an error (0.45.29)
+
+0.45.26 refused `let r = look(5);` when `r` is read nowhere in the function, but it looked for the name, not for the value: a value written and then overwritten, or written last and never read, compiled. Now each place that keeps the enum a call returns (`let r = f();`, `r = f();`, and the field of a struct local, `h.e = f();`) must be read on some path before it is written again, hidden by another `let` of the same name, or out of scope; else it is the R3 error of a dropped decision. The check follows blocks, `if`/`else`, `while` and `for` (to a fixed point, so a value read in the next turn counts), `match`, `break`, `continue` and `return`. When it cannot tell, the value counts as read: a function with a `label` or a `jmp`, or one that takes the address of the place (`&r`, `&h`, `&h.x`). Storing in a global does not count (another function may read it). `store.lap` prints `2` and `211`, each on its line:
+
+```copihue
+enum Look { Near, Far }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn main() -> i32 {
+    let k: i64 = 3;
+    let r = look(1);
+    if (k > 2) { r = look(5); }
+    show(use_look(r));          // 2
+    let i: i64 = 0;
+    let t: i64 = 0;
+    while (i < 3) {
+        t = t * 10 + use_look(r);
+        r = look(i);
+        i = i + 1;
+    }
+    show(t);                    // 211
+    return 0;
+}
+```
+
+The first `r` is read when `k <= 2`, and `r = look(i)` is read in the next turn. With the same `Look`, `look` and `use_look`, and `struct H { x: i64, e: Look }`, this main:
+
+```copihue
+fn main() -> i64 {
+    let r = look(1);
+    r = look(5);
+    let h: H;
+    h.x = 1;
+    h.e = look(5);
+    return use_look(r) + h.x;
+}
+```
+
+is
+
+```
+dead.lap:12:9: error: the result of 'look' is kept in 'r', which is not read before it is written again, hidden by another 'let r' or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     12 |     let r = look(1);
+        |         ^
+dead.lap:16:5: error: the result of 'look' is kept in 'h.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     16 |     h.e = look(5);
+        |     ^
+2 errors, compilation failed
+```
+
+0.45.28 compiled it. Fix: read the value (`match`, an argument, a copy) before it is replaced, or drop it on purpose with `let _ = look(1);`; for the field, read `h.e` or do not store it. Measured with 0.45.28: 16 forms compiled (the last store of a function, of a loop and of a parameter; the first of `let r = f(); r = g();`, typed or not, in a generic, in a method, of `k.get()`; one hidden by an inner `let r`; one replaced in every branch of `if`/`else if`/`else`; one lost to a `return`; one hidden by a match arm that binds `r`; a field never read or written again first); 22 safe forms compile with both. One program of this repository did this: `tests/lang/enum_let_read.lap` (`let t = look(9); t = look(1);`) now reads its first value. Not followed: a store into an element, through a pointer, into a field of a field (`h.s.e`), or inside an expression's match arm (those count as read). Tests: `tests/errors/memfix_enum_dead_store.lap` (14 forms), `tests/lang/enum_store_read.lap`.
+
+### The integer fields of a struct, apart in a function's summary (0.45.29)
+
+A function's summary said which parameters it keeps or gives back, but not which part of a struct parameter, and not in which field of the struct it returns it gives back what it reads through a parameter. So two kinds of safe calls were refused: a function that reads a frame address through `pp` into the pointer field of the struct it returns and a number into the integer field (`gx = mkr(&q, 7).v`), and a struct whose pointer field holds `&t` passed to a function that keeps or gives back only its integer fields (`fn keepv(b: S) { gx = b.v; }`). Now the summary has those apart, also through a `let`, another function, a nested struct, a generic, a method and a literal. `parts.lap` prints `7`, `10` and `12`, each on its line:
+
+```copihue
+struct S { p: *i64, v: i64 }
+let gx: i64 = 0;
+
+fn mkr(pp: **i64, n: i64) -> S { return S { p: *pp, v: n }; }
+fn keepv(b: S) -> i64 { gx = b.v; return 0; }
+fn getv(b: S) -> i64 { return b.v; }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn run() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    gx = mkr(&q, 7).v;
+    show(gx);                   // 7
+    let s: S = S { p: &t, v: 10 };
+    keepv(s);
+    show(gx);                   // 10
+    s.v = 12;
+    gx = getv(s);
+    show(gx);                   // 12
+    return 0;
+}
+
+fn main() -> i32 {
+    run();
+    return 0;
+}
+```
+
+0.45.28 refused the three calls. A frame address in the integer field is still refused: with `let g: i64 = 3;`, `let s: S = S { p: &g, v: &t as i64 }; keepv(s);` in `run` is
+
+```
+partsbad.lap:10:11: error: cannot pass s to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 9, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
+     10 |     keepv(s);
+        |           ^
+1 error, compilation failed
+```
+
+Fix: put the value in the field (`v: t`), not its address. Measured with 0.45.28: 15 safe forms refused, 23 unsafe forms refused; with 0.45.29 13 of the 15 compile and the 23 are still refused. Still refused although safe: a function that keeps or gives back only the pointer field of a struct whose integer field holds the frame address (the summary has no part for "the pointer fields only"). Where the summary does not keep the parts apart (a store through another parameter, a read through the parameter, a call that may give back more than one argument), the integer fields count as the whole parameter, as before. No program of this repository changes. Tests: `tests/lang/frame_int_part_ok.lap`, `tests/errors/memfix_frame_int_part.lap` (17 unsafe forms), and `tests/memfix/kernel_frame_int_part_ok.lap` under QEMU (`MEMOK` at `-O0` and `-O2`, with and without `--checked`).
+
+### An array literal of matches (0.45.29)
+
+`let a = [1, match o { None => 0, Some(v) => v }, ...];` stored the elements after the first match at an offset the compiler read from memory it had freed: each binding of a match adds a local, which can move the compiler's table of locals, and the literal kept a pointer into the old table. With 0.45.28 that gave `mov [rbp8], rax` (nasm refused it, but the number was whatever the freed memory held). `let v = match o { ... };` read the same freed table (its assembly did not change). Found with AddressSanitizer; with 0.45.28 seven programs of this repository read the freed table (`examples/parse_result.lap`, `tests/flat/result.lap`, `tests/lang/enum_use.lap`, `let_discard.lap`, `result.lap`, `tests/link/parts/result_def.lap`, `tests/memfix/kernel_value_rules.lap`), none with a wrong result. Nothing to fix in a program. `tests/lang/array_match_elems.lap` prints `1`, `5`, `6`, `7` and `60`, each on its line.
+
+### Messages (0.45.29)
+
+- `let p: *u8 = s;` with `s` a slice is one error, `expected *u8, found []u8; to keep the slice declare 'let p: []u8', or read .ptr or .len` (0.45.28 also said `a slice is not a scalar; read .ptr or .len` at the same place).
+- `let (a, b) = sys_two(1, 2);` with `sys_two` a `syscall fn` is one error, `let (a, b) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); for one value write let a = ...;` (0.45.28 also said that `sys_two` cannot be called).
+- A struct literal is pointed at by its type's name: `P { x: 1, y: 2 };` is `the value of 'P { ... }' is computed and dropped; ...` with the caret on `P` (it was on `{`). Every message about a literal moves the same way.
+- A call that returns a struct, used as a number, no longer offers `&mk(...)` (a call has no address): `'mk(...)' is a struct P, not a number; write a field (mk(...).x), or keep it in a local (let t: P = mk(...);) to take &t or compare field by field`.
+- `x = v` points at `x` when the message is about the store (`the result of 'look' is kept in 'r', ...`).
+
+Not done: the order of the errors of the parser and of the code generation (an error of the parser stops before the generation, so they are not reported together).
 
 ### A function cannot be named like a built-in (0.45.17)
 
@@ -3181,7 +3327,7 @@ Copihue is slower on recursive code (`fib`), on the matching engine, and on a gr
 - `examples/`: example programs; `examples/lowlat/` has the low-latency cases
 - `bench/`: benchmarks outside `make test`
 - `docs/REFERENCE.md`: language reference; `docs/DESIGN_*.md`: one note per feature
-- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17; also as the argument of a call through a function pointer, 0.45.27), and R3, a discarded enum (`Ok`/`Err` in 0.45.17, every enum in 0.45.25, a `let` that keeps one and never reads it in 0.45.26) and `let _`; SEC-1 (R2 and R3) is not closed whole: a value of `r = f()` that is never read before `r` is set again or the function ends, a local hidden by another of the same name that is read, and an enum stored in a field of a local struct that is never read still compile: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
+- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17; also as the argument of a call through a function pointer, 0.45.27), and R3, a discarded enum (`Ok`/`Err` in 0.45.17, every enum in 0.45.25, a `let` that keeps one and never reads it in 0.45.26, a value that no path reads, by assignment, in 0.45.29) and `let _`, so SEC-1 (R2 and R3) is implemented; what R3 does not follow (a store into an element, through a pointer, into a field of a field) counts as read: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
 - `docs/STATUS.md`, `docs/KERNELS.md`: detailed limits, test inventory and kernel modes
 - `compiler/native/x64.c`: x86-64 instruction encoder, the first piece of writing the ELF without `nasm` and `ld`; `make native-test` compares it with `nasm`. Inventory and design: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)
 - `compiler/native/asm.c`: assembler for the NASM text the compiler emits (labels, jump relaxation, `call`, `.data`/`.rodata`/`.bss`, `extern` in `-c` objects); `make native-test` checks the bytes, the `.bss` size and the relocations against `nasm -f elf64` on all the corpus programs. Used by `copihue`: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)

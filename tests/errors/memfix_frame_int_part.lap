@@ -1,0 +1,131 @@
+// What stays refused next to the integer fields kept apart (0.45.29; the allowed forms are in
+// tests/lang/frame_int_part_ok.lap): a frame address in the integer field of a struct whose integer
+// fields a function keeps or gives back (directly, passed on, copied, generic, a method, nested, a
+// literal, the struct a call returns, given back and then kept, read through as a pointer, stored
+// through another parameter), and what a function reads through a parameter and gives back in an
+// integer field (`v: *pp as i64`, `b.p as i64`, `b.v` that holds &t, a struct built field by field)
+// or in the pointer field. 0.45.28 refused each of these too (it did not tell the fields apart).
+struct S { p: *i64, v: i64 }
+struct W { s: S, k: i64 }
+let gx: i64 = 0;
+let gp: *i64 = 0;
+let g: i64 = 3;
+
+trait Keep { fn keep(a: Self) -> i64 }
+impl Keep for S { fn keep(a: Self) -> i64 { gx = a.v; return 0; } }
+
+fn keepv(b: S) -> i64 { gx = b.v; return 0; }
+fn relayv(b: S) -> i64 { return keepv(b); }
+fn keepc(b: S) -> i64 { let c: S = b; gx = c.v; return 0; }
+fn keepg<T>(b: S, x: T) -> i64 { gx = b.v; return 0; }
+fn keepsv(w: W) -> i64 { gx = w.s.v; return 0; }
+fn mk(x: i64) -> S { return S { p: &g, v: x }; }
+fn getv(b: S) -> i64 { return b.v; }
+fn keepi(n: i64) -> i64 { gx = n; return 0; }
+fn keepr(b: S) -> i64 { gp = *(b.v as **i64); return 0; }
+fn put(o: *i64, b: S) -> i64 { *o = b.v; return 0; }
+
+fn mkr(pp: **i64, n: i64) -> S { return S { p: *pp, v: n }; }
+fn mkv(pp: **i64) -> S { return S { p: 0 as *i64, v: *pp as i64 }; }
+fn mkbp(b: *S) -> S { return S { p: 0 as *i64, v: b.p as i64 }; }
+fn mkbv(b: *S) -> S { return S { p: 0 as *i64, v: b.v }; }
+
+fn builtv(pp: **i64) -> S {
+    let r: S = S { p: 0 as *i64, v: 0 };
+    r.v = *pp as i64;
+    return r;
+}
+
+fn kept() -> i64 {
+    let t: i64 = 5;
+    let s: S = S { p: &g, v: &t as i64 };
+    keepv(s);
+    relayv(s);
+    keepc(s);
+    keepg(s, 1);
+    s.keep();
+    put(&gx, s);
+    return 0;
+}
+
+fn kept_nested() -> i64 {
+    let t: i64 = 5;
+    let w: W = W { s: S { p: &g, v: &t as i64 }, k: 2 };
+    keepsv(w);
+    return 0;
+}
+
+fn kept_literal() -> i64 {
+    let t: i64 = 5;
+    keepv(S { p: &g, v: &t as i64 });
+    return 0;
+}
+
+fn kept_call() -> i64 {
+    let t: i64 = 5;
+    keepv(mk(&t as i64));
+    return 0;
+}
+
+fn given() -> i64 {
+    let t: i64 = 5;
+    let s: S = S { p: &g, v: &t as i64 };
+    gx = getv(s);
+    return 0;
+}
+
+fn given_kept() -> i64 {
+    let t: i64 = 5;
+    let s: S = S { p: &g, v: &t as i64 };
+    keepi(getv(s));
+    return 0;
+}
+
+fn read_through() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    let s: S = S { p: &g, v: &q as i64 };
+    keepr(s);
+    return 0;
+}
+
+fn read_into_int() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    gx = mkv(&q).v;
+    return 0;
+}
+
+fn read_ptr_into_int() -> i64 {
+    let t: i64 = 5;
+    let s: S = S { p: &t, v: 3 };
+    gx = mkbp(&s).v;
+    return 0;
+}
+
+fn read_int_holds() -> i64 {
+    let t: i64 = 5;
+    let s: S = S { p: &g, v: &t as i64 };
+    gx = mkbv(&s).v;
+    return 0;
+}
+
+fn read_built() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    gx = builtv(&q).v;
+    return 0;
+}
+
+fn read_ptr() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    gp = mkr(&q, 7).p;
+    return 0;
+}
+
+fn main() -> i64 {
+    return kept() + kept_nested() + kept_literal() + kept_call() + given() + given_kept() +
+           read_through() + read_into_int() + read_ptr_into_int() + read_int_holds() + read_built() +
+           read_ptr();
+}

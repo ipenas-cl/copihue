@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.28"
+#define LANG_VERSION  "0.45.29"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -517,11 +517,13 @@ typedef struct AstNode {
     char* inst_disp;      // "max<i32>" on one monomorphized copy. NULL on the template
     int widen_bits;       // 0.42.5: arithmetic node computed at this wider width (see widen_arith)
     int widen_sg;
-    unsigned long long keeps;  // a function: bit i, it keeps parameter i's pointer past the call (frame_summary)
+    unsigned long long keeps;  // a function: bit i, it keeps parameter i's pointer past the call (frame_summary);
+                               // since 0.45.29 bit FRAME_INT_PART + i, only the integer fields of struct parameter i
     unsigned long long keeps_indirect;  // of keeps, those only passed to a call through a function pointer (0.45.21)
-    unsigned long long gives;  // a function: bit i, it may return parameter i's pointer
+    unsigned long long gives;  // a function: bit i, it may return parameter i's pointer (and FRAME_INT_PART + i, as keeps)
     unsigned long long gives_ints;  // of a struct it returns: bit i, an integer field may hold that pointer (0.45.27)
     unsigned long long gives_read[FRAME_READS];  // [FrameRead] bit i, it may return what it reads through parameter i (0.45.22)
+    unsigned long long gives_read_ints[FRAME_READS];  // of gives_read, what may be in an integer field of the struct it returns (0.45.29)
     unsigned long long* stores;  // a function: stores[i] bit j, it stores parameter j's pointer through parameter i
     unsigned long long* stores_ints;  // the same, where an integer field may be: not only a pointer field (0.45.21)
     unsigned long long keeps_read[FRAME_READS];  // [FrameRead] bit i, it may keep what it reads through parameter i (0.45.23)
@@ -3786,6 +3788,9 @@ AstNode* parse_primary(Parser* p) {
             }
             struct_lit->struct_type = base;
             struct_lit->qual = qual;
+            // A message points at the literal where it starts, its type's name.
+            struct_lit->line = t.line;
+            struct_lit->col = t.col;
 
             while (!check_tok(p, T_RBRACE)) {
                 Tok field_name = advance_tok(p);
@@ -3865,6 +3870,8 @@ AstNode* parse_primary(Parser* p) {
             advance_tok(p);
             AstNode* assign = ast_new(AST_ASSIGN);
             if (after_op) assign->flags |= AF_BAD;
+            assign->sline = t.line;
+            assign->scol = t.col;
             assign->name = strndup(t.s, t.len);
             assign->qual = qual;
             ast_add(assign, parse_expr(p));
@@ -4529,6 +4536,8 @@ static AstNode* parse_pair_let(Parser* p) {
                    "let (%.*s, %.*s) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); "
                    "for one value write let %.*s = ...;", names[0].len, names[0].s,
                    names[1].len, names[1].s, names[0].len, names[0].s);
+        // One message (0.45.29): a call of a syscall function here says no more (gen_user_call).
+        if (init->type == AST_CALL) init->flags |= AF_BAD;
         rdx = num_node("0");
     } else if (init->child_count == 0) {
         diag_error(init->line, init->col,
@@ -10741,36 +10750,228 @@ static void refuse_entry_call(AstNode* n, AstNode* fn) {
 
 static void place_text(AstNode* n, char* buf, int len);
 
+// Where `let name = call;`, `name = call;` or `name.field = call;` keeps the
+// enum a call returns (R3): a local, or since 0.45.29 a field of a struct local.
+// at is that statement; live is kept_value_read's answer.
+typedef struct {
+    const char* name;
+    const char* field;   // NULL: the local itself
+    AstNode* at;
+    int live;            // its value may be read before it is written again or out of scope
+} KeptPlace;
+
+// Whether the kept place is live where a `break` and a `continue` go.
+typedef struct { int brk, cont; } LiveJumps;
+
+// 1 if n or a node under it is of type t.
+static int ast_contains(AstNode* n, AstType t) {
+    int i;
+    if (!n) return 0;
+    if (n->type == t) return 1;
+    for (i = 0; i < n->child_count; i++)
+        if (ast_contains(n->children[i], t)) return 1;
+    return 0;
+}
+
+static int is_kept_name(AstNode* n, const KeptPlace* k) {
+    return n && n->type == AST_IDENT && !n->qual && n->name && !strcmp(n->name, k->name);
+}
+
+// 1 if the match arm binds the kept name, which hides the place in its body.
+static int arm_hides_kept(AstNode* arm, const KeptPlace* k) {
+    int b;
+    for (b = 0; b < arm->array_size && b < arm->child_count; b++)
+        if (is_kept_name(arm->children[b], k)) return 1;
+    return 0;
+}
+
+// 1 if n may read the kept place: any node that carries its name (a field, an
+// element, a call through it, a shadowing local), except `name = e`, `let
+// name`, the target of `name.f = e`, a match arm that binds the name, and,
+// for a field, another field read as `name.g`. A shadowing `let` counts as a
+// read, so this never finds too few.
+static int kept_read_in(AstNode* n, const KeptPlace* k) {
+    int i;
+    if (!n) return 0;
+    if (n->type == AST_MATCH_ARM && arm_hides_kept(n, k)) return 0;
+    if (n->type == AST_FIELD_ASSIGN && n->child_count == 2 && is_kept_name(n->children[0], k))
+        return kept_read_in(n->children[1], k);
+    if (k->field && n->type == AST_FIELD_ACCESS && n->child_count == 1 && is_kept_name(n->children[0], k))
+        return !n->name || !strcmp(n->name, k->field);
+    if (n->type != AST_ASSIGN && n->type != AST_LET && n->name && !strcmp(n->name, k->name)) return 1;
+    for (i = 0; i < n->child_count; i++)
+        if (kept_read_in(n->children[i], k)) return 1;
+    return 0;
+}
+
+// 1 if n takes the address of the kept local or of a part of it: a pointer
+// may then read it anywhere after, so its stores are not followed.
+static int kept_address_taken(AstNode* n, const KeptPlace* k) {
+    int i;
+    if (!n) return 0;
+    if (n->type == AST_ADDR_OF) {
+        KeptPlace whole = { k->name, NULL, NULL, 0 };
+        return kept_read_in(n, &whole);
+    }
+    for (i = 0; i < n->child_count; i++)
+        if (kept_address_taken(n->children[i], k)) return 1;
+    return 0;
+}
+
+// Live before an expression statement e: it reads the place, the place is
+// live after it, or a `break`/`continue` in one of its match arms goes where
+// it is live (a `return` or a store there only makes this larger than needed).
+static int kept_live_expr(AstNode* e, int live, LiveJumps j, const KeptPlace* k) {
+    if (kept_read_in(e, k) || live) return 1;
+    return (ast_contains(e, AST_BREAK) && j.brk) || (ast_contains(e, AST_CONTINUE) && j.cont);
+}
+
+// 1 if s writes the whole kept place: `name = e`, or `name.field = e` for a field.
+static int kept_store(AstNode* s, const KeptPlace* k) {
+    if (s->type == AST_ASSIGN) return !s->qual && s->name && !strcmp(s->name, k->name);
+    return k->field && s->type == AST_FIELD_ASSIGN && s->child_count == 2 && s->name &&
+           !strcmp(s->name, k->field) && is_kept_name(s->children[0], k);
+}
+
+static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k);
+
+// A block, backward. A `let name` in it starts another local of that name:
+// the statements after it see that one, which is gone at the end of the block
+// and on a jump out of it; before it, the outer one is live if the `let` reads
+// it, after the block, or where a jump out of the block goes.
+static int kept_live_block(AstNode* b, int live, LiveJumps j, KeptPlace* k) {
+    LiveJumps none = { 0, 0 };
+    int i, decl = -1;
+    for (i = 0; i < b->child_count; i++) {
+        AstNode* s = b->children[i];
+        if (s && s->type == AST_LET && s->name && !strcmp(s->name, k->name)) decl = i;
+    }
+    if (decl >= 0) {
+        AstNode* let = b->children[decl];
+        int inner = 0;
+        for (i = b->child_count - 1; i > decl; i--) inner = kept_live_stmt(b->children[i], inner, none, k);
+        if (let == k->at) k->live = inner;
+        live = kept_read_in(let, k) || live || j.brk || j.cont;
+    }
+    for (i = (decl >= 0 ? decl : b->child_count) - 1; i >= 0; i--)
+        live = kept_live_stmt(b->children[i], live, j, k);
+    return live;
+}
+
+// A `while` (and a desugared `for`: cond, body, the step), to a fixed point:
+// the place is live at the head if the condition reads it, the loop may end
+// there with the place live after it, or the body may read it. Every pass
+// walks the whole body, so the last one, at the fixed point, sets k->live.
+static int kept_live_while(AstNode* w, int live, LiveJumps j, KeptPlace* k) {
+    AstNode* cond = w->children[0];
+    AstNode* body = w->child_count > 1 ? w->children[1] : NULL;
+    AstNode* step = w->child_count > 2 ? w->children[2] : NULL;
+    int head = 0;
+    for (;;) {
+        LiveJumps in = { live, kept_live_stmt(step, head, j, k) };
+        int at_head = kept_live_stmt(body, in.cont, in, k) | kept_read_in(cond, k) | live;
+        if (at_head == head) return head;
+        head = at_head;
+    }
+}
+
+// A match: each arm from the place's liveness after the match. An arm that
+// binds the name hides the place, which is live after the arm or where a jump
+// out of it goes.
+static int kept_live_match(AstNode* m, int live, LiveJumps j, KeptPlace* k) {
+    int i, any = kept_read_in(m->children[0], k);
+    for (i = 1; i < m->child_count; i++) {
+        AstNode* arm = m->children[i];
+        AstNode* body = arm->child_count > arm->array_size ? arm->children[arm->array_size] : NULL;
+        if (arm_hides_kept(arm, k)) any |= live || j.brk || j.cont;
+        else if (body && body->type == AST_BLOCK) any |= kept_live_block(body, live, j, k);
+        else any |= kept_live_expr(body, live, j, k);
+    }
+    return any;
+}
+
+// Whether the kept place is live before statement s, given live after it.
+static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k) {
+    if (!s) return live;
+    if (s == k->at) k->live = live;
+    switch (s->type) {
+    case AST_BLOCK:
+        return kept_live_block(s, live, j, k);
+    case AST_IF: {
+        int carry = (s->flags & AF_CARRY) != 0;
+        AstNode* then = s->child_count > 1 - carry ? s->children[1 - carry] : NULL;
+        AstNode* other = s->child_count > 2 - carry ? s->children[2 - carry] : NULL;
+        int in_then = kept_live_stmt(then, live, j, k);
+        int in_other = other ? kept_live_stmt(other, live, j, k) : live;
+        return in_then | in_other | (!carry && kept_read_in(s->children[0], k));
+    }
+    case AST_WHILE:
+        return kept_live_while(s, live, j, k);
+    case AST_MATCH:
+        return kept_live_match(s, live, j, k);
+    case AST_RETURN:
+        return kept_read_in(s, k);
+    case AST_BREAK:
+        return j.brk;
+    case AST_CONTINUE:
+        return j.cont;
+    case AST_ASSIGN:
+    case AST_FIELD_ASSIGN:
+        if (kept_store(s, k)) return kept_read_in(s->children[s->child_count - 1], k);
+        return kept_live_expr(s, live, j, k);
+    default:
+        return kept_live_expr(s, live, j, k);
+    }
+}
+
+// 1 if the value k->at stores in its place may be read before the place is
+// written again on every path, hidden by another `let` of its name, or out of
+// scope (R3 by assignment, 0.45.29). A function with a label or a `jmp`, or one
+// that takes the place's address, is not followed: every value counts as read.
+static int kept_value_read(AstNode* fn, KeptPlace* k) {
+    LiveJumps none = { 0, 0 };
+    if (!fn || fn->child_count < 1) return 1;
+    if (ast_contains(fn, AST_LABEL) || ast_contains(fn, AST_JMP) || kept_address_taken(fn, k)) return 1;
+    k->live = 1;
+    kept_live_stmt(fn->children[fn->child_count - 1], 0, none, k);
+    return k->live;
+}
+
 // A call n to fn that returns an enum and drops that decision (R3): the whole
 // statement (every enum since 0.45.25, an Ok/Err one since 0.45.17), or the
-// value of `let into = n;` with into never read (0.45.26). The call is named as
-// the source writes it (k.get, not the impl's symbol); `?` is offered only for
-// the shape it takes.
-static void refuse_dropped_enum(AstNode* n, AstNode* fn, AstNode* into) {
-    char call[160];
+// value kept in a place (into) that is never read (0.45.26), or since 0.45.29
+// not read before it is written again, hidden or out of scope. The call is
+// named as the source writes it (k.get, not the impl's symbol); `?` is offered
+// only for the shape it takes.
+static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) {
+    char call[160], place[160];
     int name_len = (int)strcspn(n->name, "$");
     const char* try_it = result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "";
     place_text(n, call, sizeof call);
-    if (into)
-        diag_error(into->line, into->col,
-                   "the result of '%.*s' is kept in '%s', which is never read; match it%s, or write "
-                   "'let _ = %s;' to drop it on purpose", name_len, n->name, into->name, try_it, call);
-    else
+    if (!into) {
         diag_error(n->line, n->col,
                    "the result of '%.*s' is discarded; match it%s, or write 'let _ = %s;' to drop it on purpose",
                    name_len, n->name, try_it, call);
+        return;
+    }
+    if (into->field) snprintf(place, sizeof place, "%s.%s", into->name, into->field);
+    else snprintf(place, sizeof place, "%s", into->name);
+    if (!kept_read_in(g_cur_fn, into))
+        diag_error(STMT_POS(into->at),
+                   "the result of '%.*s' is kept in '%s', which is never read; match it%s, or write "
+                   "'let _ = %s;' to drop it on purpose", name_len, n->name, place, try_it, call);
+    else
+        diag_error(STMT_POS(into->at),
+                   "the result of '%.*s' is kept in '%s', which is not read before it is written again, "
+                   "hidden by another 'let %s' or out of scope; match it%s, or write 'let _ = %s;' to drop "
+                   "it on purpose", name_len, n->name, place, into->name, try_it, call);
 }
 
-// 1 if n reads the variable name anywhere: a name, or a node that carries it
-// (a field, an element, a call through it). `name = e` and `let name` do not
-// read it. A shadowing name counts as a read, so this never finds too few.
-static int name_read_in(AstNode* n, const char* name) {
-    int i;
-    if (!n) return 0;
-    if (n->type != AST_ASSIGN && n->type != AST_LET && n->name && !strcmp(n->name, name)) return 1;
-    for (i = 0; i < n->child_count; i++)
-        if (name_read_in(n->children[i], name)) return 1;
-    return 0;
+// R3 for a statement s that keeps the enum a call (value) returns in a place:
+// an error if no path reads that value.
+static void check_kept_enum(Codegen* cg, AstNode* s, const char* name, const char* field, AstNode* value) {
+    KeptPlace k = { name, field, s, 1 };
+    if (!kept_value_read(g_cur_fn, &k)) refuse_dropped_enum(value, find_func(cg, value->name), &k);
 }
 
 static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
@@ -10851,7 +11052,7 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
         } else {
             int want = fn->child_count - 1;
             if (fn->flags & (AF_SYSCALL | AF_INTERRUPT)) {
-                refuse_entry_call(n, fn);
+                if (!(n->flags & AF_BAD)) refuse_entry_call(n, fn);   // else let (a, b) said it
             } else if (argc != want) {
                 diag_error(n->line, n->col, "function '%s' takes %d argument%s, not %d",
                            n->name, want, want == 1 ? "" : "s", argc);
@@ -13208,6 +13409,15 @@ static Symbol* local_array_sym(Codegen* cg, AstNode* id) {
     return (s && s->is_array) ? s : NULL;
 }
 
+// A struct held in the frame by value (not a pointer, an array or a slice).
+static Symbol* local_struct_sym(Codegen* cg, AstNode* id) {
+    Symbol* s;
+    if (!id || id->type != AST_IDENT || !id->name || id->qual || !cg->symtab) return NULL;
+    s = symtab_lookup_symbol(cg->symtab, id->name);
+    return (s && !s->is_pointer && !s->is_array && !s->is_slice && !s->is_vec && s->type_name &&
+            is_record(cg, s->type_name)) ? s : NULL;
+}
+
 // s[i..j] stored at a local slice slot. `j` is exclusive. Unsigned
 // `i <= j <= len`, or the same `index out of range` trap as s[i].
 static void fill_substr(Codegen* cg, AstNode* idx, int off, const char* want, Symbol* dst) {
@@ -15263,13 +15473,18 @@ static const char* first_field(Codegen* cg, const char* st) {
 }
 
 // A struct read where a number goes (0.45.17; before, its address, or for a
-// global its first 8 bytes, with no message).
+// global its first 8 bytes, with no message). A call has no address: since
+// 0.45.29 its message offers a local instead of `&mk(...)`.
 static void diag_struct_scalar(Codegen* cg, AstNode* e, const char* st) {
     char what[96], field[160], addr[128];
     short_place_text(e, what, sizeof what);
     struct_field_text(e, first_field(cg, st), field, sizeof field, addr, sizeof addr);
-    diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), %s for its address, "
-               "or compare field by field", what, st, field, addr);
+    if (e->type == AST_CALL)
+        diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), or keep it in a local "
+                   "(let t: %s = %s;) to take &t or compare field by field", what, st, field, st, what);
+    else
+        diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), %s for its address, "
+                   "or compare field by field", what, st, field, addr);
 }
 
 // `a == b` of two structs compared their addresses before 0.45.17.
@@ -17323,8 +17538,7 @@ static int try_enum_let(Codegen* cg, AstNode* n) {
         diag_error(n->line, n->col, "an enum local needs a value");
         return 1;
     }
-    if (call_return_enum(cg, n->children[0]) && !name_read_in(g_cur_fn, n->name))
-        refuse_dropped_enum(n->children[0], find_func(cg, n->children[0]->name), n);
+    if (call_return_enum(cg, n->children[0])) check_kept_enum(cg, n, n->name, NULL, n->children[0]);
     symtab_add_struct(cg->symtab, n, e->name, e->size > 0 ? e->size : 8, 8);
     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
     gen_enum_store(cg, &cg->symtab->symbols[cg->symtab->count - 1], n->children[0]);
@@ -17897,6 +18111,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 diag_error(n->line, n->col, "an enum is a 64-bit value");
                 return;
             }
+            if (n->child_count > 0 && call_return_enum(cg, n->children[0]))
+                check_kept_enum(cg, n, n->name, NULL, n->children[0]);
             gen_enum_store(cg, hw, n->child_count > 0 ? n->children[0] : NULL);
             return;
         }
@@ -18140,13 +18356,14 @@ void gen_expr(Codegen* cg, AstNode* n) {
         }
         emit(cg, "    ; array literal\n");
         if (cg->symtab && cg->symtab->count > 0) {
-            Symbol* sym = &cg->symtab->symbols[cg->symtab->count - 1];
+            // The offset, not the symbol: an element may add locals (a match
+            // binds its fields), which can move the table.
+            int base = cg->symtab->symbols[cg->symtab->count - 1].offset;
             for (int i = 0; i < n->child_count; i++) {
                 gen_expr(cg, n->children[i]);
-                int elem_off = sym->offset + (i * 8);
-                emit(cg, "    mov [rbp%d], rax\n", elem_off);
+                emit(cg, "    mov [rbp%d], rax\n", base + i * 8);
             }
-            emit(cg, "    lea rax, [rbp%d]\n", sym->offset);
+            emit(cg, "    lea rax, [rbp%d]\n", base);
         }
     } else if (n->type == AST_INDEX) {
         gen_array_index(cg, n);
@@ -18739,6 +18956,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     diag_error(n->line, n->col, "cannot take the address of field '%s'", field_name);
                     return;
                 }
+                if (call_return_enum(cg, value_expr) && local_struct_sym(cg, obj))
+                    check_kept_enum(cg, n, obj->name, field_name, value_expr);
                 gen_enum_store_loc(cg, ee, &loc, value_expr);
                 return;
             }
@@ -22368,6 +22587,10 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                     emit(cg, "    mov [rbp%d], rax\n", off);
                     return;
                 }
+                if (src_ty.kind == VK_SLICE) {
+                    refuse_slice_let(cg, n, src_ty);
+                    return;
+                }
                 VTy dst_ty = ty_decl(cg, 0, n->is_pointer, n->value);
                 check_types(n->children[0], "", dst_ty, src_ty);
                 gen_expr(cg, n->children[0]);
@@ -22415,7 +22638,8 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 if (src_ty.kind == VK_INT) src_ty = ty_i64();
                 bind_vty(&cg->symtab->symbols[cg->symtab->count - 1], src_ty);
             }
-            Symbol* sym = &cg->symtab->symbols[cg->symtab->count - 1];
+            int si = cg->symtab->count - 1;
+            Symbol* sym = &cg->symtab->symbols[si];
             const char* rr = local_reg(sym);
             if (!sym_narrow_int(sym) && rr && n->children[0]->type != AST_ARRAY_LITERAL &&
                 o2_hosted() && can_place(cg, n->children[0], rr)) {
@@ -22425,6 +22649,9 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 if (n->children[0]->type == AST_ARRAY_LITERAL) g_lit_let = 1;
                 gen_expr(cg, n->children[0]);
                 g_lit_let = 0;
+                // The value may add locals (a match binds its fields), which can
+                // move the table: take the symbol again.
+                sym = &cg->symtab->symbols[si];
                 if (n->children[0]->type != AST_ARRAY_LITERAL) {
                     if (!sym->is_pointer && !sym->is_array)
                         emit_store_trunc(cg, sym->type_name, n->children[0]);
@@ -24085,6 +24312,39 @@ typedef struct {
     const char* part;
 } FrameVal;
 
+// The integer fields of a struct parameter bring a bit of their own (0.45.29):
+// FRAME_INT_PART + i next to bit i, which is all of parameter i, so a summary
+// tells keeping or giving back `b.v` from keeping or giving back b. A function
+// has at most 16 parameters (gen_func refuses more), so the halves never meet;
+// a parameter past the 32nd of a refused one brings no bit.
+#define FRAME_INT_PART 32
+#define FRAME_WHOLE_PARAMS ((1ULL << FRAME_INT_PART) - 1)
+
+// The bit of parameter i in FrameVal.params: all of it, or its integer fields.
+static unsigned long long frame_param_bit(int i, int ints) {
+    if (i >= FRAME_INT_PART) return 0;
+    return 1ULL << (ints ? FRAME_INT_PART + i : i);
+}
+
+// params with the integer fields of a parameter counted as all of it: where a
+// summary does not keep them apart (a store through a parameter, a read).
+static unsigned long long frame_whole_params(unsigned long long params) {
+    return (params | (params >> FRAME_INT_PART)) & FRAME_WHOLE_PARAMS;
+}
+
+// params without the integer fields of a parameter that is there whole.
+static unsigned long long frame_params_apart(unsigned long long params) {
+    return params & ~((params & FRAME_WHOLE_PARAMS) << FRAME_INT_PART);
+}
+
+// How a summary mask has argument j: 0 not at all, 1 all of it, 2 only its
+// integer fields (FRAME_INT_PART).
+static int frame_arg_part(unsigned long long mask, int j) {
+    if (j >= FRAME_INT_PART) return 0;
+    if ((mask >> j) & 1) return 1;
+    return (mask >> (FRAME_INT_PART + j)) & 1 ? 2 : 0;
+}
+
 // The variables of the frame a pointer may point into (0.45.21): those whose
 // storage a frame address it got is in (&q, &a[i], &s.f), also through copies
 // and through what is stored in them. For an array or a struct, those its
@@ -24716,10 +24976,12 @@ static AstNode* frame_derived(FrameScan* fs, AstNode* e) {
 // by an atomic builtin that returns the value its pointer held
 // (atomic_load_*, swap, fetch_add, compare_exchange): in one step through its
 // first argument. Since 0.45.27 ints: of args, those it may give back in an
-// integer field of the struct it returns (AstNode.gives_ints).
+// integer field of the struct it returns (AstNode.gives_ints), and since
+// 0.45.29 read_ints: of read, what may be there (AstNode.gives_read_ints).
+// args and ints may have only an argument's integer fields (frame_arg_part).
 typedef struct {
     unsigned long long args, ints;
-    unsigned long long read[FRAME_READS];
+    unsigned long long read[FRAME_READS], read_ints[FRAME_READS];
 } FrameGives;
 
 static FrameGives frame_call_gives(FrameScan* fs, AstNode* call) {
@@ -24730,8 +24992,13 @@ static FrameGives frame_call_gives(FrameScan* fs, AstNode* call) {
     for (int k = 0; (fn = frame_callee(fs, call, k)); k++) {
         g.args |= fn->gives;
         g.ints |= fn->gives_ints;
-        for (int r = 0; r < FRAME_READS; r++) g.read[r] |= fn->gives_read[r];
+        for (int r = 0; r < FRAME_READS; r++) {
+            g.read[r] |= fn->gives_read[r];
+            g.read_ints[r] |= fn->gives_read_ints[r];
+        }
     }
+    g.args = frame_params_apart(g.args);
+    g.ints = frame_params_apart(g.ints);
     return g;
 }
 
@@ -24752,13 +25019,18 @@ static int frame_gives_merge(const FrameGives* g) {
     return read || (g->args & (g->args - 1));
 }
 
-// The argument a call may give back (g: frame_call_gives), when it is the
-// only thing it may give back (else frame_call_value follows it).
+static FrameSource frame_ints_source(FrameScan* fs, AstNode* e);
+
+// The argument a call may give back (g: frame_call_gives), or since 0.45.29
+// only its integer fields, when it is the only thing it may give back (else
+// frame_call_value follows it).
 static FrameSource given_arg(FrameScan* fs, AstNode* call, const FrameGives* g) {
     FrameSource s = { NULL, -1 };
     if (frame_gives_merge(g)) return s;
-    for (int j = 0; j < call->child_count && j < 64; j++)
-        if ((g->args >> j) & 1) s = frame_source(fs, call->children[j]);
+    for (int j = 0; j < call->child_count && j < 64; j++) {
+        int part = frame_arg_part(g->args, j);
+        if (part) s = part == 1 ? frame_source(fs, call->children[j]) : frame_ints_source(fs, call->children[j]);
+    }
     return s;
 }
 
@@ -24790,13 +25062,14 @@ static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g);
 // hold comes from (0.45.27): only the arguments it may give back there
 // (FrameGives.ints; 0.45.23 took every argument it gives back), of a struct
 // variable what its integer fields hold (FrameVar.ints), and what it reads
-// through an argument and gives back (the summary does not say in which
-// field). derived: a call's value as frame_derived_source finds it, else as
-// frame_source.
+// through an argument and gives back there (FrameGives.read_ints; 0.45.27
+// took all it gives back). derived: a call's value as frame_derived_source
+// finds it, else as frame_source.
 static FrameSource frame_call_ints(FrameScan* fs, AstNode* d, int derived) {
     FrameSource s = { NULL, -1 };
     FrameGives g = frame_call_gives(fs, d);
     g.args = g.ints;
+    memcpy(g.read, g.read_ints, sizeof g.read);
     if (!frame_gives_merge(&g)) s = given_arg(fs, d, &g);
     else if (derived) s.var = frame_call_value(fs, d, &g);
     if (s.var >= 0 && fs->vars[s.var].ints >= 0) s.var = fs->vars[s.var].ints;
@@ -25106,12 +25379,13 @@ static void add_frame_arg_reads(FrameScan* fs, int v, int a, int kinds) {
 
 // A variable of no name for what call gives back (0.45.22, frame_gives_merge;
 // g: frame_call_gives): each argument it may return, and what it may read
-// through one (frame_arg_reads).
+// through one (frame_arg_reads). An argument whose integer fields alone it may
+// give back gives all it holds here.
 static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g) {
     int v = add_frame_value(fs);
     for (int j = 0; j < call->child_count && j < 64; j++) {
         int kinds = frame_arg_reads(g->read, j);
-        if ((g->args >> j) & 1) merge_frame_value(fs, v, call->children[j], STORE_WHOLE);
+        if (frame_arg_part(g->args, j)) merge_frame_value(fs, v, call->children[j], STORE_WHOLE);
         if (kinds) add_frame_arg_reads(fs, v, frame_pointer_var(fs, call->children[j]), kinds);
     }
     return v;
@@ -25314,19 +25588,20 @@ static FrameVal frame_value(FrameScan* fs, int v, const FramePos* pos);
 // 0.45.22) by a copy of that kind: by a copy, all of it; by a read through s
 // in one step (ints: of an integer field), s's parameters as read once and
 // what s had read as read in more steps; by a read not followed, all of
-// those as read in more steps. 1 if d got anything new.
+// those as read in more steps. A read through a parameter's integer fields is
+// one through that parameter (frame_whole_params). 1 if d got anything new.
 static int frame_read_bits(FrameVal* d, const FrameVal* s, FrameCopyKind kind, int ints) {
-    unsigned long long was[FRAME_READS], read = 0;
+    unsigned long long was[FRAME_READS], read = 0, params = frame_whole_params(s->params);
     for (int k = 0; k < FRAME_READS; k++) read |= s->reads[k];
-    if (!read && (kind == COPY_VALUE || !s->params)) return 0;
+    if (!read && (kind == COPY_VALUE || !params)) return 0;
     memcpy(was, d->reads, sizeof was);
     if (kind == COPY_VALUE) {
         for (int k = 0; k < FRAME_READS; k++) d->reads[k] |= s->reads[k];
     } else if (kind == COPY_READ) {
-        d->reads[ints ? READ_ONE_INTS : READ_ONE] |= s->params;
+        d->reads[ints ? READ_ONE_INTS : READ_ONE] |= params;
         d->reads[ints ? READ_DEEP_INTS : READ_DEEP] |= read;
     } else {
-        d->reads[READ_DEEP] |= s->params | read;
+        d->reads[READ_DEEP] |= params | read;
     }
     return memcmp(was, d->reads, sizeof was) != 0;
 }
@@ -25665,14 +25940,12 @@ static FrameGoing frame_going_read(FrameScan* fs, AstNode* arg, int kinds) {
     return v;
 }
 
-// For the summary of a function that returns a struct by value (0.45.27,
-// AstNode.gives_ints): what the integer fields of `return e` hold, as an exit
-// that sets STORE_INTS: of a literal, what its integer fields give; of a struct
-// variable, FrameVar.ints; of a call, frame_call_ints; else all of e.
-static void add_frame_return_ints(FrameScan* fs, AstNode* e) {
+// Where what the integer fields of the struct value e hold comes from: of a
+// literal, what its integer fields give; of a call, frame_call_ints; of a
+// struct variable, FrameVar.ints; else all of e.
+static FrameSource frame_ints_source(FrameScan* fs, AstNode* e) {
     AstNode* x = strip_casts(e);
     FrameSource s = { NULL, -1 };
-    FrameExit exit;
     if (frame_literal(x)) {
         s.var = frame_expr_value(fs, x, STORE_INTS);
     } else if (frame_call_struct(fs, x)) {
@@ -25681,6 +25954,25 @@ static void add_frame_return_ints(FrameScan* fs, AstNode* e) {
         s = frame_exit_source(fs, x);
         if (s.var >= 0 && fs->vars[s.var].ints >= 0) s.var = fs->vars[s.var].ints;
     }
+    return s;
+}
+
+// The integer fields of the struct argument e, going where a function that
+// keeps only them keeps them (0.45.29, frame_arg_part).
+static FrameGoing frame_going_ints(FrameScan* fs, AstNode* e) {
+    FrameGoing v;
+    v.at = strip_casts(e);
+    v.src = frame_ints_source(fs, e);
+    return v;
+}
+
+// For the summary of a function that returns a struct by value (0.45.27,
+// AstNode.gives_ints): what the integer fields of `return e` hold, as an exit
+// that sets STORE_INTS (frame_ints_source).
+static void add_frame_return_ints(FrameScan* fs, AstNode* e) {
+    AstNode* x = strip_casts(e);
+    FrameSource s = frame_ints_source(fs, x);
+    FrameExit exit;
     if (s.addr || s.var < 0) return;
     exit = frame_exit_at(fs, x, s, EXIT_RETURN, NULL, -1, NULL);
     exit.sets = STORE_INTS;
@@ -26059,11 +26351,14 @@ static int frame_new_reads(const unsigned long long read[FRAME_READS], int j, un
 // The arguments of call n that fn keeps past the call, and since 0.45.23
 // what it reads through them and keeps (AstNode.keeps_read), unless an
 // earlier function the call may run did (FrameChecked). Since 0.45.27 the
-// message of a function with an asm says so (frame_summary_asm). 1 if refused.
+// message of a function with an asm says so (frame_summary_asm). Since 0.45.29
+// a struct argument whose integer fields alone it keeps is checked for what
+// they hold (frame_going_ints). 1 if refused.
 static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, FrameChecked* done) {
     int refused = 0, has_asm = has_data_asm(fn->children[fn->child_count - 1]);
     for (int j = 0; j < n->child_count && j < 64 && j + 1 < fn->child_count; j++) {
-        int indirect = !has_asm && ((fn->keeps_indirect >> j) & 1);
+        int indirect = !has_asm && frame_arg_part(fn->keeps_indirect, j);
+        int part = frame_arg_part(fn->keeps, j);
         FrameCall call = { n->name, fn->children[j]->name, NULL, indirect, 0, has_asm };
         FrameCall read = { n->name, fn->children[j]->name, NULL, 0, 1, has_asm };
         int kinds = frame_new_reads(fn->keeps_read, j, &done->kept_read[j]);
@@ -26071,9 +26366,11 @@ static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, FrameChecked
         if (kinds)
             refused |= check_frame_exit(fs, frame_going_read(fs, n->children[j], kinds), EXIT_CALL, NULL, -1, &read,
                                         STORE_WHOLE);
-        if (!((fn->keeps >> j) & 1) || ((done->kept >> j) & 1)) continue;
-        done->kept |= 1ULL << j;
-        refused |= check_frame_exit(fs, frame_going(fs, n->children[j]), EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
+        int was = frame_arg_part(done->kept, j);
+        if (!part || was == 1 || was == part) continue;   // all of it covers its integer fields
+        done->kept |= frame_param_bit(j, part == 2);
+        refused |= check_frame_exit(fs, part == 1 ? frame_going(fs, n->children[j]) : frame_going_ints(fs, n->children[j]),
+                                    EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
     }
     return refused;
 }
@@ -26093,7 +26390,7 @@ static int check_frame_through(FrameScan* fs, AstNode* p, FrameGoing v, const Fr
     if (c && c->type == AST_CALL && !frame_indirect(fs, c)) {
         FrameGives g = frame_call_gives(fs, c);
         for (int j = 0; j < c->child_count && j < 64; j++) {
-            if ((g.args >> j) & 1) refused |= check_frame_through(fs, c->children[j], v, call, sets);
+            if (frame_arg_part(g.args, j)) refused |= check_frame_through(fs, c->children[j], v, call, sets);
             if (!frame_arg_reads(g.read, j)) continue;
             root = NULL;
             through = -1;
@@ -26344,10 +26641,11 @@ static void report_frame_exits(FrameScan* fs) {
     }
 }
 
-// The variable v holds what parameter i brings (FrameVal.from, .params).
-static void frame_param_brings(FrameScan* fs, int v, int i) {
+// The variable v holds what parameter i brings (FrameVal.from, .params), or
+// only its integer fields (ints, frame_param_bit).
+static void frame_param_brings(FrameScan* fs, int v, int i, int ints) {
     fs->vars[v].any.from = fs->fn->children[i]->name;
-    fs->vars[v].any.params = i < 64 ? 1ULL << i : 0;
+    fs->vars[v].any.params = frame_param_bit(i, ints);
 }
 
 // The walk of fn's body (parameters first) with its copies settled: what the
@@ -26365,9 +26663,10 @@ static int scan_function(FrameScan* fs, Codegen* cg, AstNode* fn, int summary) {
         int v;
         if (!fn->children[i] || !fn->children[i]->name) continue;
         v = add_frame_var(fs, fn->children[i]);
-        frame_param_brings(fs, v, i);
-        // Since 0.45.27 a struct's integer fields bring it too: `b.v` may hold `&t as i64` of the caller.
-        if (fs->vars[v].ints >= 0) frame_param_brings(fs, fs->vars[v].ints, i);
+        frame_param_brings(fs, v, i, 0);
+        // Since 0.45.27 a struct's integer fields bring it too: `b.v` may hold `&t as i64` of the caller;
+        // since 0.45.29 as that part of it.
+        if (fs->vars[v].ints >= 0) frame_param_brings(fs, fs->vars[v].ints, i, 1);
     }
     fs->nparams = fs->nvars;
     fs->lasts = frame_lasts_program(fn);
@@ -26402,7 +26701,7 @@ static int param_index(AstNode* fn, const char* name) {
 typedef struct {
     unsigned long long keeps, gives, gives_ints;
     unsigned long long stores[64], stores_ints[64];
-    unsigned long long gives_read[FRAME_READS], keeps_read[FRAME_READS];
+    unsigned long long gives_read[FRAME_READS], gives_read_ints[FRAME_READS], keeps_read[FRAME_READS];
     unsigned long long stores_read[64][FRAME_READS];
 } FrameSummary;
 
@@ -26413,6 +26712,7 @@ static void frame_summary_of(AstNode* fn, FrameSummary* s) {
     s->gives = fn->gives;
     s->gives_ints = fn->gives_ints;
     memcpy(s->gives_read, fn->gives_read, sizeof s->gives_read);
+    memcpy(s->gives_read_ints, fn->gives_read_ints, sizeof s->gives_read_ints);
     memcpy(s->keeps_read, fn->keeps_read, sizeof s->keeps_read);
     if (!fn->stores) return;
     memcpy(s->stores, fn->stores, sizeof s->stores);
@@ -26426,6 +26726,7 @@ static void set_frame_summary(AstNode* fn, const FrameSummary* s) {
     fn->gives = s->gives;
     fn->gives_ints = s->gives_ints;
     memcpy(fn->gives_read, s->gives_read, sizeof s->gives_read);
+    memcpy(fn->gives_read_ints, s->gives_read_ints, sizeof s->gives_read_ints);
     memcpy(fn->keeps_read, s->keeps_read, sizeof s->keeps_read);
     if (!fn->stores) {
         fn->stores = safe_realloc(NULL, sizeof s->stores);
@@ -26440,22 +26741,26 @@ static void set_frame_summary(AstNode* fn, const FrameSummary* s) {
 // What exit x adds to the summary s of the function fs walks: the parameters
 // its value may hold, and what it may hold that was read through them
 // (FrameVal.reads), as given back (a return), kept (a global, through one, a
-// call that keeps it) or stored through the parameter by. *direct and
-// *indirect: the parameters it keeps other than, and only by, a call through
-// a function pointer.
+// call that keeps it) or stored through the parameter by. What a return gives
+// in the integer fields of its struct is apart (add_frame_return_ints:
+// gives_ints, and since 0.45.29 gives_read_ints). A store through a parameter
+// counts a parameter's integer fields as all of it (frame_whole_params).
+// *direct and *indirect: the parameters it keeps other than, and only by, a
+// call through a function pointer.
 static void frame_summary_exit(FrameScan* fs, FrameExit* x, FrameSummary* s, unsigned long long* direct,
                                unsigned long long* indirect) {
     FrameExitKind kind;
     const char* root;
     const char* via;
     FrameVal r;
-    unsigned long long params, read = 0;
+    unsigned long long params, whole, read = 0;
     int by;
     if (x->var < 0 || !frame_exit_place(fs, x, &kind, &root, &via)) return;
     r = frame_value(fs, x->var, &x->pos);
     params = r.params;
     if (kind == EXIT_RETURN && x->sets == STORE_INTS) {  // add_frame_return_ints
         s->gives_ints |= params;
+        for (int k = 0; k < FRAME_READS; k++) s->gives_read_ints[k] |= r.reads[k];
         return;
     }
     by = kind == EXIT_PARAM ? param_index(fs->fn, root) : -1;
@@ -26465,10 +26770,11 @@ static void frame_summary_exit(FrameScan* fs, FrameExit* x, FrameSummary* s, uns
         else if (kind != EXIT_PARAM) s->keeps_read[k] |= r.reads[k];
         else if (by >= 0) s->stores_read[by][k] |= r.reads[k];
     }
+    whole = frame_whole_params(params);
     if (kind == EXIT_RETURN) s->gives |= params;
     else if (kind != EXIT_PARAM) s->keeps |= params;
-    else if (by >= 0) s->stores[by] |= params & ~(1ULL << by);
-    if (by >= 0 && x->sets != STORE_POINTERS) s->stores_ints[by] |= (params & ~(1ULL << by)) | read;
+    else if (by >= 0) s->stores[by] |= whole & ~(1ULL << by);
+    if (by >= 0 && x->sets != STORE_POINTERS) s->stores_ints[by] |= (whole & ~(1ULL << by)) | read;
     if (kind == EXIT_CALL && !x->call.param) *indirect |= params;
     else if (kind != EXIT_RETURN && kind != EXIT_PARAM) *direct |= params;
 }

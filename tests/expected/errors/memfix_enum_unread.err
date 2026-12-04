@@ -1,22 +1,25 @@
-tests/errors/memfix_enum_unread.lap:31:9: error: the result of 'look' is kept in 'a', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
-     31 |     let a = look(5);
+tests/errors/memfix_enum_unread.lap:32:9: error: the result of 'look' is kept in 'a', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     32 |     let a = look(5);
         |         ^
-tests/errors/memfix_enum_unread.lap:32:9: error: the result of 'look' is kept in 'b', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
-     32 |     let b: Look = look(1);
+tests/errors/memfix_enum_unread.lap:33:9: error: the result of 'look' is kept in 'b', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     33 |     let b: Look = look(1);
         |         ^
-tests/errors/memfix_enum_unread.lap:33:9: error: the result of 'check' is kept in 'c', which is never read; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
-     33 |     let c = check(5);
+tests/errors/memfix_enum_unread.lap:34:9: error: the result of 'check' is kept in 'c', which is never read; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
+     34 |     let c = check(5);
         |         ^
-tests/errors/memfix_enum_unread.lap:34:9: error: the result of 'wrap' is kept in 'd', which is never read; match it, or write 'let _ = wrap(...);' to drop it on purpose
-     34 |     let d = wrap(7);
+tests/errors/memfix_enum_unread.lap:35:9: error: the result of 'wrap' is kept in 'd', which is never read; match it, or write 'let _ = wrap(...);' to drop it on purpose
+     35 |     let d = wrap(7);
         |         ^
-tests/errors/memfix_enum_unread.lap:36:9: error: the result of 'get' is kept in 'e', which is never read; match it, or write 'let _ = k.get(...);' to drop it on purpose
-     36 |     let e = k.get();
+tests/errors/memfix_enum_unread.lap:37:9: error: the result of 'get' is kept in 'e', which is never read; match it, or write 'let _ = k.get(...);' to drop it on purpose
+     37 |     let e = k.get();
         |         ^
-tests/errors/memfix_enum_unread.lap:37:9: error: the result of 'look' is kept in 'f', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
-     37 |     let f = look(2);
+tests/errors/memfix_enum_unread.lap:38:9: error: the result of 'look' is kept in 'f', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     38 |     let f = look(2);
         |         ^
-tests/errors/memfix_enum_unread.lap:40:13: error: the result of 'look' is kept in 'g', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
-     40 |         let g = look(k);
+tests/errors/memfix_enum_unread.lap:39:5: error: the result of 'look' is kept in 'f', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     39 |     f = look(3);
+        |     ^
+tests/errors/memfix_enum_unread.lap:41:13: error: the result of 'look' is kept in 'g', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+     41 |         let g = look(k);
         |             ^
-7 errors, compilation failed
+8 errors, compilation failed

@@ -1,0 +1,152 @@
+// Flat kernel at 0x8000 for QEMU (0.45.29, with and without --checked): the integer fields of a
+// struct kept apart. A function that returns what it reads through pp in the pointer field and n in
+// the integer one, and functions that keep or give back only the integer fields of a struct whose
+// pointer field holds &t: 0.45.28 refused each of these calls (it could not tell which field held
+// the frame address). tests/lang/frame_int_part_ok.lap is the hosted half. COM1 says MEMOK, or FAIL
+// and the number of the first check that failed.
+
+struct S { p: *i64, v: i64 }
+struct W { s: S, k: i64 }
+
+let bad: i64 = 0;
+let gx: i64 = 0;
+
+trait Keep { fn keep(a: Self) -> i64 }
+impl Keep for S { fn keep(a: Self) -> i64 { gx = a.v; return 0; } }
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn mkr(pp: **i64, n: i64) -> S { return S { p: *pp, v: n }; }
+fn mkb(b: *S) -> S { return S { p: b.p, v: b.v }; }
+fn pass(pp: **i64) -> i64 { return mkr(pp, 9).v; }
+
+fn built(pp: **i64, n: i64) -> S {
+    let r: S = S { p: 0 as *i64, v: 0 };
+    r.p = *pp;
+    r.v = n;
+    return r;
+}
+
+fn keepv(b: S) -> i64 { gx = b.v; return 0; }
+fn relayv(b: S) -> i64 { return keepv(b); }
+fn getv(b: S) -> i64 { return b.v; }
+fn keepk(w: W) -> i64 { gx = w.k + w.s.v; return 0; }
+fn keepg<T>(b: S, x: T) -> i64 { gx = b.v; return 0; }
+
+fn frames() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    let s: S = S { p: &t, v: 4 };
+    gx = mkr(&q, 7).v;
+    check(1, gx == 7);
+    let r: S = mkr(&q, 8);
+    gx = r.v;
+    check(2, gx == 8 && *r.p == 5);
+    gx = pass(&q);
+    check(3, gx == 9);
+    gx = mkb(&s).v;
+    check(4, gx == 4);
+    gx = built(&q, 6).v;
+    check(5, gx == 6);
+    s.v = 10;
+    keepv(s);
+    check(6, gx == 10);
+    s.v = 11;
+    relayv(s);
+    check(7, gx == 11);
+    s.v = 12;
+    gx = getv(s);
+    check(8, gx == 12);
+    let w: W = W { s: S { p: &t, v: 1 }, k: 2 };
+    keepk(w);
+    check(9, gx == 3);
+    s.v = 13;
+    keepg(s, 1);
+    check(10, gx == 13);
+    s.v = 14;
+    s.keep();
+    check(11, gx == 14);
+    keepv(S { p: &t, v: 15 });
+    check(12, gx == 15);
+    check(13, *mkr(&q, 0).p == 5);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    frames();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x5FF8");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

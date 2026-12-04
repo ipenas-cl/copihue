@@ -1,0 +1,4 @@
+tests/errors/slice_ptr_let.lap:5:18: error: expected *u8, found []u8; to keep the slice declare 'let p: []u8', or read .ptr or .len
+      5 |     let p: *u8 = s;
+        |                  ^
+1 error, compilation failed

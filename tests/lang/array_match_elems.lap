@@ -1,0 +1,26 @@
+// An untyped array literal whose elements are matches that bind (0.45.29, hallazgo 113). Each binding
+// adds a local, which can move the compiler's table of locals; with 0.45.28 the elements after the
+// first match were stored at an offset read from that freed table ([rbp8], [rbp16], ...: here nasm
+// refused them, but the number was whatever the freed memory held). `let v = match ...` read the
+// same freed table (its -S did not change). Each value on its line.
+enum Opt { None, Some(i64) }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn main() -> i32 {
+    let o = Opt::Some(5);
+    let p = Opt::Some(6);
+    let q = Opt::None;
+    let a = [1, match o { None => 0, Some(v) => v }, match p { None => 0, Some(w) => w }, match q { None => 7, Some(z) => z }];
+    show(a[0]);                                       // 1
+    show(a[1]);                                       // 5
+    show(a[2]);                                       // 6
+    show(a[3]);                                       // 7
+    let b = match p { None => 0, Some(u) => u * 10 };
+    show(b);                                          // 60
+    return 0;
+}
