@@ -1,0 +1,34 @@
+// A syscall or an interrupt function writes no xmm register (0.45.26, the xmm half of hallazgo 104).
+// Hosted -O2 (and -c -O2) turns the two byte loops below into paddb and psadbw on xmm0-xmm4. In a
+// syscall function those registers reach ring 3 as the body left them (the bytes of buf and cnt,
+// the running sum), and an interrupt function keeps only the general registers of the code it
+// interrupts. With 0.45.25 sys_bump had 11 xmm instructions, sys_suminc 15 and on_tick 11; now
+// they take the scalar loop, and main keeps its 11 (the control that the loop is still recognized).
+// --freestanding and --flat never emit these loops: tests/memfix/kernel_syscall_xmm.lap measures
+// under QEMU that ring 3 gets its xmm registers back. Checked by tests/memfix/run.sh (2d).
+let buf: [u8; 64];
+let cnt: [u8; 32];
+
+syscall fn sys_bump(r: i64) -> i64 {
+    let i: i64 = 0;
+    while (i < 64) { buf[i] = ((buf[i] + i + r) & 255) as u8; i = i + 1; }
+    return 0;
+}
+
+syscall fn sys_suminc() -> i64 {
+    let sum: i64 = 0;
+    let i: i64 = 0;
+    while (i < 32) { sum = sum + cnt[i]; cnt[i] = ((cnt[i] + 3) & 255) as u8; i = i + 1; }
+    return sum;
+}
+
+interrupt fn on_tick() {
+    let i: i64 = 0;
+    while (i < 64) { buf[i] = ((buf[i] + i + 1) & 255) as u8; i = i + 1; }
+}
+
+fn main() -> i64 {
+    let i: i64 = 0;
+    while (i < 64) { buf[i] = ((buf[i] + i + 7) & 255) as u8; i = i + 1; }
+    return 0;
+}

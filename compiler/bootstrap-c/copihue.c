@@ -20618,6 +20618,15 @@ static int try_byte_copy(Codegen* cg, AstNode* wh) {
     return 1;
 }
 
+// The byte loops in xmm0-xmm4 (try_byte_bump, try_byte_suminc), hosted -O2.
+// Not in a syscall function, whose xmm registers reach ring 3 as its body
+// left them, nor in an interrupt function, which keeps only the general
+// registers of the code it interrupts (0.45.26, the xmm half of hallazgo 104).
+// No other code the compiler emits writes an xmm register.
+static int xmm_loops_ok(void) {
+    return o2_hosted() && !(g_fn_flags & (AF_SYSCALL | AF_INTERRUPT));
+}
+
 // Low byte of v, repeated across xmm. SSE2 only: movd / punpck / pshufd.
 static void emit_broadcast_byte(Codegen* cg, const char* xmm, int from_reg, const char* reg,
                                 int off, long long imm, int is_imm) {
@@ -20652,7 +20661,7 @@ static int try_byte_bump(Codegen* cg, AstNode* wh) {
     long long iz = 0, lim = 0, alen = 0, imm = 0;
     int nt = 0, i, nbuf = 0, ni = 0, is_g = 0, off = 0, is_imm = 0;
     int lab_idx, lab_step, lab_code, lab_loop;
-    if (g_strength_busy || !o2_hosted() || !wh || wh->type != AST_WHILE || wh->child_count != 2)
+    if (g_strength_busy || !xmm_loops_ok() || !wh || wh->type != AST_WHILE || wh->child_count != 2)
         return 0;
     if (calls_asm(g_cur_fn)) return 0;
     cond = wh->children[0];
@@ -21052,7 +21061,7 @@ static int try_byte_suminc(Codegen* cg, AstNode* wh) {
     const char* sreg;
     long long iz = 0, lim = 0, imm = 0, slen = 0, ilen = 0;
     int sum_g = 0, inc_g = 0, sum_off = 0, inc_off = 0, same, loop;
-    if (g_strength_busy || !o2_hosted() || !wh || wh->type != AST_WHILE || wh->child_count != 2)
+    if (g_strength_busy || !xmm_loops_ok() || !wh || wh->type != AST_WHILE || wh->child_count != 2)
         return 0;
     if (calls_asm(g_cur_fn)) return 0;
     cond = wh->children[0];
