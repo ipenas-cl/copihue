@@ -1,0 +1,164 @@
+// What a pointer into the frame lets out through a function that gives back what it reads through
+// its parameter (0.45.22): `return *pp`, `return b.p`, `return a[i]`, `return n.next.p`, also
+// through another call, a generic, a method, an atomic load and a call that may give back either of
+// two arguments; and a read through a pointer whose origin the check does not follow (arithmetic,
+// a call that does not return its argument), which may read any variable whose address is taken.
+// Each compiled with 0.45.21. What stays in the frame is fine (frame_reads_ok.lap).
+struct Box { p: *i64, v: i64 }
+struct Node { p: *i64, v: i64, next: *Node }
+
+trait Pt { fn ptr(a: Self) -> *i64 }
+
+impl Pt for *Box {
+    fn ptr(a: Self) -> *i64 { return a.p; }
+}
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+fn first(pp: **i64) -> *i64 {
+    return *pp;
+}
+
+fn first_via(pp: **i64) -> *i64 {
+    let r: *i64 = first(pp);
+    return r;
+}
+
+fn second(ppp: ***i64) -> *i64 {
+    return **ppp;
+}
+
+fn getp(b: *Box) -> *i64 {
+    return b.p;
+}
+
+fn nextp(n: *Node) -> *i64 {
+    return n.next.p;
+}
+
+fn at(a: **i64, i: i64) -> *i64 {
+    return a[i];
+}
+
+fn firsti(p: *i64) -> i64 {
+    return *p;
+}
+
+fn firstg<T>(pp: *T) -> T {
+    return *pp;
+}
+
+fn either(a: *i64, b: *i64) -> *i64 {
+    if (g > 0) {
+        return a;
+    }
+    return b;
+}
+
+fn hidden(p: **i64) -> **i64 {
+    return (p as i64 * 1) as **i64;
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn read_back() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let pq: **i64 = &q;
+    *pq = &t;
+    gp = first(pq);
+}
+
+fn read_returned() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    return first(&q);
+}
+
+fn read_kept() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let x = first_via(&q);
+    gp = x;
+}
+
+fn read_two_steps() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    gp = second(&pq);
+}
+
+fn read_field() {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    gp = getp(&s);
+}
+
+fn read_next_field() {
+    let t: i64 = 1;
+    let a: Node;
+    let b: Node;
+    b.p = &t;
+    a.next = &b;
+    gp = nextp(&a);
+}
+
+fn read_element() {
+    let t: i64 = 1;
+    let a: [*i64; 2];
+    a[0] = &t;
+    a[1] = &g;
+    gp = at(a, 0);
+}
+
+fn read_integer() {
+    let t: i64 = 1;
+    let n: i64 = 0;
+    let pn: *i64 = &n;
+    *pn = &t as i64;
+    gx = firsti(&n);
+}
+
+fn read_generic() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    gp = firstg(&q);
+}
+
+fn read_method() {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    let ps: *Box = &s;
+    gp = ps.ptr();
+}
+
+fn read_atomic() {
+    let t: i64 = 1;
+    let n: i64 = &t as i64;
+    gx = atomic_load_acquire(&n as *volatile i64);
+}
+
+fn either_second(pg: *i64) -> *i64 {
+    let t: i64 = 1;
+    return either(pg, &t);
+}
+
+fn read_unknown() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pp: **i64 = (&q as i64 * 1) as **i64;
+    gp = *pp;
+}
+
+fn read_through_hidden() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    gp = first(hidden(&q));
+}

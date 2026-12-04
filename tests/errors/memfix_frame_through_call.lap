@@ -1,0 +1,65 @@
+// A frame address stored through a pointer that a call gives back (0.45.22): `set(next(out), &t)`,
+// where set stores its second parameter through its first and next returns its parameter, stores
+// &t through out; so do `*next(out) = &t`, a call that may give back either argument, and one that
+// gives back what it reads through its parameter (`set(first(pp), &t)` stores through *pp). Each
+// compiled with 0.45.21. Through a pointer to a local it stays in the frame (frame_reads_ok.lap).
+let gq: *i64 = 0;
+let g: i64 = 40;
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
+
+fn next(p: **i64) -> **i64 {
+    return p;
+}
+
+fn either(a: **i64, b: **i64) -> **i64 {
+    if (g > 0) {
+        return a;
+    }
+    return b;
+}
+
+fn first(ppp: ***i64) -> **i64 {
+    return *ppp;
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn through_parameter(out: **i64) {
+    let t: i64 = 1;
+    set(next(out), &t);
+}
+
+fn into_global() {
+    let t: i64 = 1;
+    set(next(&gq), &t);
+}
+
+fn either_one(out: **i64) {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    set(either(&q, out), &t);
+}
+
+fn stored_by_deref(out: **i64) {
+    let t: i64 = 1;
+    *next(out) = &t;
+}
+
+fn read_then_stored(out: ***i64) {
+    let t: i64 = 1;
+    set(first(out), &t);
+}
+
+fn passed_on(out: **i64, v: *i64) {
+    set(next(out), v);
+}
+
+fn through_summary(out: **i64) {
+    let t: i64 = 1;
+    passed_on(out, &t);
+}

@@ -1,0 +1,81 @@
+// What a pointer into the frame lets out through a read of more than one step (0.45.22): `**ppq`,
+// `***p3`, `ppq[0][0]`, `pa.next.p` (a pointer field read through a pointer), and the address of a
+// part of what a pointer field points to (`&q.p.a[1]`, `&pq.p.a[1]`). Each step reads what may be
+// stored where the pointer of the step before may point. Each compiled with 0.45.21. What stays in
+// the frame is fine (frame_reads_ok.lap).
+struct Node { p: *i64, v: i64, next: *Node }
+struct Arr { a: [i64; 4] }
+struct PA { p: *Arr }
+
+let gp: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn two_steps() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    gp = **ppq;
+}
+
+fn two_steps_kept() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    let x: *i64 = **ppq;
+    gp = x;
+}
+
+fn two_steps_returned() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    return **ppq;
+}
+
+fn three_steps() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    let p3: ****i64 = &ppq;
+    gp = ***p3;
+}
+
+fn two_indexes() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    gp = ppq[0][0];
+}
+
+fn field_of_field() {
+    let t: i64 = 1;
+    let a: Node;
+    let b: Node;
+    b.p = &t;
+    a.next = &b;
+    let pa: *Node = &a;
+    gp = pa.next.p;
+}
+
+fn part_of_pointer_field() -> *i64 {
+    let t: Arr;
+    let q: PA;
+    q.p = &t;
+    return &q.p.a[1];
+}
+
+fn part_through_pointer() -> *i64 {
+    let t: Arr;
+    let q: PA;
+    q.p = &t;
+    let pq: *PA = &q;
+    return &pq.p.a[1];
+}

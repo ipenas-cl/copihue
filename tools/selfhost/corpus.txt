@@ -104,6 +104,7 @@ tests/lang/frame_indirect_ok.lap
 tests/lang/frame_method_ok.lap
 tests/lang/frame_ok.lap
 tests/lang/frame_order_ok.lap
+tests/lang/frame_reads_ok.lap
 tests/lang/frame_receiver_ok.lap
 tests/lang/frame_store_ok.lap
 tests/lang/frame_targets_ok.lap

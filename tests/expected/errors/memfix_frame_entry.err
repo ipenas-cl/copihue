@@ -1,0 +1,4 @@
+tests/errors/memfix_frame_entry.lap:8:12: error: cannot return n: it holds &t (line 7), and 't' lives in this function's frame, which is gone after the return; return the value instead (the i64 itself, not its address)
+      8 |     return n;
+        |            ^
+1 error, compilation failed

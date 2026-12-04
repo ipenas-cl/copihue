@@ -1,0 +1,25 @@
+tests/errors/memfix_frame_chain.lap:21:10: error: cannot store **ppq in the global 'gp', which outlives the function: it comes from &t (line 18), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     21 |     gp = **ppq;
+        |          ^
+tests/errors/memfix_frame_chain.lap:30:10: error: cannot store x in the global 'gp', which outlives the function: it holds &t (line 26), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     30 |     gp = x;
+        |          ^
+tests/errors/memfix_frame_chain.lap:38:12: error: cannot return **ppq: it comes from &t (line 35), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn two_steps_returned(out: *i64)) and fill it
+     38 |     return **ppq;
+        |            ^
+tests/errors/memfix_frame_chain.lap:47:10: error: cannot store ***p3 in the global 'gp', which outlives the function: it comes from &t (line 43), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     47 |     gp = ***p3;
+        |          ^
+tests/errors/memfix_frame_chain.lap:55:16: error: cannot store ppq[0][0] in the global 'gp', which outlives the function: it comes from &t (line 52), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     55 |     gp = ppq[0][0];
+        |                ^
+tests/errors/memfix_frame_chain.lap:65:18: error: cannot store pa.next.p in the global 'gp', which outlives the function: it comes from &t (line 62, stored in an element or a field of 'b'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     65 |     gp = pa.next.p;
+        |                  ^
+tests/errors/memfix_frame_chain.lap:72:12: error: cannot return &q.p.a[1]: it comes from &t (line 71, stored in an element or a field of 'q'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn part_of_pointer_field(out: *i64)) and fill it
+     72 |     return &q.p.a[1];
+        |            ^
+tests/errors/memfix_frame_chain.lap:80:12: error: cannot return &pq.p.a[1]: it comes from &t (line 78, stored in an element or a field of 'q'), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn part_through_pointer(out: *i64)) and fill it
+     80 |     return &pq.p.a[1];
+        |            ^
+8 errors, compilation failed

@@ -1,0 +1,145 @@
+// What stays allowed next to the frame rules of 0.45.22, which follow what a function gives back
+// that it reads through its parameter, a read of more than one step, and a store through a pointer
+// a call gives back: a frame address read back and used inside the frame, a global's address read
+// back and kept, an integer field read next to a pointer field that holds a frame address (in one
+// step and in two), `&q.p.a[i]` of a global's array, a store through `next(&q)` into a local and
+// through `next(out)` of a global's address, an atomic load of an integer, and an integer field read
+// through a pointer whose origin the check does not follow. memfix_frame_read.lap,
+// memfix_frame_chain.lap and memfix_frame_through_call.lap have what is refused.
+// tests/memfix/kernel_frame_reads_ok.lap runs the same operations under QEMU. Each value on its line.
+struct Box { p: *i64, v: i64 }
+struct Node { p: *i64, v: i64, next: *Node }
+struct Arr { a: [i64; 4] }
+struct PA { p: *Arr }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+let ga: Arr;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn first(pp: **i64) -> *i64 {
+    return *pp;
+}
+
+fn getv(b: *Box) -> i64 {
+    return b.v;
+}
+
+fn nextv(n: *Node) -> i64 {
+    return n.next.v;
+}
+
+fn next(p: **i64) -> **i64 {
+    return p;
+}
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
+
+fn read_local() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    let x: *i64 = first(&q);
+    return *x;
+}
+
+fn read_global() -> i64 {
+    let q: *i64 = &g;
+    gp = first(&q);
+    return *gp;
+}
+
+fn int_field() -> i64 {
+    let t: i64 = 3;
+    let s: Box;
+    s.p = &t;
+    s.v = 4;
+    gx = getv(&s);
+    return gx;
+}
+
+fn int_field_two_steps() -> i64 {
+    let a: Node;
+    let b: Node;
+    b.v = 6;
+    a.next = &b;
+    b.next = &a;
+    gx = nextv(&a);
+    return gx;
+}
+
+fn two_steps_local() -> i64 {
+    let t: i64 = 7;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    let x: *i64 = **ppq;
+    return *x;
+}
+
+fn pointer_field_global() -> i64 {
+    let a: Node;
+    let b: Node;
+    b.p = &g;
+    a.next = &b;
+    let pa: *Node = &a;
+    gp = pa.next.p;
+    return *gp + 1;
+}
+
+fn part_of_global() -> *i64 {
+    let q: PA;
+    q.p = &ga;
+    return &q.p.a[1];
+}
+
+fn store_local() -> i64 {
+    let t: i64 = 8;
+    let q: *i64 = &g;
+    set(next(&q), &t);
+    return *q;
+}
+
+fn fill(out: **i64) {
+    set(next(out), &g);
+}
+
+fn atomic_int() -> i64 {
+    let n: i64 = 9;
+    return atomic_load_acquire(&n as *volatile i64);
+}
+
+fn unknown_int() -> i64 {
+    let t: i64 = 1;
+    let a: Node;
+    a.p = &t;
+    a.v = 2;
+    let pa: *Node = &a;
+    let pn: *Node = (pa as i64 * 1) as *Node;
+    return pn.v + *a.p;
+}
+
+fn main() -> i32 {
+    let o: *i64 = 0;
+    ga.a[1] = 11;
+    show(read_local());             // 5
+    show(read_global());            // 40
+    show(int_field());              // 4
+    show(int_field_two_steps());    // 6
+    show(two_steps_local());        // 7
+    show(pointer_field_global());   // 41
+    show(*part_of_global());        // 11
+    show(store_local());            // 8
+    fill(&o);
+    show(*o);                       // 40
+    show(atomic_int());             // 9
+    show(unknown_int());            // 3
+    return 0;
+}

@@ -1,0 +1,215 @@
+// Flat kernel at 0x8000 for QEMU (0.45.22), with and without --checked: the operations of
+// tests/lang/frame_reads_ok.lap, which stay allowed next to the frame rules of 0.45.22: a frame
+// address a function reads back and gives, used inside the frame; a global's address read back and
+// kept; an integer field read next to a pointer field that holds a frame address, in one step and
+// in two; `&q.p.a[i]` of a global's array; a store through `next(&q)` into a local and through
+// `next(out)` of a global's address; an atomic load of an integer; and an integer field read
+// through a pointer whose origin the check does not follow. COM1 says MEMOK, or FAIL and the number
+// of the first check that failed.
+struct Box { p: *i64, v: i64 }
+struct Node { p: *i64, v: i64, next: *Node }
+struct Arr { a: [i64; 4] }
+struct PA { p: *Arr }
+
+let bad: i64 = 0;
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+let ga: Arr;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn first(pp: **i64) -> *i64 {
+    return *pp;
+}
+
+fn getv(b: *Box) -> i64 {
+    return b.v;
+}
+
+fn nextv(n: *Node) -> i64 {
+    return n.next.v;
+}
+
+fn next(p: **i64) -> **i64 {
+    return p;
+}
+
+fn set(pp: **i64, v: *i64) {
+    *pp = v;
+}
+
+fn read_local() -> i64 {
+    let t: i64 = 5;
+    let q: *i64 = &t;
+    let x: *i64 = first(&q);
+    return *x;
+}
+
+fn read_global() -> i64 {
+    let q: *i64 = &g;
+    gp = first(&q);
+    return *gp;
+}
+
+fn int_field() -> i64 {
+    let t: i64 = 3;
+    let s: Box;
+    s.p = &t;
+    s.v = 4;
+    gx = getv(&s);
+    return gx;
+}
+
+fn int_field_two_steps() -> i64 {
+    let a: Node;
+    let b: Node;
+    b.v = 6;
+    a.next = &b;
+    b.next = &a;
+    gx = nextv(&a);
+    return gx;
+}
+
+fn two_steps_local() -> i64 {
+    let t: i64 = 7;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let ppq: ***i64 = &pq;
+    let x: *i64 = **ppq;
+    return *x;
+}
+
+fn pointer_field_global() -> i64 {
+    let a: Node;
+    let b: Node;
+    b.p = &g;
+    a.next = &b;
+    let pa: *Node = &a;
+    gp = pa.next.p;
+    return *gp + 1;
+}
+
+fn part_of_global() -> *i64 {
+    let q: PA;
+    q.p = &ga;
+    return &q.p.a[1];
+}
+
+fn store_local() -> i64 {
+    let t: i64 = 8;
+    let q: *i64 = &g;
+    set(next(&q), &t);
+    return *q;
+}
+
+fn fill(out: **i64) {
+    set(next(out), &g);
+}
+
+fn atomic_int() -> i64 {
+    let n: i64 = 9;
+    return atomic_load_acquire(&n as *volatile i64);
+}
+
+fn unknown_int() -> i64 {
+    let t: i64 = 1;
+    let a: Node;
+    a.p = &t;
+    a.v = 2;
+    let pa: *Node = &a;
+    let pn: *Node = (pa as i64 * 1) as *Node;
+    return pn.v + *a.p;
+}
+
+fn kmain() -> i64 {
+    let o: *i64 = 0;
+    ga.a[1] = 11;
+    check(1, read_local() == 5);
+    check(2, read_global() == 40);
+    check(3, int_field() == 4);
+    check(4, int_field_two_steps() == 6);
+    check(5, two_steps_local() == 7);
+    check(6, pointer_field_global() == 41);
+    check(7, *part_of_global() == 11);
+    check(8, store_local() == 8);
+    fill(&o);
+    check(9, *o == 40);
+    check(10, atomic_int() == 9);
+    check(11, unknown_int() == 3);
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

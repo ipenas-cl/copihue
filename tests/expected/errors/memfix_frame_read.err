@@ -1,0 +1,43 @@
+tests/errors/memfix_frame_read.lap:73:10: error: cannot store first(...) in the global 'gp', which outlives the function: it comes from &t (line 72, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     73 |     gp = first(pq);
+        |          ^
+tests/errors/memfix_frame_read.lap:79:12: error: cannot return first(...): it comes from &t (line 78), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn read_returned(out: *i64)) and fill it
+     79 |     return first(&q);
+        |            ^
+tests/errors/memfix_frame_read.lap:86:10: error: cannot store x in the global 'gp', which outlives the function: it holds &t (line 84), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     86 |     gp = x;
+        |          ^
+tests/errors/memfix_frame_read.lap:93:10: error: cannot store second(...) in the global 'gp', which outlives the function: it comes from &t (line 91), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     93 |     gp = second(&pq);
+        |          ^
+tests/errors/memfix_frame_read.lap:100:10: error: cannot store getp(...) in the global 'gp', which outlives the function: it comes from &t (line 99, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    100 |     gp = getp(&s);
+        |          ^
+tests/errors/memfix_frame_read.lap:109:10: error: cannot store nextp(...) in the global 'gp', which outlives the function: it comes from &t (line 107, stored in an element or a field of 'b'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    109 |     gp = nextp(&a);
+        |          ^
+tests/errors/memfix_frame_read.lap:117:10: error: cannot store at(...) in the global 'gp', which outlives the function: it comes from &t (line 115, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    117 |     gp = at(a, 0);
+        |          ^
+tests/errors/memfix_frame_read.lap:125:10: error: cannot store firsti(...) in the global 'gx', which outlives the function: it comes from &t (line 124, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    125 |     gx = firsti(&n);
+        |          ^
+tests/errors/memfix_frame_read.lap:131:10: error: cannot store firstg(...) in the global 'gp', which outlives the function: it comes from &t (line 130), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    131 |     gp = firstg(&q);
+        |          ^
+tests/errors/memfix_frame_read.lap:139:13: error: cannot store ps.ptr(...) in the global 'gp', which outlives the function: it comes from &t (line 137, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    139 |     gp = ps.ptr();
+        |             ^
+tests/errors/memfix_frame_read.lap:145:10: error: cannot store atomic_load_acquire(...) in the global 'gx', which outlives the function: it comes from &t (line 144), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    145 |     gx = atomic_load_acquire(&n as *volatile i64);
+        |          ^
+tests/errors/memfix_frame_read.lap:150:12: error: cannot return either(...): it comes from &t (line 150), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn either_second(out: *i64)) and fill it
+    150 |     return either(pg, &t);
+        |            ^
+tests/errors/memfix_frame_read.lap:157:10: error: cannot store *pp in the global 'gp', which outlives the function: it comes from &t (line 155), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    157 |     gp = *pp;
+        |          ^
+tests/errors/memfix_frame_read.lap:163:10: error: cannot store first(...) in the global 'gp', which outlives the function: it comes from &t (line 162), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    163 |     gp = first(hidden(&q));
+        |          ^
+14 errors, compilation failed

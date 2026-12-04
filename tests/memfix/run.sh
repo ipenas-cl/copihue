@@ -110,6 +110,11 @@
 #    checks): a store through a pointer that sets only its own target, a frame address kept in a
 #    part of a local array or struct and used in the frame, integer fields read next to a pointer
 #    field that holds one, and `&q.a[i]` of a pointer from the caller.
+#    tests/memfix/kernel_frame_reads_ok.lap (0.45.22, with and without --checked) runs what stays
+#    allowed next to the rules of 0.45.22: what a function reads back through its parameter used
+#    inside the frame or kept when it is a global's address, integer fields read next to a pointer
+#    field in one step and in two, `&q.p.a[i]` of a global's array, a store through a pointer a call
+#    gives back, an atomic load of an integer, and a read through a pointer not followed.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -209,7 +214,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_expr_stmt.lap tests/memfix/kernel_frame_calls_ok.lap \
          tests/memfix/kernel_frame_method_ok.lap tests/memfix/kernel_frame_order_ok.lap \
          tests/memfix/kernel_frame_written_ok.lap tests/memfix/kernel_frame_indirect_ok.lap \
-         tests/memfix/kernel_frame_receiver_ok.lap tests/memfix/kernel_frame_targets_ok.lap; do
+         tests/memfix/kernel_frame_receiver_ok.lap tests/memfix/kernel_frame_targets_ok.lap \
+         tests/memfix/kernel_frame_reads_ok.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -302,7 +308,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_frame_receiver_ok.lap -O0" "kernel_frame_receiver_ok.lap -O2" \
               "kernel_frame_receiver_ok.lap -O0 --checked" "kernel_frame_receiver_ok.lap -O2 --checked" \
               "kernel_frame_targets_ok.lap -O0" "kernel_frame_targets_ok.lap -O2" \
-              "kernel_frame_targets_ok.lap -O0 --checked" "kernel_frame_targets_ok.lap -O2 --checked"; do
+              "kernel_frame_targets_ok.lap -O0 --checked" "kernel_frame_targets_ok.lap -O2 --checked" \
+              "kernel_frame_reads_ok.lap -O0" "kernel_frame_reads_ok.lap -O2" \
+              "kernel_frame_reads_ok.lap -O0 --checked" "kernel_frame_reads_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
