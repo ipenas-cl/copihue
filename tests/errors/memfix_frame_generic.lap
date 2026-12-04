@@ -1,0 +1,84 @@
+// A frame address passed to a generic function that keeps it past the call, stores it, or gives it
+// back (0.45.19, hallazgo 88). The template has a summary, which stands for every copy (each copy
+// gets its own when it is made), and a method called on a type parameter counts as every impl by
+// that name. With 0.45.18 each compiled; `q - k` with `let k: i64` compiled too (an offset declared
+// by a `let` was not seen as an integer). A generic that only reads what it gets is fine
+// (frame_method_ok.lap).
+let gp: *i64 = 0;
+
+trait Keep { fn keep(a: Self, p: *i64) -> i64 }
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn inferred() -> i64 {
+    let t: i64 = 1;
+    return keepg(2, &t);
+}
+
+fn explicit() -> i64 {
+    let t: i64 = 1;
+    return keepg<i64>(2, &t);
+}
+
+fn given_back() -> *i64 {
+    let t: i64 = 1;
+    return id(&t);
+}
+
+fn given_back_var() -> *i64 {
+    let t: i64 = 1;
+    let q = id(&t);
+    return q;
+}
+
+fn stored_in_global() {
+    let t: i64 = 1;
+    put(&gp, &t);
+}
+
+fn bound_method() -> i64 {
+    let t: i64 = 1;
+    return hold(2, &t);
+}
+
+fn offset_param() -> *i64 {
+    let a: [i64; 4];
+    return back(&a[2], 1);
+}
+
+fn offset_let() -> *i64 {
+    let a: [i64; 4];
+    let k: i64 = 1;
+    let q: *i64 = &a[2];
+    return q - k;
+}
+
+fn keepg<T>(x: T, p: *i64) -> T {
+    gp = p;
+    return x;
+}
+
+fn id<T>(x: T) -> T {
+    return x;
+}
+
+fn put<T>(a: *T, b: T) {
+    *a = b;
+}
+
+fn hold<T: Keep>(a: T, p: *i64) -> i64 {
+    return a.keep(p);
+}
+
+fn back<T>(p: *i64, k: T) -> *i64 {
+    return p - k;
+}

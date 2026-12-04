@@ -1,0 +1,19 @@
+tests/errors/memfix_frame_through.lap:18:15: error: cannot pass &t to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
+     18 |     link(out, &t);
+        |               ^
+tests/errors/memfix_frame_through.lap:23:14: error: cannot pass &t to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the global 'gn', which outlives the function: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
+     23 |     link(gn, &t);
+        |              ^
+tests/errors/memfix_frame_through.lap:28:14: error: cannot pass &t to 'set', which stores its parameter 'b' through its parameter 'a', so it would be stored in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'set' copy the value instead of the pointer
+     28 |     set(&gp, &t);
+        |              ^
+tests/errors/memfix_frame_through.lap:34:13: error: cannot pass &t to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through 'o', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
+     34 |     link(o, &t);
+        |             ^
+tests/errors/memfix_frame_through.lap:39:15: error: cannot pass &t to 'hold', which stores its parameter 'b' through its parameter 'out', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'hold' copy the value instead of the pointer
+     39 |     hold(out, &t);
+        |               ^
+tests/errors/memfix_frame_through.lap:45:15: error: cannot pass q to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the parameter 'out', whose memory the caller keeps: it holds &t (line 44), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
+     45 |     link(out, q);
+        |               ^
+6 errors, compilation failed

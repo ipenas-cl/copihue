@@ -1,0 +1,25 @@
+tests/errors/memfix_frame_generic.lap:24:21: error: cannot pass &t to 'keepg', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepg' copy the value instead of the pointer
+     24 |     return keepg(2, &t);
+        |                     ^
+tests/errors/memfix_frame_generic.lap:29:26: error: cannot pass &t to 'keepg', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepg' copy the value instead of the pointer
+     29 |     return keepg<i64>(2, &t);
+        |                          ^
+tests/errors/memfix_frame_generic.lap:34:12: error: cannot return id(...): it comes from &t (line 34), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn given_back(out: *i64)) and fill it
+     34 |     return id(&t);
+        |            ^
+tests/errors/memfix_frame_generic.lap:40:12: error: cannot return q: it holds &t (line 39), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn given_back_var(out: *i64)) and fill it
+     40 |     return q;
+        |            ^
+tests/errors/memfix_frame_generic.lap:45:14: error: cannot pass &t to 'put', which stores its parameter 'b' through its parameter 'a', so it would be stored in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'put' copy the value instead of the pointer
+     45 |     put(&gp, &t);
+        |              ^
+tests/errors/memfix_frame_generic.lap:50:20: error: cannot pass &t to 'hold', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'hold' copy the value instead of the pointer
+     50 |     return hold(2, &t);
+        |                    ^
+tests/errors/memfix_frame_generic.lap:55:12: error: cannot return back(...): it comes from &a[2] (line 55), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn offset_param(out: *i64)) and fill it
+     55 |     return back(&a[2], 1);
+        |            ^
+tests/errors/memfix_frame_generic.lap:62:16: error: cannot return q - k: it comes from &a[2] (line 61), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn offset_let(out: *i64)) and fill it
+     62 |     return q - k;
+        |                ^
+8 errors, compilation failed
