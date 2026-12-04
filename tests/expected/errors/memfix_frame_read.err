@@ -4,7 +4,7 @@ tests/errors/memfix_frame_read.lap:73:10: error: cannot store first(...) in the 
 tests/errors/memfix_frame_read.lap:79:12: error: cannot return first(...): it comes from &t (line 78), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn read_returned(out: *i64)) and fill it
      79 |     return first(&q);
         |            ^
-tests/errors/memfix_frame_read.lap:86:10: error: cannot store x in the global 'gp', which outlives the function: it holds &t (line 84), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_read.lap:86:10: error: cannot store x in the global 'gp', which outlives the function: it holds &t (line 84), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      86 |     gp = x;
         |          ^
 tests/errors/memfix_frame_read.lap:93:10: error: cannot store second(...) in the global 'gp', which outlives the function: it comes from &t (line 91), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory

@@ -81,16 +81,16 @@ static void report_nasm_failure(const char* otherwise) {
         fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed%s\n", otherwise);
 }
 
-static void print_source_line(int line, int col) {
+static void print_source_line(FILE* out, int line, int col) {
     if (!g_src_text || line <= 0) return;
     const char* p = g_src_text;
     for (int l = 1; l < line && *p; p++) if (*p == '\n') l++;
     const char* e = p;
     while (*e && *e != '\n') e++;
-    fprintf(stderr, "  %5d | %.*s\n", line, (int)(e - p), p);
-    fprintf(stderr, "        | ");
-    for (int i = 1; i < col; i++) fputc(p[i - 1] == '\t' ? '\t' : ' ', stderr);
-    fprintf(stderr, "^\n");
+    fprintf(out, "  %5d | %.*s\n", line, (int)(e - p), p);
+    fprintf(out, "        | ");
+    for (int i = 1; i < col; i++) fputc(p[i - 1] == '\t' ? '\t' : ' ', out);
+    fprintf(out, "^\n");
 }
 
 #define MAX_LOADED 64
@@ -314,7 +314,7 @@ static char* demangle_disp(const char* m);
 // 0.45.13): shapes::Rect for the link name shapes__Rect, Box2<i64> for the
 // generic instance Box2$1$i64, shapes::Pair<shapes::Rect> for both. A word
 // with a `$` that is not an instance (a method symbol) is left as it is.
-static void print_message_names(const char* msg) {
+static void print_message_names(FILE* out, const char* msg) {
     const char* p = msg;
     while (*p) {
         const char* w = p;
@@ -322,21 +322,67 @@ static void print_message_names(const char* msg) {
         char* word;
         char* shown;
         if (!isalpha((unsigned char)*p) && *p != '_') {
-            fputc(*p++, stderr);
+            fputc(*p++, out);
             continue;
         }
         while (isalnum((unsigned char)*p) || *p == '_' || *p == '$') p++;
         d = memchr(w, '$', (size_t)(p - w));
         if (d && !(d + 1 < p && isdigit((unsigned char)d[1]))) {
-            fwrite(w, 1, (size_t)(p - w), stderr);
+            fwrite(w, 1, (size_t)(p - w), out);
             continue;
         }
         word = strndup(w, (size_t)(p - w));
         shown = demangle_disp(word);
-        fputs(shown, stderr);
+        fputs(shown, out);
         free(shown);
         free(word);
     }
+}
+
+// The errors of the function being generated (0.45.30). Its checks that walk
+// the whole body (where a frame address goes, ...) run before its code, so
+// what they found further down came out first; held, they are printed when
+// the function is done, by file (in the order each first came), line, column.
+typedef struct { const char* file; int file_rank, line, col, seq; char* text; } HeldDiag;
+static HeldDiag* g_held = NULL;
+static int g_nheld = 0, g_held_cap = 0, g_holding = 0;
+
+static void diag_hold(void) {
+    g_holding = 1;
+}
+
+static int held_diag_order(const void* a, const void* b) {
+    const HeldDiag* x = a;
+    const HeldDiag* y = b;
+    if (x->file_rank != y->file_rank) return x->file_rank - y->file_rank;
+    if (x->line != y->line) return x->line - y->line;
+    if (x->col != y->col) return x->col - y->col;
+    return x->seq - y->seq;
+}
+
+static void diag_release(void) {
+    qsort(g_held, (size_t)g_nheld, sizeof *g_held, held_diag_order);
+    for (int i = 0; i < g_nheld; i++) {
+        fputs(g_held[i].text, stderr);
+        free(g_held[i].text);
+    }
+    g_nheld = 0;
+    g_holding = 0;
+}
+
+// Keeps text, an error at line:col of file, for diag_release.
+static void hold_diag(const char* file, int line, int col, char* text) {
+    int rank = -1, files = 0;
+    for (int i = 0; i < g_nheld; i++) {
+        if (g_held[i].file == file) rank = g_held[i].file_rank;
+        if (g_held[i].file_rank >= files) files = g_held[i].file_rank + 1;
+    }
+    if (g_nheld == g_held_cap) {
+        g_held_cap = g_held_cap ? g_held_cap * 2 : 16;
+        g_held = realloc(g_held, sizeof *g_held * (size_t)g_held_cap);
+    }
+    g_held[g_nheld] = (HeldDiag){ file, rank >= 0 ? rank : files, line, col, g_nheld, text };
+    g_nheld++;
 }
 
 // Report an error at line:col. A file that declared `module` prints
@@ -345,9 +391,13 @@ void diag_error(int line, int col, const char* fmt, ...) {
     va_list ap, copy;
     const char* mod = module_file(g_src_file);
     char* msg;
+    char* held = NULL;
+    size_t held_len = 0;
+    FILE* out = g_holding ? open_memstream(&held, &held_len) : stderr;
     int n;
-    if (mod) fprintf(stderr, "%s:%s:%d:%d: error: ", mod, g_src_file, line, col);
-    else fprintf(stderr, "%s:%d:%d: error: ", g_src_file, line, col);
+    if (!out) out = stderr;
+    if (mod) fprintf(out, "%s:%s:%d:%d: error: ", mod, g_src_file, line, col);
+    else fprintf(out, "%s:%d:%d: error: ", g_src_file, line, col);
     va_start(ap, fmt);
     va_copy(copy, ap);
     n = vsnprintf(NULL, 0, fmt, copy);
@@ -355,10 +405,14 @@ void diag_error(int line, int col, const char* fmt, ...) {
     msg = malloc((size_t)(n > 0 ? n : 0) + 1);
     vsnprintf(msg, (size_t)(n > 0 ? n : 0) + 1, fmt, ap);
     va_end(ap);
-    print_message_names(msg);
+    print_message_names(out, msg);
     free(msg);
-    fputc('\n', stderr);
-    print_source_line(line, col);
+    fputc('\n', out);
+    print_source_line(out, line, col);
+    if (out != stderr) {
+        fclose(out);
+        hold_diag(g_src_file, line, col, held);
+    }
     g_error_count++;
 }
 
@@ -1812,7 +1866,7 @@ Tok lex_tok(Lex* l) {
         if (peek(l) == '\\') adv(l);
         adv(l);
         if (peek(l) != '\'') {
-            fprintf(stderr, "%s:%d:%d: error: unterminated character literal\n", g_src_file, tok_line, tok_col); print_source_line(tok_line, tok_col);
+            fprintf(stderr, "%s:%d:%d: error: unterminated character literal\n", g_src_file, tok_line, tok_col); print_source_line(stderr, tok_line, tok_col);
             exit(1);
         }
         adv(l);
@@ -1824,7 +1878,7 @@ Tok lex_tok(Lex* l) {
             adv(l);
         }
         if (peek(l) != '"') {
-            fprintf(stderr, "%s:%d:%d: error: unterminated string literal\n", g_src_file, tok_line, tok_col); print_source_line(tok_line, tok_col);
+            fprintf(stderr, "%s:%d:%d: error: unterminated string literal\n", g_src_file, tok_line, tok_col); print_source_line(stderr, tok_line, tok_col);
             exit(1);
         }
         adv(l);  // Consume closing quote
@@ -1875,7 +1929,7 @@ Tok lex_tok(Lex* l) {
     if (c == '-' && peek(l) == '>') { adv(l); return (Tok){T_ARROW, st, 2, tok_line, tok_col}; }
     if (c == '-') return (Tok){T_MINUS, st, 1, tok_line, tok_col};
 
-    fprintf(stderr, "%s:%d:%d: error: unexpected character '%c'\n", g_src_file, tok_line, tok_col, c); print_source_line(tok_line, tok_col);
+    fprintf(stderr, "%s:%d:%d: error: unexpected character '%c'\n", g_src_file, tok_line, tok_col, c); print_source_line(stderr, tok_line, tok_col);
     exit(1);
 }
 
@@ -24393,7 +24447,8 @@ typedef struct {
 // (holds), the parameter or the global whose memory it points into (from),
 // and, for a summary (frame_summary), the parameters whose pointers it holds.
 // ordered: known from the last assignment before that point (0.45.19), not
-// from every assignment of the function. written: holds came from a store
+// from every assignment of the function, or since 0.45.30 from the only one
+// (frame_set_once). written: holds came from a store
 // through a pointer (0.45.20); part: from a store into an element or a field
 // of that local array or struct (0.45.21). reads, for a summary (0.45.22):
 // what it may hold that was read through a parameter's pointer (FrameRead).
@@ -24473,6 +24528,8 @@ typedef struct {
     int stored;        // a store through a pointer or into one of its parts sets it (0.45.21)
     int last_set;      // its latest FrameSet, -1 for none; FrameSet.prev chains the others
     int nsets;         // over FRAME_ORDER_SETS: its order is not followed (bounds the cost)
+    int nsetters;      // statements that assign it or store into it or its parts, for a message (0.45.30)
+    FramePos set_at;   // the last of them (frame_note_setter)
     char* type;        // its type for a method call, mangled (frame_decl_type); NULL if not known
     FrameTargets to;
     int ints;          // a struct's integer fields: what they may hold, apart (0.45.21); -1 for none
@@ -24574,8 +24631,9 @@ typedef struct {
 // call. indirect: the function keeps param only by passing it to a call
 // through a function pointer (0.45.21, AstNode.keeps_indirect). read: what it
 // keeps or stores is a value it reads through param, not param itself
-// (0.45.23, AstNode.keeps_read, AstNode.stores_read).
-typedef struct { const char* fn; const char* param; const char* by; int indirect; int read; int has_asm; } FrameCall;
+// (0.45.23, AstNode.keeps_read, AstNode.stores_read). ints: it keeps only the
+// integer fields of the struct param (0.45.30, for the message).
+typedef struct { const char* fn; const char* param; const char* by; int indirect; int read; int has_asm; int ints; } FrameCall;
 
 // `return q`, a store of q into a place that outlives the frame, or q passed
 // to a function that keeps it: reported once the whole function is read, since
@@ -25426,12 +25484,30 @@ static void merge_frame_value(FrameScan* fs, int v, AstNode* e, FrameStoreKind k
     }
 }
 
+static int same_frame_pos(const FramePos* a, const FramePos* b) {
+    if (a->depth != b->depth) return 0;
+    for (int d = 0; d < a->depth; d++)
+        if (a->block[d] != b->block[d] || a->index[d] != b->index[d]) return 0;
+    return 1;
+}
+
+// The statement where the walk is assigns or stores into variable v
+// (FrameVar.nsetters, 0.45.30); a `let` that is both, or a literal that sets
+// two parts, counts once.
+static void frame_note_setter(FrameScan* fs, int v) {
+    FrameVar* var = &fs->vars[v];
+    if (var->nsetters && same_frame_pos(&var->set_at, &fs->pos)) return;
+    var->set_at = fs->pos;
+    var->nsetters++;
+}
+
 // The assignment n of v, with what it gives v (flow): for the value v has
 // anywhere (merge_frame_flow), and, as a FrameSet, for its order.
 static void record_flow(FrameScan* fs, AstNode* n, int v, FrameFlow f) {
     FrameSet* s;
     int d = fs->pos.depth - 1;
     if (v < 0) return;
+    if (n->type != AST_LET || n->child_count > 0) frame_note_setter(fs, v);   // `let s: T;` writes no value
     merge_frame_flow(fs, v, f);
     fs->sets = safe_realloc(fs->sets, sizeof(FrameSet) * (size_t)(fs->nsets + 1));
     s = &fs->sets[fs->nsets++];
@@ -25526,6 +25602,7 @@ static void add_frame_write(FrameScan* fs, int into, int via, FrameStoreKind kin
     w->into = into;
     w->via = via;
     w->kind = kind;
+    if (into >= 0) frame_note_setter(fs, into);
 }
 
 // The store of s (frame_stored) into the variable into, or where the pointer
@@ -25763,13 +25840,25 @@ static FrameVal frame_set_value(FrameScan* fs, int i) {
     return val;
 }
 
+// 1 if one statement at most assigns or stores into v (0.45.30): what any
+// assignment gives it is then that one, and a message has no order to speak
+// of (frame_reason). The integer fields of a struct count the statements of
+// the struct. When the address is taken, a store through a pointer, which is
+// not counted, may set it too.
+static int frame_set_once(FrameScan* fs, int v) {
+    int owner = v;
+    for (int s = 0; s < fs->nvars; s++)
+        if (fs->vars[s].ints == v) owner = s;
+    return !fs->vars[v].aliased && !fs->vars[owner].aliased && fs->vars[owner].nsetters <= 1;
+}
+
 // What v may hold at pos: what its last assignment before pos gave it
 // (frame_last_set), else what any assignment of the function gives it.
 static FrameVal frame_value(FrameScan* fs, int v, const FramePos* pos) {
     int i = frame_last_set(fs, v, pos);
     FrameVal val = fs->vars[v].any;
     if (i >= 0) return frame_set_value(fs, i);
-    val.ordered = 0;
+    val.ordered = frame_set_once(fs, v);
     return val;
 }
 
@@ -25889,10 +25978,17 @@ static void frame_place_text(char* where, int len, FrameExitKind kind, const cha
 }
 
 // What the function of call keeps or stores, as a message says it: its
-// parameter, or since 0.45.23 what it reads through it (FrameCall.read). fix:
-// how the caller avoids it, for the argument what.
+// parameter, since 0.45.23 what it reads through it (FrameCall.read), since
+// 0.45.30 the integer fields of it (FrameCall.ints). fix: how the caller
+// avoids it, for the argument what.
 static void frame_call_text(const FrameCall* call, const char* what, char* kept, int klen, char* fix, int flen) {
     int shown = (int)strcspn(call->fn, "$");
+    if (call->ints) {
+        snprintf(kept, klen, "the integer fields of its parameter '%s'", call->param);
+        snprintf(fix, flen, "keep in the integer fields of %s a number, or the address of a global or of heap memory",
+                 what);
+        return;
+    }
     if (!call->read) {
         snprintf(kept, klen, "its parameter '%s'", call->param);
         snprintf(fix, flen, "pass the address of a global or of heap memory, or make '%.*s' copy the value instead of "
@@ -26459,8 +26555,8 @@ static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, FrameChecked
     for (int j = 0; j < n->child_count && j < 64 && j + 1 < fn->child_count; j++) {
         int indirect = !has_asm && frame_arg_part(fn->keeps_indirect, j);
         int part = frame_arg_part(fn->keeps, j);
-        FrameCall call = { n->name, fn->children[j]->name, NULL, indirect, 0, has_asm };
-        FrameCall read = { n->name, fn->children[j]->name, NULL, 0, 1, has_asm };
+        FrameCall call = { n->name, fn->children[j]->name, NULL, indirect, 0, has_asm, part == 2 };
+        FrameCall read = { n->name, fn->children[j]->name, NULL, 0, 1, has_asm, 0 };
         int kinds = frame_new_reads(fn->keeps_read, j, &done->kept_read[j]);
         if (has_asm && frame_address(fs, n->children[j])) kinds = 0;  // the address itself is refused below
         if (kinds)
@@ -26534,8 +26630,8 @@ static int check_frame_stored(FrameScan* fs, AstNode* n, AstNode* fn, FrameCheck
     int np = n->child_count < fn->child_count - 1 ? n->child_count : fn->child_count - 1;
     for (int i = 0; fn->stores && i < np && i < 64; i++) {
         for (int j = 0; j < np && j < 64; j++) {
-            FrameCall call = { n->name, fn->children[j]->name, fn->children[i]->name, 0, 0, 0 };
-            FrameCall read = { n->name, fn->children[j]->name, fn->children[i]->name, 0, 1, 0 };
+            FrameCall call = { n->name, fn->children[j]->name, fn->children[i]->name, 0, 0, 0, 0 };
+            FrameCall read = { n->name, fn->children[j]->name, fn->children[i]->name, 0, 1, 0, 0 };
             FrameStoreKind sets = (fn->stores_ints[i] >> j) & 1 ? STORE_WHOLE : STORE_POINTERS;
             int kinds = frame_new_reads(fn->stores_read[i], j, &done->stored_read[i][j]);
             if (kinds) refused |= check_frame_arg_store(fs, n, i, n->children[j], kinds, &read, sets);
@@ -26561,7 +26657,7 @@ static int atomic_stored_arg(AstNode* n) {
 // that runs is not known here, so it may keep any of them past the call
 // (FrameCall.param NULL). 1 if refused.
 static int check_frame_indirect(FrameScan* fs, AstNode* n) {
-    FrameCall call = { n->name, NULL, NULL, 0, 0, 0 };
+    FrameCall call = { n->name, NULL, NULL, 0, 0, 0, 0 };
     int refused = 0;
     for (int j = 0; j < n->child_count; j++)
         refused |= check_frame_exit(fs, frame_going(fs, n->children[j]), EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
@@ -27221,7 +27317,16 @@ static void check_entry_addresses(Codegen* cg, AstNode* fn) {
     free(s.holds);
 }
 
+static void gen_func_body(Codegen* cg, AstNode* n);
+
+// One function: its code, then its errors in the order of the source (diag_hold).
 void gen_func(Codegen* cg, AstNode* n) {
+    diag_hold();
+    gen_func_body(cg, n);
+    diag_release();
+}
+
+static void gen_func_body(Codegen* cg, AstNode* n) {
     g_tail_acc = 0;
     g_tail_nparam = 0;
     g_eret_off = 0;
@@ -30031,17 +30136,21 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
             goto done;
         }
         if (image_len > AXE2_LIMIT) {
-            fprintf(stderr, COMPILER_BIN ": error: --axe2: the image is %zu bytes (%llu pages); the limit is %llu bytes (16 pages)\n",
+            fprintf(stderr, COMPILER_BIN ": error: --axe2: the image is %zu bytes (%llu pages); the limit is %llu bytes (16 pages); "
+                    "drop an align(4096) that does not need a page of its own, make the code or the data smaller, "
+                    "or split the program\n",
                     image_len, (image_len + AXE2_PAGE - 1) / AXE2_PAGE, AXE2_LIMIT);
             goto done;
         }
         if (mem_size > AXE2_LIMIT) {
-            fprintf(stderr, COMPILER_BIN ": error: --axe2: the image with its bss is %llu bytes (%llu pages); the limit is %llu bytes (16 pages)\n",
+            fprintf(stderr, COMPILER_BIN ": error: --axe2: the image with its bss is %llu bytes (%llu pages); the limit is %llu bytes (16 pages); "
+                    "make the globals without an initializer smaller, or split the program\n",
                     mem_size, (mem_size + AXE2_PAGE - 1) / AXE2_PAGE, AXE2_LIMIT);
             goto done;
         }
         if (!has_entry || entry < origin || entry >= origin + text_len) {
-            fprintf(stderr, COMPILER_BIN ": error: --axe2: the entry point _start (0x%llx) is outside the text (0x%llx to 0x%llx)\n",
+            fprintf(stderr, COMPILER_BIN ": error: --axe2: the entry point _start (0x%llx) is outside the text (0x%llx to 0x%llx); "
+                    "move fn _start to .text (out of its section block)\n",
                     entry, origin, origin + text_len);
             goto done;
         }
@@ -30052,17 +30161,20 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
             goto done;
         }
         if (image_len > AXE1_PAYLOAD_MAX) {
-            fprintf(stderr, COMPILER_BIN ": error: --axe1: the image is %zu bytes; an AXE1 program is one page, at most %llu bytes after the 16-byte header (text %llu, data %llu); use --axe2 for more\n",
+            fprintf(stderr, COMPILER_BIN ": error: --axe1: the image is %zu bytes; an AXE1 program is one page, at most %llu bytes after the 16-byte header (text %llu, data %llu); "
+                    "drop an align(4096), make the code or the data smaller, or use --axe2 for more\n",
                     image_len, AXE1_PAYLOAD_MAX, text_len, data_len);
             goto done;
         }
         if (mem_size > AXE2_PAGE) {
-            fprintf(stderr, COMPILER_BIN ": error: --axe1: the image with its bss is %llu bytes; an AXE1 program is one page of %llu bytes; use --axe2 for more\n",
+            fprintf(stderr, COMPILER_BIN ": error: --axe1: the image with its bss is %llu bytes; an AXE1 program is one page of %llu bytes; "
+                    "make the globals without an initializer smaller, or use --axe2 for more\n",
                     mem_size, AXE2_PAGE);
             goto done;
         }
         if (!has_entry || entry < origin || entry >= origin + text_len) {
-            fprintf(stderr, COMPILER_BIN ": error: --axe1: the entry point _start (0x%llx) is outside the text (0x%llx to 0x%llx)\n",
+            fprintf(stderr, COMPILER_BIN ": error: --axe1: the entry point _start (0x%llx) is outside the text (0x%llx to 0x%llx); "
+                    "move fn _start to .text (out of its section block)\n",
                     entry, origin, origin + text_len);
             goto done;
         }

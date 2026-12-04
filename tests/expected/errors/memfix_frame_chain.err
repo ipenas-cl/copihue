@@ -16,7 +16,7 @@ tests/errors/memfix_frame_chain.lap:55:16: error: cannot store ppq[0][0] in the 
 tests/errors/memfix_frame_chain.lap:65:18: error: cannot store pa.next.p in the global 'gp', which outlives the function: it comes from &t (line 62, stored in an element or a field of 'b'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      65 |     gp = pa.next.p;
         |                  ^
-tests/errors/memfix_frame_chain.lap:72:12: error: cannot return &q.p.a[1]: it comes from &t (line 71, stored in an element or a field of 'q'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn part_of_pointer_field(out: *i64)) and fill it
+tests/errors/memfix_frame_chain.lap:72:12: error: cannot return &q.p.a[1]: it comes from &t (line 71, stored in an element or a field of 'q'), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn part_of_pointer_field(out: *i64)) and fill it
      72 |     return &q.p.a[1];
         |            ^
 tests/errors/memfix_frame_chain.lap:80:12: error: cannot return &pq.p.a[1]: it comes from &t (line 78, stored in an element or a field of 'q'), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn part_through_pointer(out: *i64)) and fill it

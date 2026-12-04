@@ -1,25 +1,25 @@
-tests/errors/memfix_frame_part.lap:25:11: error: cannot store a[0] in the global 'gp', which outlives the function: it comes from &t (line 24, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:25:11: error: cannot store a[0] in the global 'gp', which outlives the function: it comes from &t (line 24, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      25 |     gp = a[0];
         |           ^
-tests/errors/memfix_frame_part.lap:32:11: error: cannot store a[j] in the global 'gp', which outlives the function: it comes from &t (line 31, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:32:11: error: cannot store a[j] in the global 'gp', which outlives the function: it comes from &t (line 31, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      32 |     gp = a[j];
         |           ^
-tests/errors/memfix_frame_part.lap:39:14: error: cannot return s.p: it comes from &t (line 38, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn field(out: *i64)) and fill it
+tests/errors/memfix_frame_part.lap:39:14: error: cannot return s.p: it comes from &t (line 38, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn field(out: *i64)) and fill it
      39 |     return s.p;
         |              ^
 tests/errors/memfix_frame_part.lap:47:12: error: cannot return s: it holds &t (line 45, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); keep in 's' the value itself, or the address of a global or of heap memory
      47 |     return s;
         |            ^
-tests/errors/memfix_frame_part.lap:54:15: error: cannot store s.arr[1] in the global 'gp', which outlives the function: it comes from &t (line 53, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:54:15: error: cannot store s.arr[1] in the global 'gp', which outlives the function: it comes from &t (line 53, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      54 |     gp = s.arr[1];
         |               ^
-tests/errors/memfix_frame_part.lap:61:15: error: cannot store a[1].p in the global 'gp', which outlives the function: it comes from &t (line 60, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:61:15: error: cannot store a[1].p in the global 'gp', which outlives the function: it comes from &t (line 60, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      61 |     gp = a[1].p;
         |               ^
-tests/errors/memfix_frame_part.lap:69:10: error: cannot pass x to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 67, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+tests/errors/memfix_frame_part.lap:69:10: error: cannot pass x to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 67, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
      69 |     keep(x);
         |          ^
-tests/errors/memfix_frame_part.lap:76:14: error: cannot store s.p through the parameter 'out', whose memory the caller keeps: it comes from &t (line 75, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:76:14: error: cannot store s.p through the parameter 'out', whose memory the caller keeps: it comes from &t (line 75, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      76 |     *out = s.p;
         |              ^
 tests/errors/memfix_frame_part.lap:84:11: error: cannot store a[0] in the global 'gp', which outlives the function: it comes from &t (line 83, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
@@ -31,10 +31,10 @@ tests/errors/memfix_frame_part.lap:92:12: error: cannot store s.p in the global 
 tests/errors/memfix_frame_part.lap:99:11: error: cannot store a[0] in the global 'gp', which outlives the function: it comes from &t (line 98, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
      99 |     gp = a[0];
         |           ^
-tests/errors/memfix_frame_part.lap:105:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 104, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:105:12: error: cannot store s.p in the global 'gp', which outlives the function: it comes from &t (line 104, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     105 |     gp = s.p;
         |            ^
-tests/errors/memfix_frame_part.lap:112:10: error: cannot store s in the global 'gs', which outlives the function: it holds &t (line 111, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:112:10: error: cannot store s in the global 'gs', which outlives the function: it holds &t (line 111, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     112 |     gs = s;
         |          ^
 tests/errors/memfix_frame_part.lap:120:10: error: cannot store *pq in the global 'gp', which outlives the function: it comes from &t (line 119, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
@@ -43,10 +43,10 @@ tests/errors/memfix_frame_part.lap:120:10: error: cannot store *pq in the global
 tests/errors/memfix_frame_part.lap:128:13: error: cannot store ps.p in the global 'gp', which outlives the function: it comes from &t (line 126, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     128 |     gp = ps.p;
         |             ^
-tests/errors/memfix_frame_part.lap:139:11: error: cannot store a[2] in the global 'gp', which outlives the function: it comes from &t (line 136, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:139:11: error: cannot store a[2] in the global 'gp', which outlives the function: it comes from &t (line 136, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     139 |     gp = a[2];
         |           ^
-tests/errors/memfix_frame_part.lap:146:12: error: cannot store s.v in the global 'gn', which outlives the function: it comes from &t (line 145, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_part.lap:146:12: error: cannot store s.v in the global 'gn', which outlives the function: it comes from &t (line 145, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     146 |     gn = s.v;
         |            ^
 tests/errors/memfix_frame_part.lap:154:12: error: cannot store s.v in the global 'gn', which outlives the function: it comes from &t (line 153, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory

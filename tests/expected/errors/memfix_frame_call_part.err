@@ -1,7 +1,7 @@
-tests/errors/memfix_frame_call_part.lap:46:17: error: cannot store idb(...).p in the global 'gp', which outlives the function: it comes from &t (line 45, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_call_part.lap:46:17: error: cannot store idb(...).p in the global 'gp', which outlives the function: it comes from &t (line 45, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      46 |     gp = idb(s).p;
         |                 ^
-tests/errors/memfix_frame_call_part.lap:53:19: error: cannot return idb(...).p: it comes from &t (line 52, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn returned(out: *i64)) and fill it
+tests/errors/memfix_frame_call_part.lap:53:19: error: cannot return idb(...).p: it comes from &t (line 52, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn returned(out: *i64)) and fill it
      53 |     return idb(s).p;
         |                   ^
 tests/errors/memfix_frame_call_part.lap:58:17: error: cannot store mk(...).p in the global 'gp', which outlives the function: it comes from &t (line 58), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
@@ -28,7 +28,7 @@ tests/errors/memfix_frame_call_part.lap:89:17: error: cannot store mk(...).p in 
 tests/errors/memfix_frame_call_part.lap:94:18: error: cannot store mki(...).v in the global 'gx', which outlives the function: it comes from &t (line 94), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      94 |     gx = mki(&t).v;
         |                  ^
-tests/errors/memfix_frame_call_part.lap:100:12: error: cannot store r.v in the global 'gx', which outlives the function: it comes from &t (line 99), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_call_part.lap:100:12: error: cannot store r.v in the global 'gx', which outlives the function: it comes from &t (line 99), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     100 |     gx = r.v;
         |            ^
 11 errors, compilation failed
