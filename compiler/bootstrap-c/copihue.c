@@ -517,11 +517,13 @@ typedef struct AstNode {
     char* inst_disp;      // "max<i32>" on one monomorphized copy. NULL on the template
     int widen_bits;       // 0.42.5: arithmetic node computed at this wider width (see widen_arith)
     int widen_sg;
-    unsigned long long keeps;  // a function: bit i, it keeps parameter i's pointer past the call (frame_summary)
+    unsigned long long keeps;  // a function: bit i, it keeps parameter i's pointer past the call (frame_summary);
+                               // since 0.45.29 bit FRAME_INT_PART + i, only the integer fields of struct parameter i
     unsigned long long keeps_indirect;  // of keeps, those only passed to a call through a function pointer (0.45.21)
-    unsigned long long gives;  // a function: bit i, it may return parameter i's pointer
+    unsigned long long gives;  // a function: bit i, it may return parameter i's pointer (and FRAME_INT_PART + i, as keeps)
     unsigned long long gives_ints;  // of a struct it returns: bit i, an integer field may hold that pointer (0.45.27)
     unsigned long long gives_read[FRAME_READS];  // [FrameRead] bit i, it may return what it reads through parameter i (0.45.22)
+    unsigned long long gives_read_ints[FRAME_READS];  // of gives_read, what may be in an integer field of the struct it returns (0.45.29)
     unsigned long long* stores;  // a function: stores[i] bit j, it stores parameter j's pointer through parameter i
     unsigned long long* stores_ints;  // the same, where an integer field may be: not only a pointer field (0.45.21)
     unsigned long long keeps_read[FRAME_READS];  // [FrameRead] bit i, it may keep what it reads through parameter i (0.45.23)
@@ -24296,6 +24298,39 @@ typedef struct {
     const char* part;
 } FrameVal;
 
+// The integer fields of a struct parameter bring a bit of their own (0.45.29):
+// FRAME_INT_PART + i next to bit i, which is all of parameter i, so a summary
+// tells keeping or giving back `b.v` from keeping or giving back b. A function
+// has at most 16 parameters (gen_func refuses more), so the halves never meet;
+// a parameter past the 32nd of a refused one brings no bit.
+#define FRAME_INT_PART 32
+#define FRAME_WHOLE_PARAMS ((1ULL << FRAME_INT_PART) - 1)
+
+// The bit of parameter i in FrameVal.params: all of it, or its integer fields.
+static unsigned long long frame_param_bit(int i, int ints) {
+    if (i >= FRAME_INT_PART) return 0;
+    return 1ULL << (ints ? FRAME_INT_PART + i : i);
+}
+
+// params with the integer fields of a parameter counted as all of it: where a
+// summary does not keep them apart (a store through a parameter, a read).
+static unsigned long long frame_whole_params(unsigned long long params) {
+    return (params | (params >> FRAME_INT_PART)) & FRAME_WHOLE_PARAMS;
+}
+
+// params without the integer fields of a parameter that is there whole.
+static unsigned long long frame_params_apart(unsigned long long params) {
+    return params & ~((params & FRAME_WHOLE_PARAMS) << FRAME_INT_PART);
+}
+
+// How a summary mask has argument j: 0 not at all, 1 all of it, 2 only its
+// integer fields (FRAME_INT_PART).
+static int frame_arg_part(unsigned long long mask, int j) {
+    if (j >= FRAME_INT_PART) return 0;
+    if ((mask >> j) & 1) return 1;
+    return (mask >> (FRAME_INT_PART + j)) & 1 ? 2 : 0;
+}
+
 // The variables of the frame a pointer may point into (0.45.21): those whose
 // storage a frame address it got is in (&q, &a[i], &s.f), also through copies
 // and through what is stored in them. For an array or a struct, those its
@@ -24927,10 +24962,12 @@ static AstNode* frame_derived(FrameScan* fs, AstNode* e) {
 // by an atomic builtin that returns the value its pointer held
 // (atomic_load_*, swap, fetch_add, compare_exchange): in one step through its
 // first argument. Since 0.45.27 ints: of args, those it may give back in an
-// integer field of the struct it returns (AstNode.gives_ints).
+// integer field of the struct it returns (AstNode.gives_ints), and since
+// 0.45.29 read_ints: of read, what may be there (AstNode.gives_read_ints).
+// args and ints may have only an argument's integer fields (frame_arg_part).
 typedef struct {
     unsigned long long args, ints;
-    unsigned long long read[FRAME_READS];
+    unsigned long long read[FRAME_READS], read_ints[FRAME_READS];
 } FrameGives;
 
 static FrameGives frame_call_gives(FrameScan* fs, AstNode* call) {
@@ -24941,8 +24978,13 @@ static FrameGives frame_call_gives(FrameScan* fs, AstNode* call) {
     for (int k = 0; (fn = frame_callee(fs, call, k)); k++) {
         g.args |= fn->gives;
         g.ints |= fn->gives_ints;
-        for (int r = 0; r < FRAME_READS; r++) g.read[r] |= fn->gives_read[r];
+        for (int r = 0; r < FRAME_READS; r++) {
+            g.read[r] |= fn->gives_read[r];
+            g.read_ints[r] |= fn->gives_read_ints[r];
+        }
     }
+    g.args = frame_params_apart(g.args);
+    g.ints = frame_params_apart(g.ints);
     return g;
 }
 
@@ -24963,13 +25005,18 @@ static int frame_gives_merge(const FrameGives* g) {
     return read || (g->args & (g->args - 1));
 }
 
-// The argument a call may give back (g: frame_call_gives), when it is the
-// only thing it may give back (else frame_call_value follows it).
+static FrameSource frame_ints_source(FrameScan* fs, AstNode* e);
+
+// The argument a call may give back (g: frame_call_gives), or since 0.45.29
+// only its integer fields, when it is the only thing it may give back (else
+// frame_call_value follows it).
 static FrameSource given_arg(FrameScan* fs, AstNode* call, const FrameGives* g) {
     FrameSource s = { NULL, -1 };
     if (frame_gives_merge(g)) return s;
-    for (int j = 0; j < call->child_count && j < 64; j++)
-        if ((g->args >> j) & 1) s = frame_source(fs, call->children[j]);
+    for (int j = 0; j < call->child_count && j < 64; j++) {
+        int part = frame_arg_part(g->args, j);
+        if (part) s = part == 1 ? frame_source(fs, call->children[j]) : frame_ints_source(fs, call->children[j]);
+    }
     return s;
 }
 
@@ -25001,13 +25048,14 @@ static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g);
 // hold comes from (0.45.27): only the arguments it may give back there
 // (FrameGives.ints; 0.45.23 took every argument it gives back), of a struct
 // variable what its integer fields hold (FrameVar.ints), and what it reads
-// through an argument and gives back (the summary does not say in which
-// field). derived: a call's value as frame_derived_source finds it, else as
-// frame_source.
+// through an argument and gives back there (FrameGives.read_ints; 0.45.27
+// took all it gives back). derived: a call's value as frame_derived_source
+// finds it, else as frame_source.
 static FrameSource frame_call_ints(FrameScan* fs, AstNode* d, int derived) {
     FrameSource s = { NULL, -1 };
     FrameGives g = frame_call_gives(fs, d);
     g.args = g.ints;
+    memcpy(g.read, g.read_ints, sizeof g.read);
     if (!frame_gives_merge(&g)) s = given_arg(fs, d, &g);
     else if (derived) s.var = frame_call_value(fs, d, &g);
     if (s.var >= 0 && fs->vars[s.var].ints >= 0) s.var = fs->vars[s.var].ints;
@@ -25317,12 +25365,13 @@ static void add_frame_arg_reads(FrameScan* fs, int v, int a, int kinds) {
 
 // A variable of no name for what call gives back (0.45.22, frame_gives_merge;
 // g: frame_call_gives): each argument it may return, and what it may read
-// through one (frame_arg_reads).
+// through one (frame_arg_reads). An argument whose integer fields alone it may
+// give back gives all it holds here.
 static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g) {
     int v = add_frame_value(fs);
     for (int j = 0; j < call->child_count && j < 64; j++) {
         int kinds = frame_arg_reads(g->read, j);
-        if ((g->args >> j) & 1) merge_frame_value(fs, v, call->children[j], STORE_WHOLE);
+        if (frame_arg_part(g->args, j)) merge_frame_value(fs, v, call->children[j], STORE_WHOLE);
         if (kinds) add_frame_arg_reads(fs, v, frame_pointer_var(fs, call->children[j]), kinds);
     }
     return v;
@@ -25525,19 +25574,20 @@ static FrameVal frame_value(FrameScan* fs, int v, const FramePos* pos);
 // 0.45.22) by a copy of that kind: by a copy, all of it; by a read through s
 // in one step (ints: of an integer field), s's parameters as read once and
 // what s had read as read in more steps; by a read not followed, all of
-// those as read in more steps. 1 if d got anything new.
+// those as read in more steps. A read through a parameter's integer fields is
+// one through that parameter (frame_whole_params). 1 if d got anything new.
 static int frame_read_bits(FrameVal* d, const FrameVal* s, FrameCopyKind kind, int ints) {
-    unsigned long long was[FRAME_READS], read = 0;
+    unsigned long long was[FRAME_READS], read = 0, params = frame_whole_params(s->params);
     for (int k = 0; k < FRAME_READS; k++) read |= s->reads[k];
-    if (!read && (kind == COPY_VALUE || !s->params)) return 0;
+    if (!read && (kind == COPY_VALUE || !params)) return 0;
     memcpy(was, d->reads, sizeof was);
     if (kind == COPY_VALUE) {
         for (int k = 0; k < FRAME_READS; k++) d->reads[k] |= s->reads[k];
     } else if (kind == COPY_READ) {
-        d->reads[ints ? READ_ONE_INTS : READ_ONE] |= s->params;
+        d->reads[ints ? READ_ONE_INTS : READ_ONE] |= params;
         d->reads[ints ? READ_DEEP_INTS : READ_DEEP] |= read;
     } else {
-        d->reads[READ_DEEP] |= s->params | read;
+        d->reads[READ_DEEP] |= params | read;
     }
     return memcmp(was, d->reads, sizeof was) != 0;
 }
@@ -25876,14 +25926,12 @@ static FrameGoing frame_going_read(FrameScan* fs, AstNode* arg, int kinds) {
     return v;
 }
 
-// For the summary of a function that returns a struct by value (0.45.27,
-// AstNode.gives_ints): what the integer fields of `return e` hold, as an exit
-// that sets STORE_INTS: of a literal, what its integer fields give; of a struct
-// variable, FrameVar.ints; of a call, frame_call_ints; else all of e.
-static void add_frame_return_ints(FrameScan* fs, AstNode* e) {
+// Where what the integer fields of the struct value e hold comes from: of a
+// literal, what its integer fields give; of a call, frame_call_ints; of a
+// struct variable, FrameVar.ints; else all of e.
+static FrameSource frame_ints_source(FrameScan* fs, AstNode* e) {
     AstNode* x = strip_casts(e);
     FrameSource s = { NULL, -1 };
-    FrameExit exit;
     if (frame_literal(x)) {
         s.var = frame_expr_value(fs, x, STORE_INTS);
     } else if (frame_call_struct(fs, x)) {
@@ -25892,6 +25940,25 @@ static void add_frame_return_ints(FrameScan* fs, AstNode* e) {
         s = frame_exit_source(fs, x);
         if (s.var >= 0 && fs->vars[s.var].ints >= 0) s.var = fs->vars[s.var].ints;
     }
+    return s;
+}
+
+// The integer fields of the struct argument e, going where a function that
+// keeps only them keeps them (0.45.29, frame_arg_part).
+static FrameGoing frame_going_ints(FrameScan* fs, AstNode* e) {
+    FrameGoing v;
+    v.at = strip_casts(e);
+    v.src = frame_ints_source(fs, e);
+    return v;
+}
+
+// For the summary of a function that returns a struct by value (0.45.27,
+// AstNode.gives_ints): what the integer fields of `return e` hold, as an exit
+// that sets STORE_INTS (frame_ints_source).
+static void add_frame_return_ints(FrameScan* fs, AstNode* e) {
+    AstNode* x = strip_casts(e);
+    FrameSource s = frame_ints_source(fs, x);
+    FrameExit exit;
     if (s.addr || s.var < 0) return;
     exit = frame_exit_at(fs, x, s, EXIT_RETURN, NULL, -1, NULL);
     exit.sets = STORE_INTS;
@@ -26270,11 +26337,14 @@ static int frame_new_reads(const unsigned long long read[FRAME_READS], int j, un
 // The arguments of call n that fn keeps past the call, and since 0.45.23
 // what it reads through them and keeps (AstNode.keeps_read), unless an
 // earlier function the call may run did (FrameChecked). Since 0.45.27 the
-// message of a function with an asm says so (frame_summary_asm). 1 if refused.
+// message of a function with an asm says so (frame_summary_asm). Since 0.45.29
+// a struct argument whose integer fields alone it keeps is checked for what
+// they hold (frame_going_ints). 1 if refused.
 static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, FrameChecked* done) {
     int refused = 0, has_asm = has_data_asm(fn->children[fn->child_count - 1]);
     for (int j = 0; j < n->child_count && j < 64 && j + 1 < fn->child_count; j++) {
-        int indirect = !has_asm && ((fn->keeps_indirect >> j) & 1);
+        int indirect = !has_asm && frame_arg_part(fn->keeps_indirect, j);
+        int part = frame_arg_part(fn->keeps, j);
         FrameCall call = { n->name, fn->children[j]->name, NULL, indirect, 0, has_asm };
         FrameCall read = { n->name, fn->children[j]->name, NULL, 0, 1, has_asm };
         int kinds = frame_new_reads(fn->keeps_read, j, &done->kept_read[j]);
@@ -26282,9 +26352,11 @@ static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, FrameChecked
         if (kinds)
             refused |= check_frame_exit(fs, frame_going_read(fs, n->children[j], kinds), EXIT_CALL, NULL, -1, &read,
                                         STORE_WHOLE);
-        if (!((fn->keeps >> j) & 1) || ((done->kept >> j) & 1)) continue;
-        done->kept |= 1ULL << j;
-        refused |= check_frame_exit(fs, frame_going(fs, n->children[j]), EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
+        int was = frame_arg_part(done->kept, j);
+        if (!part || was == 1 || was == part) continue;   // all of it covers its integer fields
+        done->kept |= frame_param_bit(j, part == 2);
+        refused |= check_frame_exit(fs, part == 1 ? frame_going(fs, n->children[j]) : frame_going_ints(fs, n->children[j]),
+                                    EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
     }
     return refused;
 }
@@ -26304,7 +26376,7 @@ static int check_frame_through(FrameScan* fs, AstNode* p, FrameGoing v, const Fr
     if (c && c->type == AST_CALL && !frame_indirect(fs, c)) {
         FrameGives g = frame_call_gives(fs, c);
         for (int j = 0; j < c->child_count && j < 64; j++) {
-            if ((g.args >> j) & 1) refused |= check_frame_through(fs, c->children[j], v, call, sets);
+            if (frame_arg_part(g.args, j)) refused |= check_frame_through(fs, c->children[j], v, call, sets);
             if (!frame_arg_reads(g.read, j)) continue;
             root = NULL;
             through = -1;
@@ -26555,10 +26627,11 @@ static void report_frame_exits(FrameScan* fs) {
     }
 }
 
-// The variable v holds what parameter i brings (FrameVal.from, .params).
-static void frame_param_brings(FrameScan* fs, int v, int i) {
+// The variable v holds what parameter i brings (FrameVal.from, .params), or
+// only its integer fields (ints, frame_param_bit).
+static void frame_param_brings(FrameScan* fs, int v, int i, int ints) {
     fs->vars[v].any.from = fs->fn->children[i]->name;
-    fs->vars[v].any.params = i < 64 ? 1ULL << i : 0;
+    fs->vars[v].any.params = frame_param_bit(i, ints);
 }
 
 // The walk of fn's body (parameters first) with its copies settled: what the
@@ -26576,9 +26649,10 @@ static int scan_function(FrameScan* fs, Codegen* cg, AstNode* fn, int summary) {
         int v;
         if (!fn->children[i] || !fn->children[i]->name) continue;
         v = add_frame_var(fs, fn->children[i]);
-        frame_param_brings(fs, v, i);
-        // Since 0.45.27 a struct's integer fields bring it too: `b.v` may hold `&t as i64` of the caller.
-        if (fs->vars[v].ints >= 0) frame_param_brings(fs, fs->vars[v].ints, i);
+        frame_param_brings(fs, v, i, 0);
+        // Since 0.45.27 a struct's integer fields bring it too: `b.v` may hold `&t as i64` of the caller;
+        // since 0.45.29 as that part of it.
+        if (fs->vars[v].ints >= 0) frame_param_brings(fs, fs->vars[v].ints, i, 1);
     }
     fs->nparams = fs->nvars;
     fs->lasts = frame_lasts_program(fn);
@@ -26613,7 +26687,7 @@ static int param_index(AstNode* fn, const char* name) {
 typedef struct {
     unsigned long long keeps, gives, gives_ints;
     unsigned long long stores[64], stores_ints[64];
-    unsigned long long gives_read[FRAME_READS], keeps_read[FRAME_READS];
+    unsigned long long gives_read[FRAME_READS], gives_read_ints[FRAME_READS], keeps_read[FRAME_READS];
     unsigned long long stores_read[64][FRAME_READS];
 } FrameSummary;
 
@@ -26624,6 +26698,7 @@ static void frame_summary_of(AstNode* fn, FrameSummary* s) {
     s->gives = fn->gives;
     s->gives_ints = fn->gives_ints;
     memcpy(s->gives_read, fn->gives_read, sizeof s->gives_read);
+    memcpy(s->gives_read_ints, fn->gives_read_ints, sizeof s->gives_read_ints);
     memcpy(s->keeps_read, fn->keeps_read, sizeof s->keeps_read);
     if (!fn->stores) return;
     memcpy(s->stores, fn->stores, sizeof s->stores);
@@ -26637,6 +26712,7 @@ static void set_frame_summary(AstNode* fn, const FrameSummary* s) {
     fn->gives = s->gives;
     fn->gives_ints = s->gives_ints;
     memcpy(fn->gives_read, s->gives_read, sizeof s->gives_read);
+    memcpy(fn->gives_read_ints, s->gives_read_ints, sizeof s->gives_read_ints);
     memcpy(fn->keeps_read, s->keeps_read, sizeof s->keeps_read);
     if (!fn->stores) {
         fn->stores = safe_realloc(NULL, sizeof s->stores);
@@ -26651,22 +26727,26 @@ static void set_frame_summary(AstNode* fn, const FrameSummary* s) {
 // What exit x adds to the summary s of the function fs walks: the parameters
 // its value may hold, and what it may hold that was read through them
 // (FrameVal.reads), as given back (a return), kept (a global, through one, a
-// call that keeps it) or stored through the parameter by. *direct and
-// *indirect: the parameters it keeps other than, and only by, a call through
-// a function pointer.
+// call that keeps it) or stored through the parameter by. What a return gives
+// in the integer fields of its struct is apart (add_frame_return_ints:
+// gives_ints, and since 0.45.29 gives_read_ints). A store through a parameter
+// counts a parameter's integer fields as all of it (frame_whole_params).
+// *direct and *indirect: the parameters it keeps other than, and only by, a
+// call through a function pointer.
 static void frame_summary_exit(FrameScan* fs, FrameExit* x, FrameSummary* s, unsigned long long* direct,
                                unsigned long long* indirect) {
     FrameExitKind kind;
     const char* root;
     const char* via;
     FrameVal r;
-    unsigned long long params, read = 0;
+    unsigned long long params, whole, read = 0;
     int by;
     if (x->var < 0 || !frame_exit_place(fs, x, &kind, &root, &via)) return;
     r = frame_value(fs, x->var, &x->pos);
     params = r.params;
     if (kind == EXIT_RETURN && x->sets == STORE_INTS) {  // add_frame_return_ints
         s->gives_ints |= params;
+        for (int k = 0; k < FRAME_READS; k++) s->gives_read_ints[k] |= r.reads[k];
         return;
     }
     by = kind == EXIT_PARAM ? param_index(fs->fn, root) : -1;
@@ -26676,10 +26756,11 @@ static void frame_summary_exit(FrameScan* fs, FrameExit* x, FrameSummary* s, uns
         else if (kind != EXIT_PARAM) s->keeps_read[k] |= r.reads[k];
         else if (by >= 0) s->stores_read[by][k] |= r.reads[k];
     }
+    whole = frame_whole_params(params);
     if (kind == EXIT_RETURN) s->gives |= params;
     else if (kind != EXIT_PARAM) s->keeps |= params;
-    else if (by >= 0) s->stores[by] |= params & ~(1ULL << by);
-    if (by >= 0 && x->sets != STORE_POINTERS) s->stores_ints[by] |= (params & ~(1ULL << by)) | read;
+    else if (by >= 0) s->stores[by] |= whole & ~(1ULL << by);
+    if (by >= 0 && x->sets != STORE_POINTERS) s->stores_ints[by] |= (whole & ~(1ULL << by)) | read;
     if (kind == EXIT_CALL && !x->call.param) *indirect |= params;
     else if (kind != EXIT_RETURN && kind != EXIT_PARAM) *direct |= params;
 }

@@ -1,0 +1,52 @@
+tests/errors/memfix_frame_int_part.lap:42:11: error: cannot pass s to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 41, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
+     42 |     keepv(s);
+        |           ^
+tests/errors/memfix_frame_int_part.lap:43:12: error: cannot pass s to 'relayv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 41, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'relayv' copy the value instead of the pointer
+     43 |     relayv(s);
+        |            ^
+tests/errors/memfix_frame_int_part.lap:44:11: error: cannot pass s to 'keepc', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 41, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepc' copy the value instead of the pointer
+     44 |     keepc(s);
+        |           ^
+tests/errors/memfix_frame_int_part.lap:45:11: error: cannot pass s to 'keepg', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 41, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepg' copy the value instead of the pointer
+     45 |     keepg(s, 1);
+        |           ^
+tests/errors/memfix_frame_int_part.lap:46:5: error: cannot pass s to 'keep', which keeps its parameter 'a' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 41, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     46 |     s.keep();
+        |     ^
+tests/errors/memfix_frame_int_part.lap:47:14: error: cannot pass s to 'put', which stores its parameter 'b' through its parameter 'o', so it would be stored in the global 'gx', which outlives the function: it holds &t (line 41, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'put' copy the value instead of the pointer
+     47 |     put(&gx, s);
+        |              ^
+tests/errors/memfix_frame_int_part.lap:54:12: error: cannot pass w to 'keepsv', which keeps its parameter 'w' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 53, stored in an element or a field of 'w'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepsv' copy the value instead of the pointer
+     54 |     keepsv(w);
+        |            ^
+tests/errors/memfix_frame_int_part.lap:60:13: error: cannot pass S { ... } to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it comes from &t (line 60), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
+     60 |     keepv(S { p: &g, v: &t as i64 });
+        |             ^
+tests/errors/memfix_frame_int_part.lap:66:11: error: cannot pass mk(...) to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it comes from &t (line 66), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
+     66 |     keepv(mk(&t as i64));
+        |           ^
+tests/errors/memfix_frame_int_part.lap:73:10: error: cannot store getv(...) in the global 'gx', which outlives the function: it comes from &t (line 72, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     73 |     gx = getv(s);
+        |          ^
+tests/errors/memfix_frame_int_part.lap:80:11: error: cannot pass getv(...) to 'keepi', which keeps its parameter 'n' after it returns (in a global or through one, or by passing it to a function that does): it comes from &t (line 79, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepi' copy the value instead of the pointer
+     80 |     keepi(getv(s));
+        |           ^
+tests/errors/memfix_frame_int_part.lap:88:11: error: cannot pass s to 'keepr', which keeps what it reads through its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 86), and 't' lives in this function's frame, which is gone after the return; store in what s points to the address of a global or of heap memory, or make 'keepr' copy the value it reads instead of the pointer
+     88 |     keepr(s);
+        |           ^
+tests/errors/memfix_frame_int_part.lap:95:18: error: cannot store mkv(...).v in the global 'gx', which outlives the function: it comes from &t (line 94), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     95 |     gx = mkv(&q).v;
+        |                  ^
+tests/errors/memfix_frame_int_part.lap:102:19: error: cannot store mkbp(...).v in the global 'gx', which outlives the function: it comes from &t (line 101, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    102 |     gx = mkbp(&s).v;
+        |                   ^
+tests/errors/memfix_frame_int_part.lap:109:19: error: cannot store mkbv(...).v in the global 'gx', which outlives the function: it comes from &t (line 108, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    109 |     gx = mkbv(&s).v;
+        |                   ^
+tests/errors/memfix_frame_int_part.lap:116:21: error: cannot store builtv(...).v in the global 'gx', which outlives the function: it comes from &t (line 115), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    116 |     gx = builtv(&q).v;
+        |                     ^
+tests/errors/memfix_frame_int_part.lap:123:21: error: cannot store mkr(...).p in the global 'gp', which outlives the function: it comes from &t (line 122), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+    123 |     gp = mkr(&q, 7).p;
+        |                     ^
+17 errors, compilation failed

@@ -143,6 +143,10 @@
 #    field of the struct a call returns when the call got &t for another field, subtracts two
 #    addresses, runs an asm that moves no data next to &t and one that moves data in a function
 #    that gets only values, and reads rsp in an asm of kmain, which never returns.
+#    tests/memfix/kernel_frame_int_part_ok.lap (0.45.29, with and without --checked) stores the
+#    integer field of the struct a call returns when the call read &t through its parameter into
+#    the pointer field, and passes a struct whose pointer field holds &t to functions that keep or
+#    give back only its integer fields (passed on, nested, generic, a method, a literal).
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -255,7 +259,7 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_syscall_clear.lap tests/memfix/kernel_frame_align_wide.lap \
          tests/memfix/kernel_syscall_xmm.lap tests/memfix/kernel_enum_method.lap \
          tests/memfix/kernel_entry_address_ok.lap tests/memfix/kernel_frame_parts_ok.lap \
-         tests/memfix/kernel_axe2_load.lap; do
+         tests/memfix/kernel_axe2_load.lap tests/memfix/kernel_frame_int_part_ok.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -393,7 +397,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_entry_address_ok.lap -O0" "kernel_entry_address_ok.lap -O2" \
               "kernel_entry_address_ok.lap -O0 --checked" "kernel_entry_address_ok.lap -O2 --checked" \
               "kernel_frame_parts_ok.lap -O0" "kernel_frame_parts_ok.lap -O2" \
-              "kernel_frame_parts_ok.lap -O0 --checked" "kernel_frame_parts_ok.lap -O2 --checked"; do
+              "kernel_frame_parts_ok.lap -O0 --checked" "kernel_frame_parts_ok.lap -O2 --checked" \
+              "kernel_frame_int_part_ok.lap -O0" "kernel_frame_int_part_ok.lap -O2" \
+              "kernel_frame_int_part_ok.lap -O0 --checked" "kernel_frame_int_part_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
