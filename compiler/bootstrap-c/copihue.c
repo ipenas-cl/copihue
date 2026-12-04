@@ -1257,6 +1257,12 @@ static int fn_sret_size(AstNode* fn) {
     return st && st->size > 0 ? st->size : 0;
 }
 
+// The alignment the destination asks for: a struct's own; an enum or a slice is qwords.
+static int fn_sret_align(AstNode* fn) {
+    StructType* st = enum_ret_allowed(fn) ? NULL : fn_ret_struct(fn);
+    return st ? st->align : 8;
+}
+
 // x86 scale is only 1, 2, 4 or 8. A larger power of two is shl at hosted
 // -O2 (emit_scale_reg). Anything else stays imul.
 static int scale_ok(int elem) {
@@ -1423,10 +1429,22 @@ int symtab_add(SymbolTable* st, char* name, int size) {
     return -st->stack_size;
 }
 
-int symtab_add_struct(SymbolTable* st, char* name, char* type_name, int size_bytes) {
+// A new frame slot of size bytes for a value whose type is align-aligned; its
+// offset from rbp. The slot is whole qwords, so every slot after it stays
+// 8-aligned, and it starts 16-aligned from rbp when the type asks for 16 or more
+// (0.45.25, hallazgo 7: after a packed struct of 17 bytes an i64 sat at rbp-25,
+// where a lock xadd can split a cache line). rbp is 16-aligned when the function
+// is entered as System V calls it (rsp + 8 a multiple of 16).
+static int frame_slot(SymbolTable* st, int size, int align) {
+    st->stack_size = align_up(st->stack_size + align_up(size, 8), align >= 16 ? 16 : 8);
+    return -st->stack_size;
+}
+
+// A struct or enum local, or the copy of a parameter, in a frame_slot.
+int symtab_add_struct(SymbolTable* st, char* name, char* type_name, int size_bytes, int align) {
     st->count++;
     st->symbols = safe_realloc(st->symbols, sizeof(Symbol) * st->count);
-    st->stack_size += size_bytes;
+    frame_slot(st, size_bytes, align);
     st->symbols[st->count - 1].name = strdup(name);
     st->symbols[st->count - 1].offset = -st->stack_size;
     st->symbols[st->count - 1].size = size_bytes;
@@ -9257,9 +9275,9 @@ static void emit_sret_rax(Codegen* cg, int kind, int off, int extra, const char*
 
 // rdi is the caller's slot. The first five real arguments use rsi..r9.
 // The sixth is the first stack slot. Nested calls allocate their own slot:
-// the destination is cleared before arguments run. `size` is the bytes of the
-// enum, struct, or slice; a temporary is rounded up to whole slots.
-static void gen_sret_call(Codegen* cg, AstNode* n, int size) {
+// the destination is cleared before arguments run. fn returns the enum, struct
+// or slice; a temporary for it is a frame_slot.
+static void gen_sret_call(Codegen* cg, AstNode* n, AstNode* fn) {
     static const char* sregs[] = {"rsi", "rdx", "rcx", "r8", "r9"};
     int argc = n ? n->child_count : 0;
     int kind = g_enum_dst_kind;
@@ -9272,13 +9290,12 @@ static void gen_sret_call(Codegen* cg, AstNode* n, int size) {
     g_enum_dst_name[0] = 0;
     if (argc > 16) argc = 16;
     if (kind == 0) {
-        int sz = size > 0 ? (size + 7) & ~7 : 8;
+        int size = fn_sret_size(fn);
         if (!cg || !cg->symtab) {
             emit(cg, "    xor rax, rax\n");
             return;
         }
-        cg->symtab->stack_size += sz;
-        off = -cg->symtab->stack_size;
+        off = frame_slot(cg->symtab, size > 0 ? size : 8, fn_sret_align(fn));
         kind = 1;
     }
     if (argc <= 5) {
@@ -10795,7 +10812,7 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     if (!indirect) {
         AstNode* fnr = find_func(cg, n->name);
         if (fnr && fn_sret(fnr)) {
-            gen_sret_call(cg, n, fn_sret_size(fnr));
+            gen_sret_call(cg, n, fnr);
             return;
         }
     } else if (g_enum_dst_kind) {
@@ -14152,17 +14169,10 @@ static void gen_struct_literal_at(Codegen* cg, AstNode* n, int base) {
     store_literal_fields(cg, n, base);
 }
 
-// A new slot of `size` bytes in this frame, rounded to whole qwords.
-static int frame_temp(Codegen* cg, int size) {
-    int sz = size > 0 ? (size + 7) & ~7 : 8;
-    cg->symtab->stack_size += sz;
-    return -cg->symtab->stack_size;
-}
-
-// A struct literal built in a new temporary of this frame, its address in rax:
-// an argument, a returned value, a literal anywhere else.
-static void gen_struct_literal_temp(Codegen* cg, AstNode* n, int size) {
-    int off = frame_temp(cg, size);
+// A struct literal of type st built in a new temporary of this frame, its
+// address in rax: an argument, a returned value, a literal anywhere else.
+static void gen_struct_literal_temp(Codegen* cg, AstNode* n, StructType* st) {
+    int off = frame_slot(cg->symtab, st->size > 0 ? st->size : 8, st->align);
     gen_struct_literal_at(cg, n, off);
     emit(cg, "    lea rax, [rbp%+d]\n", off);
 }
@@ -14194,7 +14204,7 @@ static void gen_struct_literal_addr(Codegen* cg, AstNode* addr) {
         return;
     }
     emit(cg, "    ; &struct literal %s\n", name);
-    gen_struct_literal_temp(cg, lit, st->size);
+    gen_struct_literal_temp(cg, lit, st);
 }
 
 // The fields a struct literal names, stored over bytes already zeroed. A
@@ -14665,7 +14675,7 @@ static int gen_struct_value_addr(Codegen* cg, AstNode* n) {
         StructType* st = literal_temp_type(cg, n);
         if (!st) return 0;
         emit(cg, "    ; struct literal %s\n", n->struct_type);
-        gen_struct_literal_temp(cg, n, st->size);
+        gen_struct_literal_temp(cg, n, st);
         return 1;
     }
     if (n && n->type == AST_DEREF && n->child_count == 1) {
@@ -15096,7 +15106,7 @@ static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     short_place_text(n->children[0], shown, sizeof shown);
     diag_error(n->line, n->col, "'%s' needs a type: the value is a struct %s; write 'let %s: %s = %s;'",
                n->name, st->name, n->name, st->name, shown);
-    symtab_add_struct(cg->symtab, n->name, st->name, st->size);
+    symtab_add_struct(cg->symtab, n->name, st->name, st->size, st->align);
     n->flags |= AF_BAD;
     return 1;
 }
@@ -16787,8 +16797,7 @@ static void fill_then_copy(Codegen* cg, EnumType* e, Variant* v, AstNode* src, E
     }
     sz = e->size > 0 ? e->size : 8;
     if (!cg->symtab) return;
-    cg->symtab->stack_size += sz;
-    off = -cg->symtab->stack_size;
+    off = frame_slot(cg->symtab, sz, 8);
     fill_variant(cg, e, v, src, off);
     enum_loc_rbp(&tmp, off);
     copy_enum_loc(cg, dst, &tmp, sz);
@@ -16930,7 +16939,7 @@ static void gen_struct_return(Codegen* cg, AstNode* src, StructType* st) {
             return;
         }
         if (!cg->symtab) return;
-        gen_struct_literal_temp(cg, src, sz);
+        gen_struct_literal_temp(cg, src, st);
     } else if (src->type == AST_DEREF && src->child_count == 1) {
         VTy p = expr_ty(cg, src->children[0]);
         if (p.kind != VK_PTR || strcmp(after_star(p.disp), st->name)) {
@@ -17175,8 +17184,7 @@ static int gen_enum_arg(Codegen* cg, AstNode* a) {
         emit(cg, "    xor rax, rax\n");
         return 1;
     }
-    cg->symtab->stack_size += e->size > 0 ? e->size : 8;
-    off = -cg->symtab->stack_size;
+    off = frame_slot(cg->symtab, e->size > 0 ? e->size : 8, 8);
     fill_variant(cg, e, v, a, off);
     emit(cg, "    lea rax, [rbp%+d]\n", off);
     return 1;
@@ -17224,7 +17232,7 @@ static int try_enum_let(Codegen* cg, AstNode* n) {
         diag_error(n->line, n->col, "an enum local needs a value");
         return 1;
     }
-    symtab_add_struct(cg->symtab, n->name, e->name, e->size > 0 ? e->size : 8);
+    symtab_add_struct(cg->symtab, n->name, e->name, e->size > 0 ? e->size : 8, 8);
     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
     gen_enum_store(cg, &cg->symtab->symbols[cg->symtab->count - 1], n->children[0]);
     return 1;
@@ -18062,7 +18070,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 return;
             }
             emit(cg, "    ; struct literal %s\n", n->struct_type);
-            gen_struct_literal_temp(cg, n, lst->size);
+            gen_struct_literal_temp(cg, n, lst);
             return;
         }
         emit(cg, "    ; struct literal %s\n", n->struct_type);
@@ -22144,7 +22152,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                     return;
                 }
                 emit(cg, "    ; Struct local: %s: %s (%d bytes)\n", n->name, n->struct_type, st->size);
-                symtab_add_struct(cg->symtab, n->name, n->struct_type, st->size);
+                symtab_add_struct(cg->symtab, n->name, n->struct_type, st->size, st->align);
 
                 if (n->child_count > 0) {
                     // A call or a literal of this struct is built in the local
@@ -22174,7 +22182,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 type_name = n->children[0]->struct_type;
                 StructType* st = typetab_lookup(cg->types, type_name);
                 if (st) {
-                    symtab_add_struct(cg->symtab, n->name, type_name, st->size);
+                    symtab_add_struct(cg->symtab, n->name, type_name, st->size, st->align);
                     g_lit_let = 1;
                     gen_expr(cg, n->children[0]);
                     g_lit_let = 0;
@@ -22186,7 +22194,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 StructType* cs = call_return_struct(cg, n->children[0]);
                 if (cs) {
                     emit(cg, "    ; Struct local: %s: %s (%d bytes)\n", n->name, cs->name, cs->size);
-                    symtab_add_struct(cg->symtab, n->name, cs->name, cs->size);
+                    symtab_add_struct(cg->symtab, n->name, cs->name, cs->size, cs->align);
                     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
                     gen_struct_call_into(cg, n->children[0],
                                          cg->symtab->symbols[cg->symtab->count - 1].offset);
@@ -22583,7 +22591,7 @@ static void bind_param(Codegen* cg, AstNode* par, const char* src_reg, int stack
             diag_error(par->line, par->col, "an enum is a 64-bit value");
             return;
         }
-        off = symtab_add_struct(cg->symtab, par->name, par->value, sz);
+        off = symtab_add_struct(cg->symtab, par->name, par->value, sz, 8);
         cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
         if (from_stack) {
             emit(cg, "    mov rbx, [rbp+%d]\n", stack_disp);
@@ -22595,7 +22603,7 @@ static void bind_param(Codegen* cg, AstNode* par, const char* src_reg, int stack
     } else if (par->value && typetab_lookup(cg->types, par->value)) {
         StructType* stt = typetab_lookup(cg->types, par->value);
         int sz = stt->size > 0 ? stt->size : 8;
-        off = symtab_add_struct(cg->symtab, par->name, par->value, sz);
+        off = symtab_add_struct(cg->symtab, par->name, par->value, sz, stt->align);
         if (from_stack) {
             emit(cg, "    mov rbx, [rbp+%d]\n", stack_disp);
             emit_copy_param(cg, "rbx", off, sz);

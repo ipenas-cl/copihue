@@ -1,0 +1,41 @@
+// Every frame slot is whole qwords (0.45.25, hallazgo 7): a local after a struct whose size is not a
+// multiple of 8 (a packed struct of 17 bytes, a struct of 3 u8) is 8-aligned, so an atomic on it is
+// one access within a cache line, and a local of a type that asks for align(16) starts 16-aligned
+// (rbp is, since _start calls main as System V does). The copy of a by-value parameter is a slot
+// too. With 0.45.24 x sat at rbp-25 and this printed 7 first. tests/memfix/kernel_frame_align.lap
+// runs the same checks under QEMU. Each value on its line.
+packed struct Rec { a: u8, b: u64, c: u64 }
+struct Tri { a: u8, b: u8, c: u8 }
+align(16) struct V { lo: u64, hi: u64 }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn mk(n: u64) -> V { return V { lo: n, hi: n + 1 }; }
+
+fn take(r: Rec, k: i64) -> i64 {
+    let x: i64 = k;
+    show((&x) as i64 & 7);                  // 0
+    return r.a as i64 + r.c as i64 + x;
+}
+
+fn main() -> i32 {
+    let r: Rec = Rec { a: 1, b: 2, c: 3 };
+    let x: i64 = 5;
+    let t: Tri = Tri { a: 4, b: 5, c: 6 };
+    let cnt: u64 = 0;
+    let v: V = V { lo: 7, hi: 8 };
+    let w: V = mk(9);
+    show((&x) as i64 & 7);                  // 0
+    show((&cnt) as i64 & 7);                // 0
+    show((&v) as i64 & 15);                 // 0
+    show((&w) as i64 & 15);                 // 0
+    fetch_add(&cnt as *volatile u64, 2);
+    show(cnt as i64);                       // 2
+    show(r.a as i64 + r.b as i64 + r.c as i64 + x + t.c as i64 + v.hi as i64 + w.hi as i64);  // 35
+    show(take(r, 9));                       // 0, then 13
+    return 0;
+}

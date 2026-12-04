@@ -1,0 +1,121 @@
+// Flat kernel at 0x8000 for QEMU (0.45.25, hallazgo 7), with and without --checked: every frame slot
+// is whole qwords, so a local after a struct whose size is not a multiple of 8 (a packed struct of 17
+// bytes, a struct of 3 u8) is 8-aligned, and a local of a type that asks for align(16) starts
+// 16-aligned from rbp. _start leaves rsp at 0x5FF8 before it jumps to kmain, as a System V call
+// does (rsp + 8 a multiple of 16), so rbp is 16-aligned in every function. With 0.45.24 the i64
+// after the packed struct sat at rbp-25 (FAIL01). The values stored are read back to show the
+// slots do not overlap. COM1 says MEMOK, or FAIL and the number of the first check that failed.
+
+packed struct Rec { a: u8, b: u64, c: u64 }
+struct Tri { a: u8, b: u8, c: u8 }
+align(16) struct V { lo: u64, hi: u64 }
+
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn mk(n: u64) -> V { return V { lo: n, hi: n + 1 }; }
+
+// The copy of a by-value parameter is a slot too.
+fn take(r: Rec, k: i64) -> i64 {
+    let x: i64 = k;
+    check(7, ((&x) as i64 & 7) == 0);
+    return r.a as i64 + r.c as i64 + x;
+}
+
+fn frames() -> i64 {
+    let r: Rec = Rec { a: 1, b: 2, c: 3 };
+    let x: i64 = 5;
+    let t: Tri = Tri { a: 4, b: 5, c: 6 };
+    let cnt: u64 = 0;
+    let v: V = V { lo: 7, hi: 8 };
+    let w: V = mk(9);
+    check(1, ((&x) as i64 & 7) == 0);
+    check(2, ((&cnt) as i64 & 7) == 0);
+    check(3, ((&v) as i64 & 15) == 0);
+    check(4, ((&w) as i64 & 15) == 0);
+    fetch_add(&cnt as *volatile u64, 2);
+    check(5, cnt == 2);
+    check(6, r.a as i64 + r.b as i64 + r.c as i64 + x + t.c as i64 + v.hi as i64 + w.hi as i64 == 35);
+    check(8, take(r, 9) == 13);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    frames();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x5FF8");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
