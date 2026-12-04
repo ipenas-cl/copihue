@@ -1,0 +1,76 @@
+// An asm and an address of the frame (0.45.27). The frame check does not read assembly, so in a
+// function whose frame ends when it returns (not main, _start or one that never returns; a naked
+// function has no frame of its own) these are errors: an asm that reads rbp or rsp as a value
+// (an operand after the first, push or xchg, the memory operand of lea), an asm that moves data in
+// a function that takes an address of its frame (it may be in a register or a local the asm
+// reads), and passing an address of a frame to a function that has an asm that moves data (it may
+// keep it, or what it reads through it). An asm of only cli, sti, hlt, nop, pause or a fence moves
+// no data. 0.45.26 compiled every line, and each could leave an address of a dead frame in gp.
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn rbp_value() {
+    asm("mov [gp], rbp");
+}
+
+fn rsp_value() {
+    asm("mov rax, rsp; mov [gp], rax");
+}
+
+fn lea_slot() {
+    let t: i64 = 1;
+    gx = t;
+    asm("lea rax, [rbp-8]; mov [gp], rax");
+}
+
+fn pushed() {
+    asm("push rbp; pop rax; mov [gp], rax");
+}
+
+fn into_local() -> *i64 {
+    let q: *i64 = &gx;
+    asm("mov [rbp-8], rbp");
+    return q;
+}
+
+fn from_local() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    asm("mov rax, [rbp-16]; mov [gp], rax");
+}
+
+fn from_register() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    asm("mov [gp], rax");
+}
+
+fn interrupt_raised() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    gx = *q;
+    asm("int 32");
+}
+
+fn put(p: *i64) {
+    asm("mov [gp], rdi");
+}
+
+fn put_read(pp: **i64) {
+    asm("mov rax, [rdi]; mov [gp], rax");
+}
+
+fn passes() {
+    let t: i64 = 1;
+    put(&t);
+}
+
+fn passes_read() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    put_read(&q);
+}

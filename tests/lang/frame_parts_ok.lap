@@ -1,0 +1,83 @@
+// What stays allowed next to the frame rules of 0.45.27 (tests/errors/memfix_frame_offset_any.lap,
+// memfix_frame_struct_param.lap): an integer field of the struct a call returns holds only what the
+// call puts in its integer fields, so `gx = mk(&t, 7).v` stores 7 (0.45.26 refused it: a frame
+// address the call got could be in any field), also through a `let`, a struct built field by field,
+// a struct field of a struct and a return; `q - e` with e an address is a difference, a number;
+// `q - 8` that stays in the frame is fine. tests/memfix/kernel_frame_parts_ok.lap runs the same
+// with an asm under QEMU. Each value on its line.
+struct S { p: *i64, v: i64 }
+struct W { s: S, n: i64 }
+
+let gx: i64 = 0;
+let gq: *i64 = 0;
+let gs: S;
+
+fn mk(x: *i64, n: i64) -> S {
+    return S { p: x, v: n };
+}
+
+fn mkv(x: *i64, n: i64) -> S {
+    let r: S = S { p: 0, v: 0 };
+    r.p = x;
+    r.v = n;
+    return r;
+}
+
+fn mkw(x: *i64, n: i64) -> W {
+    return W { s: S { p: x, v: n }, n: n + 1 };
+}
+
+fn pick(a: *i64, b: *i64) -> *i64 {
+    return b;
+}
+
+fn parts() -> i64 {
+    let t: i64 = 5;
+    gx = mk(&t, 7).v;
+    print_int(gx);
+    println("");
+    let r: S = mk(&t, 8);
+    gx = r.v;
+    print_int(gx);
+    println("");
+    gx = mkv(&t, 9).v;
+    print_int(gx);
+    println("");
+    gx = mkw(&t, 10).n;
+    print_int(gx);
+    println("");
+    gx = mkw(&t, 10).s.v;
+    print_int(gx);
+    println("");
+    return mk(&t, 12).v + *r.p;
+}
+
+fn differences() -> i64 {
+    let a: [i64; 4] = [1, 2, 3, 4];
+    let q: *i64 = &a[3];
+    let p0: *i64 = &a[0];
+    gx = q - &a[0];
+    print_int(gx);
+    println("");
+    gx = q - p0;
+    print_int(gx);
+    println("");
+    gx = q - pick(gq, &a[1]);
+    print_int(gx);
+    println("");
+    gx = (q - gq) - (&a[2] - gq);
+    print_int(gx);
+    println("");
+    gx = (q - gs.p) - (&a[2] - gs.p);
+    print_int(gx);
+    println("");
+    return *(q - 8);
+}
+
+fn main() -> i64 {
+    print_int(parts());
+    println("");
+    print_int(differences());
+    println("");
+    return 0;
+}

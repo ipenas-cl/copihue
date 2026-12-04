@@ -1,0 +1,31 @@
+tests/errors/memfix_frame_asm.lap:17:5: error: this asm reads rbp, an address of this function's frame, which is gone after the return, and the frame check does not read assembly to see where it goes; take the address in the language (&x as i64), which the check follows, or keep the asm in main, _start or a function that never returns
+     17 |     asm("mov [gp], rbp");
+        |     ^
+tests/errors/memfix_frame_asm.lap:21:5: error: this asm reads rsp, an address of this function's frame, which is gone after the return, and the frame check does not read assembly to see where it goes; take the address in the language (&x as i64), which the check follows, or keep the asm in main, _start or a function that never returns
+     21 |     asm("mov rax, rsp; mov [gp], rax");
+        |     ^
+tests/errors/memfix_frame_asm.lap:27:5: error: this asm reads rbp, an address of this function's frame, which is gone after the return, and the frame check does not read assembly to see where it goes; take the address in the language (&x as i64), which the check follows, or keep the asm in main, _start or a function that never returns
+     27 |     asm("lea rax, [rbp-8]; mov [gp], rax");
+        |     ^
+tests/errors/memfix_frame_asm.lap:31:5: error: this asm reads rbp, an address of this function's frame, which is gone after the return, and the frame check does not read assembly to see where it goes; take the address in the language (&x as i64), which the check follows, or keep the asm in main, _start or a function that never returns
+     31 |     asm("push rbp; pop rax; mov [gp], rax");
+        |     ^
+tests/errors/memfix_frame_asm.lap:36:5: error: this asm reads rbp, an address of this function's frame, which is gone after the return, and the frame check does not read assembly to see where it goes; take the address in the language (&x as i64), which the check follows, or keep the asm in main, _start or a function that never returns
+     36 |     asm("mov [rbp-8], rbp");
+        |     ^
+tests/errors/memfix_frame_asm.lap:43:5: error: this asm is in a function that takes &t (line 42), an address of its frame, and the frame check does not read assembly, so it cannot tell whether the asm keeps that address after the return; move the asm to a function that gets only values (no address of a frame), or keep that storage in a global or in heap memory
+     43 |     asm("mov rax, [rbp-16]; mov [gp], rax");
+        |     ^
+tests/errors/memfix_frame_asm.lap:49:5: error: this asm is in a function that takes &t (line 48), an address of its frame, and the frame check does not read assembly, so it cannot tell whether the asm keeps that address after the return; move the asm to a function that gets only values (no address of a frame), or keep that storage in a global or in heap memory
+     49 |     asm("mov [gp], rax");
+        |     ^
+tests/errors/memfix_frame_asm.lap:56:5: error: this asm is in a function that takes &t (line 54), an address of its frame, and the frame check does not read assembly, so it cannot tell whether the asm keeps that address after the return; move the asm to a function that gets only values (no address of a frame), or keep that storage in a global or in heap memory
+     56 |     asm("int 32");
+        |     ^
+tests/errors/memfix_frame_asm.lap:69:9: error: cannot pass &t to 'put', which has an asm, and the frame check does not read assembly: it may keep its parameter 'p' after it returns: 't' lives in this function's frame, which is gone after the return; pass the value itself, or the address of a global or of heap memory
+     69 |     put(&t);
+        |         ^
+tests/errors/memfix_frame_asm.lap:75:14: error: cannot pass &q to 'put_read', which has an asm, and the frame check does not read assembly: it may keep its parameter 'pp' after it returns: 'q' lives in this function's frame, which is gone after the return; pass the value itself, or the address of a global or of heap memory
+     75 |     put_read(&q);
+        |              ^
+10 errors, compilation failed

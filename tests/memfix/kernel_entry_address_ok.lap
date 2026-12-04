@@ -87,16 +87,23 @@ fn program(entry: i64) -> i64 {
     return 0;
 }
 
+// Since 0.45.27 a function that takes an address of its frame (&idtr) has no asm that moves data
+// (frames runs `int 32`), so the descriptor is loaded here.
+fn load_idt() -> i64 {
+    let idtr: DescPtr;
+    idtr.limit = 1023;
+    idtr.base = idt as u64;
+    lidt(&idtr);
+    return 0;
+}
+
 fn frames() -> i64 {
     let h = &tick;
     gate_via(32, h);
     set_gate(33, label_addr(tock));
     set_gate(34, tick as i64);
     program(&sys_one);
-    let idtr: DescPtr;
-    idtr.limit = 1023;
-    idtr.base = idt as u64;
-    lidt(&idtr);
+    load_idt();
     check(1, low_bits(h) == (h & 0xFFFF));
     check(2, (rdmsr(0xC0000082) & 0xFFFFFFFF) == (&sys_one & 0xFFFFFFFF));
     asm("int 32");

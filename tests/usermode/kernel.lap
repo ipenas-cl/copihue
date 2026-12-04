@@ -116,13 +116,12 @@ fn set_gate(n: i64, handler: i64) -> i64 {
 }
 
 interrupt fn user_int() {
-    asm("mov rax, rbp");
-    asm("cmp rax, 0x7000");
-    asm("jb .not2");
-    asm("cmp rax, 0x7800");
-    asm("jae .not2");
-    asm("mov byte [which], 1");
-    asm(".not2:");
+    // A local of this handler is on the stack the TSS gives ring 0 (tss.rsp0 = 0x7800 since the
+    // syscall with nr 2). Since 0.45.27 an asm that reads rbp outside main or _start is an error
+    // (the frame check does not read assembly), so the address is taken with &.
+    let here: i64 = 0;
+    let at = &here as i64;
+    if (at >= 0x7000 && at < 0x7800) { which = 1; }
     if (which == 1) {
         serial_putc(82);
         hlt();
@@ -146,6 +145,16 @@ naked fn user_code() {
     asm("syscall");
     int(0x80);
     hlt();
+}
+
+// Since 0.45.27 a function that takes an address of its frame (&idtr) has no asm that moves data
+// (kmain has several), so the descriptor is loaded here.
+fn load_idt() -> i64 {
+    let idtr: DescPtr;
+    idtr.limit = 2063;
+    idtr.base = idt as u64;
+    lidt(&idtr);
+    return 0;
 }
 
 fn kmain() -> i64 {
@@ -172,10 +181,7 @@ fn kmain() -> i64 {
     wrmsr(0xC0000082, &sys_call);
     wrmsr(0xC0000084, 0x200);
     set_gate(128, &user_int);
-    let idtr: DescPtr;
-    idtr.limit = 2063;
-    idtr.base = idt as u64;
-    lidt(&idtr);
+    load_idt();
     asm("push 0x1B");
     asm("push 0x5000");
     asm("push 0x2");

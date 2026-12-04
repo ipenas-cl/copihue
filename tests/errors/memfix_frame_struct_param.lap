@@ -1,0 +1,77 @@
+// An integer field of a struct passed by value brings what the caller put in it (0.45.27): a
+// function that keeps `b.v`, gives it back, or puts it in the struct it returns keeps or gives
+// that parameter. With 0.45.26 the integer fields of a struct parameter brought nothing, so a
+// frame address stored there as a number left the frame: the first four lines compiled. The last
+// two are refused as before: an integer field of the struct a call returns holds what the call
+// puts there (`mki` puts x in v; `mk` puts its second argument in v).
+struct S { p: *i64, v: i64 }
+
+let gx: i64 = 0;
+let gk: i64 = 8;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn keepv(b: S) {
+    gx = b.v;
+}
+
+fn getv(b: S) -> i64 {
+    return b.v;
+}
+
+fn idv(b: S) -> S {
+    return S { p: 0, v: b.v };
+}
+
+fn idb(b: S) -> S {
+    return b;
+}
+
+fn mk(x: *i64, n: i64) -> S {
+    return S { p: x, v: n };
+}
+
+fn mki(x: *i64) -> S {
+    return S { p: 0, v: x as i64 };
+}
+
+fn kept() {
+    let t: i64 = 1;
+    let s: S = S { p: 0, v: 0 };
+    s.v = &t as i64;
+    keepv(s);
+}
+
+fn given() {
+    let t: i64 = 1;
+    let s: S = S { p: 0, v: 0 };
+    s.v = &t as i64;
+    gx = getv(s);
+}
+
+fn rebuilt() {
+    let t: i64 = 1;
+    let s: S = S { p: 0, v: 0 };
+    s.v = &t as i64;
+    gx = idv(s).v;
+}
+
+fn copied() {
+    let t: i64 = 1;
+    let s: S = S { p: 0, v: 0 };
+    s.v = &t as i64;
+    let r: S = idb(s);
+    gx = r.v;
+}
+
+fn as_number() {
+    let t: i64 = 1;
+    gx = mki(&t).v;
+}
+
+fn in_v() {
+    let t: i64 = 1;
+    gx = mk(&gk, &t as i64).v;
+}

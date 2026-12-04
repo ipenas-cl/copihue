@@ -1,0 +1,88 @@
+// `q - k` comes from q whenever k is not an address (0.45.27): 0.45.26 followed it only for a
+// literal, a variable of an integer type or arithmetic of those, so each line below compiled and
+// the address of a local left the frame: k a global, a field of a local or of what a parameter
+// points to, an element, a call, a read through a pointer, a method, sizeof, a `let` of any of
+// those. `p - q` of two addresses stays a number (tests/lang/frame_parts_ok.lap).
+struct C { off: i64 }
+
+trait Get { fn get(a: Self) -> i64 }
+impl Get for i64 { fn get(a: Self) -> i64 { return a; } }
+
+let gp: *i64 = 0;
+let gk: i64 = 8;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn small() -> i64 {
+    return 8;
+}
+
+fn global() -> *i64 {
+    let t: i64 = 1;
+    return &t - gk;
+}
+
+fn global_store() {
+    let t: i64 = 1;
+    gp = &t - gk;
+}
+
+fn field() -> *i64 {
+    let t: i64 = 1;
+    let c: C = C { off: 8 };
+    return &t - c.off;
+}
+
+fn param_field(o: *C) -> *i64 {
+    let t: i64 = 1;
+    return &t - o.off;
+}
+
+fn element() -> *i64 {
+    let t: i64 = 1;
+    let ks: [i64; 2] = [8, 16];
+    return &t - ks[0];
+}
+
+fn call() -> *i64 {
+    let t: i64 = 1;
+    return &t - small();
+}
+
+fn deref() -> *i64 {
+    let t: i64 = 1;
+    let pk: *i64 = &gk;
+    return &t - *pk;
+}
+
+fn method() -> *i64 {
+    let t: i64 = 1;
+    let c: i64 = 8;
+    return &t - c.get();
+}
+
+fn size() -> *i64 {
+    let t: i64 = 1;
+    return &t - sizeof(C);
+}
+
+fn let_field() -> *i64 {
+    let t: i64 = 1;
+    let c: C = C { off: 8 };
+    let k = c.off;
+    return &t - k;
+}
+
+fn let_global() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let k = gk;
+    return q - k;
+}
+
+fn sum() -> *i64 {
+    let t: i64 = 1;
+    return &t - (gk + small());
+}
