@@ -10705,16 +10705,27 @@ static void gen_ms64_call(Codegen* cg, AstNode* n, int indirect) {
     if (argc) emit(cg, "    add rsp, %d\n", 8 * argc);
 }
 
-// A syscall function is entered by the syscall instruction and leaves with sysret
-// to the ring 3 address in rcx, so a call never comes back (0.45.24; before, it
-// compiled). Ring 3 reaches it with syscall(nr, ...), or with
-// let (a, b) = syscall2(nr, ...) when it returns two values.
-static void refuse_syscall_fn_call(AstNode* n, AstNode* fn) {
-    diag_error(n->line, n->col,
-               "'%s' is a syscall function: the syscall instruction enters it and it returns with sysret "
-               "to ring 3, so it cannot be called; ring 3 reads %s",
-               n->name, (fn->flags & AF_PAIR) ? "its two values with let (a, b) = syscall2(nr, ...)"
-                                              : "its value with syscall(nr, ...)");
+// What enters a syscall or an interrupt function and how it leaves: never a
+// call, so a call to one does not come back.
+static const char* entry_kind(AstNode* fn) {
+    if (fn->flags & AF_SYSCALL)
+        return "a syscall function: the syscall instruction enters it and it returns with sysret to ring 3";
+    return "an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the "
+           "code it interrupted";
+}
+
+// A call to a syscall function (0.45.24; before, it compiled) or to an
+// interrupt function (0.45.26, hallazgo 108: `tick();` compiled, and iretq
+// popped the return address as rip and the caller's frame as cs, rflags, rsp
+// and ss). Ring 3 reaches a syscall function with syscall(nr, ...), or with
+// let (a, b) = syscall2(nr, ...) when it returns two values; the CPU runs an
+// interrupt function for its vector.
+static void refuse_entry_call(AstNode* n, AstNode* fn) {
+    const char* how = "the CPU runs it for its vector (asm(\"int N\") raises one)";
+    if (fn->flags & AF_SYSCALL)
+        how = (fn->flags & AF_PAIR) ? "ring 3 reads its two values with let (a, b) = syscall2(nr, ...)"
+                                    : "ring 3 reads its value with syscall(nr, ...)";
+    diag_error(n->line, n->col, "'%s' is %s, so it cannot be called; %s", n->name, entry_kind(fn), how);
 }
 
 static void place_text(AstNode* n, char* buf, int len);
@@ -10828,8 +10839,8 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
                 diag_error(n->line, n->col, "unknown function '%s'", n->name ? n->name : "(call)");
         } else {
             int want = fn->child_count - 1;
-            if (fn->flags & AF_SYSCALL) {
-                refuse_syscall_fn_call(n, fn);
+            if (fn->flags & (AF_SYSCALL | AF_INTERRUPT)) {
+                refuse_entry_call(n, fn);
             } else if (argc != want) {
                 diag_error(n->line, n->col, "function '%s' takes %d argument%s, not %d",
                            n->name, want, want == 1 ? "" : "s", argc);
@@ -26219,6 +26230,263 @@ static void check_frame_escapes(Codegen* cg, AstNode* fn) {
     free_frame_scan(&fs);
 }
 
+// ==== The address of a syscall or an interrupt function (0.45.26) ====
+// A call through a pointer to one does not come back (entry_kind), and the type
+// of a function pointer does not say what it points to. The address may be used
+// as a number: in arithmetic (an IDT gate's fields), by a builtin (wrmsr), held
+// by a local or passed to a parameter used only that way. A call through it,
+// a return, a store of the address as it is (a table read back and called), and
+// passing it where it may be called (an indirect call, thread_spawn, a method,
+// a generic, a function without a body here, or a parameter whose function
+// does one of these with it: entry_param_escapes) are refused.
+
+typedef enum { ENTRY_CALLED, ENTRY_PASSED, ENTRY_RETURNED, ENTRY_STORED } EntryUse;
+
+// A scan of fn's body for the uses of an address: names[i] holds it, the
+// address of holds[i]. With report set it is the scan of a function for &f
+// itself, and every escape is an error; without, the scan of a parameter
+// (names[0], holds[0] NULL: its callers say which function), which stops at the
+// first escape and leaves it in at, use, callee, param and inner.
+typedef struct {
+    Codegen* cg;
+    AstNode* fn;
+    const char** names;
+    AstNode** holds;
+    int nnames;
+    int report;
+    AstNode* entry;   // the function whose address the last holds_entry saw
+    AstNode* held;    // and the node, under its casts
+    AstNode* at;
+    EntryUse use;
+    const char* callee;
+    const char* param;
+    EntryUse inner;   // ENTRY_PASSED to param: what callee does with it
+} EntryScan;
+
+static int entry_param_escapes(Codegen* cg, AstNode* fn, int i, EntryUse* use);
+
+// 1 if a let in n declares name.
+static int let_declares(AstNode* n, const char* name) {
+    int i;
+    if (!n) return 0;
+    if (n->type == AST_LET && n->name && !strcmp(n->name, name)) return 1;
+    for (i = 0; i < n->child_count; i++)
+        if (let_declares(n->children[i], name)) return 1;
+    return 0;
+}
+
+// 1 if fn has a parameter or a local named name.
+static int fn_has_variable(AstNode* fn, const char* name) {
+    int i;
+    for (i = 0; i < fn->child_count - 1; i++)
+        if (fn->children[i]->name && !strcmp(fn->children[i]->name, name)) return 1;
+    return let_declares(fn->children[fn->child_count - 1], name);
+}
+
+// The syscall or interrupt function id names, unless a variable of fn has that name.
+static AstNode* entry_named(EntryScan* s, AstNode* id) {
+    AstNode* f;
+    if (!id || id->type != AST_IDENT || !id->name || fn_has_variable(s->fn, id->name)) return NULL;
+    f = find_func(s->cg, id->name);
+    return f && (f->flags & (AF_SYSCALL | AF_INTERRUPT)) ? f : NULL;
+}
+
+static int entry_name_index(EntryScan* s, const char* name) {
+    int i;
+    for (i = 0; name && i < s->nnames; i++)
+        if (!strcmp(s->names[i], name)) return i;
+    return -1;
+}
+
+// 1 if e is the address being followed, under any casts: a name that holds it,
+// or (in the scan of a function) &f, f as a value or label_addr(f) of a
+// syscall or interrupt function.
+static int holds_entry(EntryScan* s, AstNode* e) {
+    int k;
+    while (e && e->type == AST_CAST && e->child_count > 0) e = e->children[0];
+    if (!e) return 0;
+    s->held = e;
+    k = e->type == AST_IDENT ? entry_name_index(s, e->name) : -1;
+    if (k >= 0) {
+        s->entry = s->holds[k];
+        return 1;
+    }
+    if (!s->report) return 0;
+    if ((e->type == AST_ADDR_OF || (e->type == AST_CALL && e->name && !strcmp(e->name, "label_addr"))) &&
+        e->child_count == 1)
+        e = e->children[0];
+    s->entry = entry_named(s, e);
+    return s->entry != NULL;
+}
+
+// name holds the address of s->entry from here on.
+static void entry_follow(EntryScan* s, const char* name) {
+    if (!name || entry_name_index(s, name) >= 0) return;
+    s->names = safe_realloc(s->names, sizeof(char*) * (size_t)(s->nnames + 1));
+    s->holds = safe_realloc(s->holds, sizeof(AstNode*) * (size_t)(s->nnames + 1));
+    s->names[s->nnames] = name;
+    s->holds[s->nnames++] = s->entry;
+}
+
+static void refuse_entry_address(EntryScan* s);
+
+// An escape of the address at node at. 1 when the scan stops there.
+static int entry_found(EntryScan* s, AstNode* at, EntryUse use, const char* callee, const char* param) {
+    s->at = at;
+    s->use = use;
+    s->callee = callee;
+    s->param = param;
+    if (!s->report) return 1;
+    refuse_entry_address(s);
+    return 0;
+}
+
+// Argument i of call takes the address s->entry: 1 if only as a number (a
+// builtin other than thread_spawn, or a parameter its function does not let be
+// called), else the escape.
+static int entry_arg_escapes(EntryScan* s, AstNode* call, int i) {
+    AstNode* f;
+    if (builtin_index(call->name) >= 0) {
+        if (strcmp(call->name, "thread_spawn")) return 0;
+        return entry_found(s, s->held, ENTRY_PASSED, call->name, NULL);
+    }
+    f = find_func(s->cg, call->name);
+    if (!f || f->ntparams > 0 || (call->flags & AF_METHOD) || f->is_forward_decl || i >= f->child_count - 1 ||
+        fn_has_variable(s->fn, call->name))
+        return entry_found(s, s->held, ENTRY_PASSED, call_src_name(call), NULL);
+    if (!entry_param_escapes(s->cg, f, i, &s->inner)) return 0;
+    return entry_found(s, s->held, ENTRY_PASSED, call_src_name(call), f->children[i]->name);
+}
+
+// Walk n in order; 1 when a use lets the address be called (with report
+// clear). A let or an assignment to a local of the address follows that local.
+static int entry_escapes(EntryScan* s, AstNode* n) {
+    int i, k, last;
+    if (!n) return 0;
+    last = n->child_count - 1;
+    switch (n->type) {
+    case AST_CALL:
+        k = entry_name_index(s, n->name);
+        if (k >= 0) {
+            s->entry = s->holds[k];
+            if (entry_found(s, n, ENTRY_CALLED, n->name, NULL)) return 1;
+        }
+        for (i = 0; i < n->child_count; i++) {
+            if (holds_entry(s, n->children[i])) {
+                if (entry_arg_escapes(s, n, i)) return 1;
+            } else if (entry_escapes(s, n->children[i])) {
+                return 1;
+            }
+        }
+        return 0;
+    case AST_RETURN:
+        if (last >= 0 && holds_entry(s, n->children[0]))
+            return entry_found(s, s->held, ENTRY_RETURNED, NULL, NULL);
+        break;
+    case AST_LET:
+        if (last >= 0 && holds_entry(s, n->children[0])) {
+            entry_follow(s, n->name);
+            return 0;
+        }
+        break;
+    case AST_ASSIGN:
+        if (last >= 0 && holds_entry(s, n->children[0])) {
+            if (!fn_has_variable(s->fn, n->name)) return entry_found(s, s->held, ENTRY_STORED, NULL, NULL);
+            entry_follow(s, n->name);
+            return 0;
+        }
+        break;
+    case AST_ARRAY_ASSIGN:
+    case AST_FIELD_ASSIGN:
+    case AST_MEM_STORE:
+        if (last >= 0 && holds_entry(s, n->children[last]))
+            return entry_found(s, s->held, ENTRY_STORED, NULL, NULL);
+        break;
+    case AST_STRUCT_LITERAL:
+    case AST_ARRAY_LITERAL:
+        for (i = 0; i < n->child_count; i++)
+            if (holds_entry(s, n->children[i]) && entry_found(s, s->held, ENTRY_STORED, NULL, NULL))
+                return 1;
+        break;
+    default:
+        break;
+    }
+    for (i = 0; i < n->child_count; i++)
+        if (entry_escapes(s, n->children[i])) return 1;
+    return 0;
+}
+
+// What fn's parameter i lets happen to an address it gets, once per pair: 1
+// if it may be called (entry_escapes), with how in *use. A call back into a
+// pair still being scanned counts as safe: that path does nothing else with it.
+typedef struct { AstNode* fn; int param; int state; EntryUse use; } EntryParam;  // state 1 scanning, 2 safe, 3 escapes
+static EntryParam* g_entry_params;
+static int g_nentry_params;
+
+static int entry_param_escapes(Codegen* cg, AstNode* fn, int i, EntryUse* use) {
+    EntryScan s;
+    int k;
+    for (k = 0; k < g_nentry_params; k++) {
+        if (g_entry_params[k].fn != fn || g_entry_params[k].param != i) continue;
+        *use = g_entry_params[k].use;
+        return g_entry_params[k].state == 3;
+    }
+    g_entry_params = safe_realloc(g_entry_params, sizeof(EntryParam) * (size_t)(g_nentry_params + 1));
+    k = g_nentry_params++;
+    g_entry_params[k] = (EntryParam){ fn, i, 1, ENTRY_CALLED };
+    memset(&s, 0, sizeof s);
+    s.cg = cg;
+    s.fn = fn;
+    entry_follow(&s, fn->children[i]->name);
+    if (entry_escapes(&s, fn->children[fn->child_count - 1])) {
+        g_entry_params[k].state = 3;
+        g_entry_params[k].use = s.use;
+    } else {
+        g_entry_params[k].state = 2;
+    }
+    free(s.names);
+    free(s.holds);
+    *use = g_entry_params[k].use;
+    return g_entry_params[k].state == 3;
+}
+
+// The address of a syscall or interrupt function used where it may be called.
+static void refuse_entry_address(EntryScan* s) {
+    static const char* inner[] = { "calls it", "passes it where it may be called", "returns it",
+                                   "stores it as it is" };
+    char what[200];
+    const char* name = s->entry->name;
+    if (s->use == ENTRY_CALLED)
+        snprintf(what, sizeof what, "is called through '%s'", s->callee);
+    else if (s->use == ENTRY_PASSED && s->param)
+        snprintf(what, sizeof what, "goes to parameter '%s' of '%s', which %s", s->param, s->callee,
+                 inner[s->inner]);
+    else if (s->use == ENTRY_PASSED)
+        snprintf(what, sizeof what, "goes to '%s', which may call it", s->callee);
+    else if (s->use == ENTRY_RETURNED)
+        snprintf(what, sizeof what, "is returned, and the caller may call it");
+    else
+        snprintf(what, sizeof what, "is stored as it is, and what reads it back may call it");
+    diag_error(s->at->line, s->at->col,
+               "the address of '%s' %s; '%s' is %s, so a call through a pointer to it does not come back; use "
+               "the address only as a number: write it into %s%s)), directly or through a parameter used only "
+               "that way", name, what, name, entry_kind(s->entry),
+               (s->entry->flags & AF_SYSCALL) ? "an MSR (wrmsr(0xC0000082, &" : "an IDT gate (set_gate(n, &",
+               name);
+}
+
+// Every use of the address of a syscall or interrupt function in fn's body.
+static void check_entry_addresses(Codegen* cg, AstNode* fn) {
+    EntryScan s;
+    memset(&s, 0, sizeof s);
+    s.cg = cg;
+    s.fn = fn;
+    s.report = 1;
+    entry_escapes(&s, fn->children[fn->child_count - 1]);
+    free(s.names);
+    free(s.holds);
+}
+
 void gen_func(Codegen* cg, AstNode* n) {
     g_tail_acc = 0;
     g_tail_nparam = 0;
@@ -26368,6 +26636,7 @@ void gen_func(Codegen* cg, AstNode* n) {
      * the frame and the hosted -O2 while shapes look at the body. */
     lower_str(n);
     check_frame_escapes(cg, n);
+    check_entry_addresses(cg, n);
     if (!(n->is_pointer & 1) && n->value && enum_lookup(n->value) && !enum_ret_allowed(n))
         diag_error(n->line, n->col, "an enum cannot be returned");
     if (fn_ret_slice(n) && n->value && enum_lookup(n->value))

@@ -1,0 +1,37 @@
+tests/errors/memfix_entry_address.lap:31:5: error: the address of 'tick' is called through 'f'; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     31 |     f();
+        |     ^
+tests/errors/memfix_entry_address.lap:33:5: error: the address of 'tick' is called through 'g'; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     33 |     g();
+        |     ^
+tests/errors/memfix_entry_address.lap:36:5: error: the address of 'tick' is called through 'h2'; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     36 |     h2();
+        |     ^
+tests/errors/memfix_entry_address.lap:38:13: error: the address of 'sys_one' is called through 's'; 'sys_one' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so a call through a pointer to it does not come back; use the address only as a number: write it into an MSR (wrmsr(0xC0000082, &sys_one)), directly or through a parameter used only that way
+     38 |     let _ = s(1, 2);
+        |             ^
+tests/errors/memfix_entry_address.lap:39:17: error: the address of 'tick' goes to parameter 'f' of 'run', which calls it; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     39 |     let _ = run(&tick);
+        |                 ^
+tests/errors/memfix_entry_address.lap:40:21: error: the address of 'sys_one' goes to parameter 'f' of 'run_via', which passes it where it may be called; 'sys_one' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so a call through a pointer to it does not come back; use the address only as a number: write it into an MSR (wrmsr(0xC0000082, &sys_one)), directly or through a parameter used only that way
+     40 |     let _ = run_via(&sys_one);
+        |                     ^
+tests/errors/memfix_entry_address.lap:41:18: error: the address of 'tick' goes to parameter 'f' of 'keep', which stores it as it is; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     41 |     let _ = keep(&tick);
+        |                  ^
+tests/errors/memfix_entry_address.lap:42:18: error: the address of 'tick' goes to parameter 'f' of 'give', which returns it; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     42 |     let _ = give(&tick);
+        |                  ^
+tests/errors/memfix_entry_address.lap:43:16: error: the address of 'tick' is stored as it is, and what reads it back may call it; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     43 |     table[1] = &tick as i64;
+        |                ^
+tests/errors/memfix_entry_address.lap:44:13: error: the address of 'sys_one' is stored as it is, and what reads it back may call it; 'sys_one' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so a call through a pointer to it does not come back; use the address only as a number: write it into an MSR (wrmsr(0xC0000082, &sys_one)), directly or through a parameter used only that way
+     44 |     ticks = &sys_one;
+        |             ^
+tests/errors/memfix_entry_address.lap:45:26: error: the address of 'tick' goes to 'thread_spawn', which may call it; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     45 |     let _ = thread_spawn(&tick, 0, 0);
+        |                          ^
+tests/errors/memfix_entry_address.lap:46:12: error: the address of 'tick' is returned, and the caller may call it; 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so a call through a pointer to it does not come back; use the address only as a number: write it into an IDT gate (set_gate(n, &tick)), directly or through a parameter used only that way
+     46 |     return &tick;
+        |            ^
+12 errors, compilation failed

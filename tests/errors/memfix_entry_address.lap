@@ -1,0 +1,47 @@
+// The address of a syscall or an interrupt function where it may be called is an error (0.45.26):
+// the CPU enters such a function (the syscall instruction, an IDT gate) and it returns with sysret
+// or iretq, so a call through a pointer to it never comes back, and a function pointer's type does
+// not say what it points to. 0.45.25 compiled every line: a call through a local that holds &f, f
+// as a value or label_addr(f), or through a copy; a function that calls, passes on, returns or
+// stores its parameter; a return; a store in a global or an array; thread_spawn. Writing the
+// address into an IDT gate or an MSR, directly or through a parameter used only that way, stays
+// allowed (tests/memfix/kernel_entry_address_ok.lap; the kernels of tests/ that do it build as
+// before).
+let ticks: i64 = 0;
+let table: [i64; 4];
+
+interrupt fn tick() {
+    ticks = ticks + 1;
+}
+
+syscall fn sys_one(nr: i64, a1: i64) -> i64 {
+    return a1;
+}
+
+fn run(f: i64) -> i64 { return f(); }
+fn run_via(f: i64) -> i64 { return run(f); }
+fn keep(f: i64) -> i64 {
+    table[0] = f;
+    return 0;
+}
+fn give(f: i64) -> i64 { return f; }
+
+fn main() -> i64 {
+    let f = &tick;
+    f();
+    let g = tick;
+    g();
+    let h = label_addr(tick);
+    let h2 = h;
+    h2();
+    let s = &sys_one;
+    let _ = s(1, 2);
+    let _ = run(&tick);
+    let _ = run_via(&sys_one);
+    let _ = keep(&tick);
+    let _ = give(&tick);
+    table[1] = &tick as i64;
+    ticks = &sys_one;
+    let _ = thread_spawn(&tick, 0, 0);
+    return &tick;
+}

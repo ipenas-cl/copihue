@@ -1,0 +1,158 @@
+// Flat kernel at 0x8000 for QEMU (0.45.26, with and without --checked): what stays allowed with
+// the address of an interrupt or a syscall function, which may not go where it could be called
+// (tests/errors/memfix_entry_address.lap). Gate 32 is written through a local and two functions
+// whose parameter only passes it on or splits it; gate 33 from label_addr(tock), gate 34 from
+// tick as a value under a cast; low_bits reads one as a number, and program writes the address of
+// sys_one into LSTAR through its parameter (never entered here). `int 32`, `int 33` and `int 34`
+// then run the handlers. COM1 says MEMOK, or FAIL and the number of the first check that failed.
+
+packed struct IdtEntry {
+    off_lo: u16,
+    sel: u16,
+    ist: u8,
+    typ: u8,
+    off_mid: u16,
+    off_hi: u32,
+    zero: u32
+}
+
+packed struct DescPtr { limit: u16, base: u64 }
+
+let idt: [IdtEntry; 64];
+let ticks: i64 = 0;
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+interrupt fn tick() {
+    ticks = ticks + 1;
+}
+
+interrupt fn tock() {
+    ticks = ticks + 10;
+}
+
+syscall fn sys_one(nr: i64, a1: i64) -> i64 {
+    return a1;
+}
+
+fn set_gate(n: i64, handler: i64) -> i64 {
+    idt[n].off_lo = (handler & 0xFFFF) as u16;
+    idt[n].sel = 0x08;
+    idt[n].ist = 0;
+    idt[n].typ = 0x8E;
+    idt[n].off_mid = ((handler >> 16) & 0xFFFF) as u16;
+    idt[n].off_hi = (handler >> 32) as u32;
+    idt[n].zero = 0;
+    return 0;
+}
+
+fn gate_via(n: i64, h: i64) -> i64 {
+    let k = h;
+    return set_gate(n, k);
+}
+
+fn low_bits(h: i64) -> i64 { return h & 0xFFFF; }
+
+fn program(entry: i64) -> i64 {
+    wrmsr(0xC0000082, entry);
+    return 0;
+}
+
+fn frames() -> i64 {
+    let h = &tick;
+    gate_via(32, h);
+    set_gate(33, label_addr(tock));
+    set_gate(34, tick as i64);
+    program(&sys_one);
+    let idtr: DescPtr;
+    idtr.limit = 1023;
+    idtr.base = idt as u64;
+    lidt(&idtr);
+    check(1, low_bits(h) == (h & 0xFFFF));
+    check(2, (rdmsr(0xC0000082) & 0xFFFFFFFF) == (&sys_one & 0xFFFFFFFF));
+    asm("int 32");
+    asm("int 33");
+    asm("int 34");
+    check(3, ticks == 12);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    frames();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x5FF8");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
