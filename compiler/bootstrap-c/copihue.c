@@ -1263,6 +1263,24 @@ static int fn_sret_align(AstNode* fn) {
     return st ? st->align : 8;
 }
 
+// The address of fn taken at `at` (&f, f as a value, label_addr(f)). A function
+// that returns an enum, a struct or a slice writes it where its caller points rdi
+// (fn_sret); a call through a function pointer does not know that, passes its
+// first argument there, and the function writes through it (0.45.25, hallazgo
+// 105: `let f = &look; f(5);` wrote at address 5). Such an address is refused.
+static void check_fn_address(AstNode* at, AstNode* fn) {
+    char what[160];
+    if (!fn_sret(fn)) return;
+    if (enum_ret_allowed(fn)) snprintf(what, sizeof what, "the enum %s", fn->value);
+    else if (fn_ret_slice(fn)) snprintf(what, sizeof what, "a slice");
+    else snprintf(what, sizeof what, "the struct %s", fn->value);
+    diag_error(at->line, at->col,
+               "cannot take the address of '%s': it returns %s through a destination that only a call by name "
+               "passes, and a call through a function pointer would make it write where its first argument "
+               "points; call it by name, or take the address of a function that returns a number or fills a "
+               "pointer it gets", fn->name, what);
+}
+
 // x86 scale is only 1, 2, 4 or 8. A larger power of two is shl at hosted
 // -O2 (emit_scale_reg). Anything else stays imul.
 static int scale_ok(int elem) {
@@ -11082,8 +11100,10 @@ static int gen_label_addr(Codegen* cg, AstNode* n) {
         return 1;
     }
     const char* name = n->children[0]->name;
-    if (!is_code_label(cg, name) && !find_func(cg, name) && !is_data_name(cg, name))
+    AstNode* fn = is_code_label(cg, name) ? NULL : find_func(cg, name);
+    if (!is_code_label(cg, name) && !fn && !is_data_name(cg, name))
         diag_error(n->line, n->col, "unknown label '%s'", name);
+    if (fn) check_fn_address(n->children[0], fn);
     emit(cg, "    lea rax, [%s]\n", target_nasm(cg, n->children[0]));
     return 1;
 }
@@ -13579,6 +13599,7 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
 
     if (var->type == AST_IDENT) {
         Symbol* hw = var->name ? symtab_lookup_symbol(cg->symtab, var->name) : NULL;
+        AstNode* fn;
         if (hw && (hw->is_vec || hw->drop_kind)) {
             diag_error(var->line, var->col, hw->is_vec
                        ? "a vec has no address" : "an owning pointer has no address");
@@ -13608,8 +13629,9 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, var->name);
             if (gvar) {
                 emit(cg, "    lea rax, [%s]\n", gvar->name);
-            } else if (find_func(cg, var->name)) {
+            } else if ((fn = find_func(cg, var->name))) {
                 // Address of a function, for an IDT gate or a syscall table.
+                check_fn_address(var, fn);
                 emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
             } else if (is_data_name(cg, var->name)) {
                 // `data gdtr` is a label, not a `let`. bits 16/32 cannot `lea rax`.
@@ -17715,6 +17737,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     else emit(cg, "    xor rax, rax\n");
                 } else if (is_data_name(cg, n->name) || find_func(cg, n->name)) {
                     const char* sym = target_nasm(cg, n);
+                    AstNode* named_fn = find_func(cg, n->name);
+                    if (named_fn) check_fn_address(n, named_fn);
                     if (legacy_bits()) emit(cg, "    mov eax, %s\n", sym);
                     else emit_sym_addr(cg, "rax", sym);
                 } else if (n->qual && enum_lookup(n->qual)) {

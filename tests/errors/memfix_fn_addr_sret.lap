@@ -1,0 +1,34 @@
+// The address of a function that returns an enum, a struct or a slice is an error (0.45.25, hallazgo
+// 105): such a function writes its result where its caller points rdi, and a call through a function
+// pointer does not pass that destination, so the function writes where its first argument points.
+// 0.45.24 compiled every line here; `let f = &look; f(5);` wrote the enum at address 5. The address
+// of a function that returns a number stays allowed (tests/lang/fn_pointer.lap).
+enum Color { Red, Green, Blue }
+struct P { x: i64, y: i64 }
+
+fn look(n: i64) -> Color {
+    if (n > 3) { return Color::Red; }
+    return Color::Blue;
+}
+
+fn mkp(n: i64) -> P { return P { x: n, y: n }; }
+
+fn name(n: i64) -> str { return "ab"; }
+
+fn num(n: i64) -> i64 { return n; }
+
+fn apply(f: i64, n: i64) -> i64 { return f(n); }
+
+fn main() -> i32 {
+    let f = &look;
+    f(5);
+    let g = &mkp;
+    let h = &name;
+    let r = apply(&look, 5);
+    let t: [i64; 2];
+    t[0] = &mkp;
+    let b = look;
+    let l = label_addr(name);
+    let ok = &num;
+    return 0;
+}
