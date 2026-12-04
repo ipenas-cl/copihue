@@ -1,6 +1,8 @@
 // A statement that is an expression is generated since 0.45.18 (hallazgo 84), so what is wrong in
-// it is reported, as in `let _ = e;`; since 0.45.25 the dropped value is an error too (hallazgo 86).
-// With 0.45.17 nothing of it was generated and each line here compiled without a message.
+// it is reported, as in `let _ = e;`; since 0.45.25 the dropped value is an error too (hallazgo 86),
+// and since 0.45.27 only when nothing else in it is (0.45.26 also offered 'nope = nope + 1;' for an
+// undeclared nope). With 0.45.17 nothing of it was generated and each line here compiled without a
+// message.
 
 fn bump(p: *i64) -> i64 {
     *p = *p + 1;

@@ -1,0 +1,37 @@
+tests/errors/memfix_frame_offset_any.lap:24:17: error: cannot return &t - gk: it comes from &t (line 24), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn global(out: *i64)) and fill it
+     24 |     return &t - gk;
+        |                 ^
+tests/errors/memfix_frame_offset_any.lap:29:15: error: cannot store &t - gk in the global 'gp', which outlives the function: it comes from &t (line 29), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     29 |     gp = &t - gk;
+        |               ^
+tests/errors/memfix_frame_offset_any.lap:35:19: error: cannot return &t - c.off: it comes from &t (line 35), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn field(out: *i64)) and fill it
+     35 |     return &t - c.off;
+        |                   ^
+tests/errors/memfix_frame_offset_any.lap:40:19: error: cannot return &t - o.off: it comes from &t (line 40), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn param_field(out: *i64)) and fill it
+     40 |     return &t - o.off;
+        |                   ^
+tests/errors/memfix_frame_offset_any.lap:46:21: error: cannot return &t - ks[0]: it comes from &t (line 46), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn element(out: *i64)) and fill it
+     46 |     return &t - ks[0];
+        |                     ^
+tests/errors/memfix_frame_offset_any.lap:51:23: error: cannot return &t - small(...): it comes from &t (line 51), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn call(out: *i64)) and fill it
+     51 |     return &t - small();
+        |                       ^
+tests/errors/memfix_frame_offset_any.lap:57:18: error: cannot return &t - *pk: it comes from &t (line 57), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn deref(out: *i64)) and fill it
+     57 |     return &t - *pk;
+        |                  ^
+tests/errors/memfix_frame_offset_any.lap:63:23: error: cannot return &t - c.get(...): it comes from &t (line 63), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn method(out: *i64)) and fill it
+     63 |     return &t - c.get();
+        |                       ^
+tests/errors/memfix_frame_offset_any.lap:68:25: error: cannot return &t - sizeof(...): it comes from &t (line 68), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn size(out: *i64)) and fill it
+     68 |     return &t - sizeof(C);
+        |                         ^
+tests/errors/memfix_frame_offset_any.lap:75:17: error: cannot return &t - k: it comes from &t (line 75), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn let_field(out: *i64)) and fill it
+     75 |     return &t - k;
+        |                 ^
+tests/errors/memfix_frame_offset_any.lap:82:16: error: cannot return q - k: it comes from &t (line 80), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn let_global(out: *i64)) and fill it
+     82 |     return q - k;
+        |                ^
+tests/errors/memfix_frame_offset_any.lap:87:30: error: cannot return &t - (gk + small(...)): it comes from &t (line 87), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn sum(out: *i64)) and fill it
+     87 |     return &t - (gk + small());
+        |                              ^
+12 errors, compilation failed

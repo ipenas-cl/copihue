@@ -139,6 +139,10 @@
 #    tests/memfix/kernel_entry_address_ok.lap (0.45.26, with and without --checked) writes the
 #    address of interrupt functions into IDT gates through a local, label_addr, a cast and a chain
 #    of parameters used only as numbers, and of a syscall function into LSTAR, then raises them.
+#    tests/memfix/kernel_frame_parts_ok.lap (0.45.27, with and without --checked) stores an integer
+#    field of the struct a call returns when the call got &t for another field, subtracts two
+#    addresses, runs an asm that moves no data next to &t and one that moves data in a function
+#    that gets only values, and reads rsp in an asm of kmain, which never returns.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -245,7 +249,7 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_syscall_pair.lap tests/memfix/kernel_frame_align.lap \
          tests/memfix/kernel_syscall_clear.lap tests/memfix/kernel_frame_align_wide.lap \
          tests/memfix/kernel_syscall_xmm.lap tests/memfix/kernel_enum_method.lap \
-         tests/memfix/kernel_entry_address_ok.lap; do
+         tests/memfix/kernel_entry_address_ok.lap tests/memfix/kernel_frame_parts_ok.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -368,7 +372,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_enum_method.lap -O0" "kernel_enum_method.lap -O2" \
               "kernel_enum_method.lap -O0 --checked" "kernel_enum_method.lap -O2 --checked" \
               "kernel_entry_address_ok.lap -O0" "kernel_entry_address_ok.lap -O2" \
-              "kernel_entry_address_ok.lap -O0 --checked" "kernel_entry_address_ok.lap -O2 --checked"; do
+              "kernel_entry_address_ok.lap -O0 --checked" "kernel_entry_address_ok.lap -O2 --checked" \
+              "kernel_frame_parts_ok.lap -O0" "kernel_frame_parts_ok.lap -O2" \
+              "kernel_frame_parts_ok.lap -O0 --checked" "kernel_frame_parts_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

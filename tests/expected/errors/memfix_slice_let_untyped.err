@@ -1,0 +1,10 @@
+tests/errors/memfix_slice_let_untyped.lap:15:9: error: a slice local is declared with its type: write 'let a: []u8 = ...;' (a let without a type takes a slice only from a call that returns one)
+     15 |     let a = s;
+        |         ^
+tests/errors/memfix_slice_let_untyped.lap:16:9: error: a slice local is declared with its type: write 'let b: []u8 = ...;' (a let without a type takes a slice only from a call that returns one)
+     16 |     let b = t.text;
+        |         ^
+tests/errors/memfix_slice_let_untyped.lap:17:18: error: expected i64, found []u8; to keep the slice declare 'let n: []u8', or read .ptr or .len
+     17 |     let n: i64 = word();
+        |                  ^
+3 errors, compilation failed

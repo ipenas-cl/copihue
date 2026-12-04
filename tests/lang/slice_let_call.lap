@@ -1,0 +1,56 @@
+// `let s = f()` without a type, where f is a function, a method or a generic that returns a slice,
+// is that slice (0.45.27), as `let p = make()` is the struct a call returns: the same code as
+// `let s: str = f()`. 0.45.26 refused each of these lets ('a slice must be declared as []u8'), and
+// for a method each use of s was one more error ('s has type untyped, which has no field ...').
+// Without a call, a slice local is declared with its type (tests/errors/slice_let_untyped.lap).
+// Each value on its line.
+let gbuf: [u8; 8] = [104, 101, 108, 108, 111, 0, 0, 0];
+let gw: [i64; 3] = [7, 8, 9];
+
+trait Nm { fn nm(a: Self) -> str }
+impl Nm for i64 {
+    fn nm(a: Self) -> str { return slice(&gbuf[0], a); }
+}
+
+trait Ws { fn ws(a: Self) -> []i64 }
+impl Ws for i64 {
+    fn ws(a: Self) -> []i64 { return slice(&gw[0], a); }
+}
+
+fn name(n: i64) -> str {
+    return slice(&gbuf[0], n);
+}
+
+fn pick<T>(n: T) -> str {
+    return slice(&gbuf[1], n);
+}
+
+fn total(xs: []i64) -> i64 {
+    let t: i64 = 0;
+    for x in xs { t = t + x; }
+    return t;
+}
+
+fn main() -> i64 {
+    let k: i64 = 3;
+    let s = k.nm();
+    print(s);
+    println("");
+    print_int(s.len);
+    println("");
+    print_int(s[2]);
+    println("");
+    let w = k.ws();
+    print_int(total(w));
+    println("");
+    let f = name(5);
+    print(f);
+    println("");
+    let g = pick(2);
+    print(g);
+    println("");
+    s = name(1);
+    print(s);
+    println("");
+    return 0;
+}

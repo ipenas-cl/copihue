@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.26** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.27** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -67,6 +67,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
 - Values that were wrong in silence (0.45.25): a call statement that drops any enum is an error (`look(5);`; before, only an enum with `Ok` and `Err`), and so is a statement that only computes a value (`x == 1;`, which almost always meant `x = 1;`, or a `for` step `i + 1`); `let _ = e;` drops a value on purpose. Every frame slot is whole qwords, so a local after a struct of 17 or 3 bytes stays 8-aligned (an atomic on it is one access), and a local of an `align(16)` type starts 16-aligned. A `syscall fn` clears the registers it does not return before `sysret` (ring 3 got its arguments and the address of a local of the kernel's stack). The address of a function that returns an enum, a struct or a slice is an error (a call through the pointer made it write where its first argument pointed) (below).
 - Values that were wrong in silence (0.45.26): a local, a parameter copy or a temporary of a type that asks for more than `align(16)` is an error (the frame is 16-aligned, so it was not), and an array local of an `align(16)` type starts 16-aligned. A `syscall fn` or `interrupt fn` writes no `xmm` register (hosted `-O2` byte loops left kernel bytes there). `let r = f();` of an enum with `r` never read is an error, and `let m = k.get();` of a method that returns an enum is that enum (it was the address of a temporary, so `match m` reached `ud2`). The address of a `syscall` or `interrupt` function may go to an IDT gate or an MSR, not where it could be called, and an `interrupt fn` cannot be called (below).
+- Values that were wrong in silence (0.45.27): `q - k` of a frame address and any `k` that is not an address (a global, a field, a call) is followed by the frame check; an `asm` that reads `rbp` or `rsp`, one that moves data in a function that takes an address of its frame, and a frame address passed to a function with such an `asm` are errors (the check does not read assembly); an integer field of a struct passed by value brings what the caller put there; a struct passed to a call through a function pointer is a struct used as a number, an error. Allowed now: `gx = mk(&t, 0).v` when `mk` puts `&t` in another field, and `let s = k.nm();` of a function, a method or a generic that returns a slice, which is that slice (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -2175,6 +2176,286 @@ eaddr.lap:12:5: error: 'tick' is an interrupt function: the CPU enters it throug
 
 0.45.25 compiled all three. Fix: write the address into an IDT gate or an MSR, directly or through a parameter used only that way; let the CPU run an interrupt function for its vector. A local that holds the address is followed wherever it is used in the function, whatever is assigned to it later. A `data` block that names a function is not followed. The 16 places of this repository that took such an address (`set_gate(n, &isr)` 9 times in 6 programs, `wrmsr(0xC0000082, &sys)` in 3, `program_syscall(&sys_write)` in 2, `let h = &timer;` read as a number in 1) build as before, and no program changes. Tests: `tests/errors/memfix_entry_address.lap`, `memfix_interrupt_fn_call.lap`, and `tests/memfix/kernel_entry_address_ok.lap` under QEMU (gates through a local, `label_addr`, a cast and a chain of parameters, then `int 32` to `int 34`).
 
+### `q - k` of a frame address, for any `k` that is not an address (0.45.27)
+
+The frame check followed `q - k` only when `k` was a literal, a variable of an integer type, or arithmetic of those; with `k` a global, a field, an element, a call, `*p`, a method, `sizeof` or a `let` of one of those, the address of a local left the frame. Now `q - k` comes from `q` unless `k` is an address as its declarations say (`&x`, a string, a cast to a pointer, a variable, a call, a global or a field whose type is a pointer): then it is a difference of two addresses, a number. `qk_ok.lap` prints `27`:
+
+```
+let gk: i64 = 8;
+
+fn gap() -> i64 {
+    let a: [i64; 4] = [1, 2, 3, 4];
+    let q: *i64 = &a[3];
+    let p0: *i64 = &a[0];
+    let d: i64 = q - p0;         // two addresses: a number
+    return d + *(q - gk);        // q - gk stays in the frame: a[2]
+}
+
+fn main() -> i64 {
+    print_int(gap());            // 27
+    println("");
+    return 0;
+}
+```
+
+`qk.lap` returns `&t - gk`:
+
+```
+let gk: i64 = 8;
+
+fn below() -> *i64 {
+    let t: i64 = 1;
+    return &t - gk;
+}
+
+fn main() -> i64 {
+    return 0;
+}
+```
+
+```
+qk.lap:5:17: error: cannot return &t - gk: it comes from &t (line 5), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
+      5 |     return &t - gk;
+        |                 ^
+1 error, compilation failed
+```
+
+0.45.26 compiled it, and the 12 other forms measured. Fix: as for any frame address that leaves. An element or a value read through a pointer counts as an offset even when it holds an address, so `&t - ptrs[0]` stored in a global is refused although it is a number; write the difference from two pointer variables. Tests: `tests/errors/memfix_frame_offset_any.lap`, `tests/lang/frame_parts_ok.lap`.
+
+### An asm and an address of the frame (0.45.27)
+
+The frame check does not read assembly. In a function whose frame ends when it returns (not `main`, `_start` or one that never returns; a `naked` function has no frame of its own), these are errors: an `asm` that reads `rbp` or `rsp` as a value (an operand after the first, `push` or `xchg`, the memory operand of `lea`; `mov rax, [rbp-8]` and `sub rsp, 32` do not); an `asm` that moves data in a function that takes an address of its frame, since that address may be in a register or a local the `asm` reads; and passing an address of a frame to a function that has an `asm` that moves data, which may keep it (and what it reads through it). An `asm` made only of `cli`, `sti`, `hlt`, `nop`, `pause`, `cld`, `std`, `clc`, `stc`, `cmc`, a fence, `ud2`, `int3` or labels moves no data. `asm_ok.lap` prints `42`:
+
+```
+let gres: i64 = 0;
+
+fn keep_value(n: i64) -> i64 {
+    asm("mov [gres], rdi");      // gets a number, not an address
+    return 0;
+}
+
+fn twice() -> i64 {
+    let t: i64 = 21;
+    let q: *i64 = &t;
+    asm("nop");                  // moves no data
+    keep_value(*q * 2);
+    return gres;
+}
+
+fn main() -> i64 {
+    print_int(twice());          // 42
+    println("");
+    return 0;
+}
+```
+
+`asm.lap` stores `rbp`, a register that may hold `&t`, and its parameter in `gp`:
+
+```
+let gp: *i64 = 0;
+
+fn leak() {
+    asm("mov [gp], rbp");
+}
+
+fn stash() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    asm("mov [gp], rax");
+}
+
+fn put(p: *i64) {
+    asm("mov [gp], rdi");
+}
+
+fn pass() {
+    let t: i64 = 1;
+    put(&t);
+}
+
+fn main() -> i64 {
+    return 0;
+}
+```
+
+```
+asm.lap:4:5: error: this asm reads rbp, an address of this function's frame, which is gone after the return, and the frame check does not read assembly to see where it goes; take the address in the language (&x as i64), which the check follows, or keep the asm in main, _start or a function that never returns
+      4 |     asm("mov [gp], rbp");
+        |     ^
+asm.lap:10:5: error: this asm is in a function that takes &t (line 9), an address of its frame, and the frame check does not read assembly, so it cannot tell whether the asm keeps that address after the return; move the asm to a function that gets only values (no address of a frame), or keep that storage in a global or in heap memory
+     10 |     asm("mov [gp], rax");
+        |     ^
+asm.lap:19:9: error: cannot pass &t to 'put', which has an asm, and the frame check does not read assembly: it may keep its parameter 'p' after it returns: 't' lives in this function's frame, which is gone after the return; pass the value itself, or the address of a global or of heap memory
+     19 |     put(&t);
+        |         ^
+3 errors, compilation failed
+```
+
+0.45.26 compiled all three (10 forms measured). Fix: what each message says. The rule refuses safe code too (an `asm("int 32")` after `lidt(&idtr)` in the same function); two kernels of this repository did that and now load the descriptor in a function of their own (`tests/usermode/kernel.lap`, `tests/memfix/kernel_entry_address_ok.lap`; the first also read `rbp` in its `interrupt fn` and now takes `&here` of a local). Tests: `tests/errors/memfix_frame_asm.lap`, and `tests/memfix/kernel_frame_parts_ok.lap` under QEMU.
+
+### An integer field of a struct, into a function and out of one (0.45.27)
+
+A function's summary now says which parameters it may give back in an integer field of the struct it returns, so `gx = mk(&t, 7).v` stores the 7 when `mk` puts `&t` in `p` and its second argument in `v` (0.45.26 refused it: the frame address could be in any field). And an integer field of a struct passed by value brings what the caller put there: with 0.45.26 `fn keepv(b: S) { gx = b.v; }` with `s.v = &t as i64; keepv(s);` compiled (hallazgo 109; 4 forms, also giving `b.v` back or rebuilding the struct). `parts_ok.lap` prints `20`:
+
+```
+struct S { p: *i64, v: i64 }
+
+let gx: i64 = 0;
+
+fn mk(x: *i64, n: i64) -> S {
+    return S { p: x, v: n };
+}
+
+fn count() -> i64 {
+    let t: i64 = 5;
+    gx = mk(&t, 7).v;            // v holds n, not &t
+    let r: S = mk(&t, 8);
+    return gx + r.v + *r.p;
+}
+
+fn main() -> i64 {
+    print_int(count());          // 20
+    println("");
+    return 0;
+}
+```
+
+`parts.lap` hides `&t` in an integer field:
+
+```
+struct S { p: *i64, v: i64 }
+
+let gx: i64 = 0;
+
+fn keepv(b: S) {
+    gx = b.v;
+}
+
+fn hide() {
+    let t: i64 = 1;
+    let s: S = S { p: 0, v: 0 };
+    s.v = &t as i64;
+    keepv(s);
+}
+
+fn main() -> i64 {
+    return 0;
+}
+```
+
+```
+parts.lap:13:11: error: cannot pass s to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 12, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
+     13 |     keepv(s);
+        |           ^
+1 error, compilation failed
+```
+
+Fix: keep a number, not an address, in the field. What a function reads through a parameter and gives back may still be in any field of its struct. Tests: `tests/errors/memfix_frame_struct_param.lap`, `tests/lang/frame_parts_ok.lap`.
+
+### `let s = f()` of a call that returns a slice (0.45.27)
+
+`let s = name(3);`, `let s = k.nm();` and `let s = pick(3);` without a type, where the function, the method or the generic returns `str` or `[]T`, make `s` that slice, as `let p = make()` takes the struct a call returns: the code is the one of `let s: str = k.nm();`. 0.45.26 refused them (`a slice must be declared as []u8`), and for a method each use of `s` was one more error (`s has type untyped, which has no field 'len'`). `slicelet_ok.lap` prints `hel` and `3`:
+
+```
+let gbuf: [u8; 5] = [104, 101, 108, 108, 111];
+
+trait Nm { fn nm(a: Self) -> str }
+impl Nm for i64 { fn nm(a: Self) -> str { return slice(&gbuf[0], a); } }
+
+fn main() -> i64 {
+    let k: i64 = 3;
+    let s = k.nm();
+    print(s);                    // hel
+    println("");
+    print_int(s.len);            // 3
+    println("");
+    return 0;
+}
+```
+
+Without a call, a slice local is declared with its type, and a slice is not given to a `let` of another type (`slicelet.lap`):
+
+```
+fn word() -> str {
+    return "abc";
+}
+
+fn main() -> i64 {
+    let s: str = word();
+    let a = s;
+    let n: i64 = word();
+    return 0;
+}
+```
+
+```
+slicelet.lap:7:9: error: a slice local is declared with its type: write 'let a: []u8 = ...;' (a let without a type takes a slice only from a call that returns one)
+      7 |     let a = s;
+        |         ^
+slicelet.lap:8:18: error: expected i64, found []u8; to keep the slice declare 'let n: []u8', or read .ptr or .len
+      8 |     let n: i64 = word();
+        |                  ^
+2 errors, compilation failed
+```
+
+(0.45.26 said `a slice must be declared as []u8` for both, also for the `let` declared `i64`.) Tests: `tests/lang/slice_let_call.lap`, `tests/errors/memfix_slice_let_untyped.lap`.
+
+### A struct is not the argument of a call through a function pointer (0.45.27)
+
+A call through a function pointer has no parameter types, and 0.45.26 passed a struct there as its address, a number, with no message (`f(p)` was `lea rax, [rbp-16]`): R2 of [DESIGN_SECURITY](docs/DESIGN_SECURITY.md) left open. Now it is the error of a struct used as a number. `sind_ok.lap` prints `7`:
+
+```
+struct P { x: i64, y: i64 }
+
+fn take(n: i64) -> i64 {
+    return n;
+}
+
+fn main() -> i64 {
+    let f = &take;
+    let p: P = P { x: 3, y: 4 };
+    print_int(f(p.x) + f(p.y));  // 7
+    println("");
+    return 0;
+}
+```
+
+With `print_int(f(p));` (`sind.lap`):
+
+```
+sind.lap:10:17: error: 'p' is a struct P, not a number; write a field (p.x), &p for its address, or compare field by field
+     10 |     print_int(f(p));
+        |                 ^
+1 error, compilation failed
+```
+
+An `ms64 fn` pointer keeps its own message (`an ms64 call takes integers and pointers; ...`). Test: `tests/errors/memfix_struct_indirect_arg.lap` (6 forms; 0.45.26 compiled them all).
+
+### Messages (0.45.27)
+
+A statement that only computes a value says so only when nothing else in it is wrong: `nope + 1;` with `nope` not declared is `use of undeclared variable 'nope'` alone (0.45.26 also offered `nope = nope + 1;`). `let (a, b) = n.syscall2(1);` is one error (`msg.lap`):
+
+```
+fn main() -> i64 {
+    let n: i64 = 39;
+    nope + 1;
+    let (a, b) = n.syscall2(1);
+    return a + b;
+}
+```
+
+```
+msg.lap:4:20: error: syscall2 is a builtin, not a method: write let (a, b) = syscall2(nr, ...);
+      4 |     let (a, b) = n.syscall2(1);
+        |                    ^
+msg.lap:3:5: error: use of undeclared variable 'nope'
+      3 |     nope + 1;
+        |     ^
+2 errors, compilation failed
+```
+
+Still as before: the errors the parser gives (line 4 above) come before those of generating the function (line 3), and `let (a, b) = sys_two(1, 2);` of a `syscall fn` gives two errors.
+
 ### A function cannot be named like a built-in (0.45.17)
 
 A call by the name of a built-in (`read`, `write`, `free`, `strcmp`, `push`, `cpuid`, ... 103 names) is always the built-in's, so a function of the program, also of a module, named like one is an error where it is declared. `bname_ok.lap` prints `42`:
@@ -2864,7 +3145,7 @@ Copihue is slower on recursive code (`fib`), on the matching engine, and on a gr
 - `examples/`: example programs; `examples/lowlat/` has the low-latency cases
 - `bench/`: benchmarks outside `make test`
 - `docs/REFERENCE.md`: language reference; `docs/DESIGN_*.md`: one note per feature
-- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17), and R3, a discarded enum (`Ok`/`Err` in 0.45.17, every enum in 0.45.25, a `let` that keeps one and never reads it in 0.45.26) and `let _`: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
+- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17; also as the argument of a call through a function pointer, 0.45.27), and R3, a discarded enum (`Ok`/`Err` in 0.45.17, every enum in 0.45.25, a `let` that keeps one and never reads it in 0.45.26) and `let _`; SEC-1 (R2 and R3) is not closed whole: a value of `r = f()` that is never read before `r` is set again or the function ends, a local hidden by another of the same name that is read, and an enum stored in a field of a local struct that is never read still compile: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
 - `docs/STATUS.md`, `docs/KERNELS.md`: detailed limits, test inventory and kernel modes
 - `compiler/native/x64.c`: x86-64 instruction encoder, the first piece of writing the ELF without `nasm` and `ld`; `make native-test` compares it with `nasm`. Inventory and design: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)
 - `compiler/native/asm.c`: assembler for the NASM text the compiler emits (labels, jump relaxation, `call`, `.data`/`.rodata`/`.bss`, `extern` in `-c` objects); `make native-test` checks the bytes, the `.bss` size and the relocations against `nasm -f elf64` on all the corpus programs. Used by `copihue`: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)

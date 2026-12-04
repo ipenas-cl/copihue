@@ -109,6 +109,7 @@ tests/lang/frame_keeps_ok.lap
 tests/lang/frame_method_ok.lap
 tests/lang/frame_ok.lap
 tests/lang/frame_order_ok.lap
+tests/lang/frame_parts_ok.lap
 tests/lang/frame_reads_ok.lap
 tests/lang/frame_receiver_ok.lap
 tests/lang/frame_store_ok.lap
@@ -178,6 +179,7 @@ tests/lang/size_nested.lap
 tests/lang/size_order.lap
 tests/lang/sizeof_array.lap
 tests/lang/sizeof_ptr.lap
+tests/lang/slice_let_call.lap
 tests/lang/slice_neg.lap
 tests/lang/slice_oob.lap
 tests/lang/slice_return.lap
