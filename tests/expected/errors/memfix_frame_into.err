@@ -1,0 +1,16 @@
+tests/errors/memfix_frame_into.lap:21:12: error: cannot return n: it holds &t (line 20, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (the i64 itself, not its address), or take a pointer from the caller (fn integer_returned(out: *i64)) and fill it
+     21 |     return n;
+        |            ^
+tests/errors/memfix_frame_into.lap:29:10: error: cannot store n in the global 'gn', which outlives the function: it holds &t (line 28, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     29 |     gn = n;
+        |          ^
+tests/errors/memfix_frame_into.lap:35:12: error: cannot return &q.a[1]: it comes from &t (line 34), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn element_of_field(out: *i64)) and fill it
+     35 |     return &q.a[1];
+        |            ^
+tests/errors/memfix_frame_into.lap:42:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 40), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     42 |     gp = r;
+        |          ^
+tests/errors/memfix_frame_into.lap:48:10: error: cannot store &q.inner.a[3] in the global 'gp', which outlives the function: it comes from &t (line 47), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     48 |     gp = &q.inner.a[3];
+        |          ^
+5 errors, compilation failed

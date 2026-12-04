@@ -1,0 +1,49 @@
+// What a pointer into the frame lets out by two more ways (0.45.21): an integer whose address is
+// taken gets `&t as i64` through a pointer to it (`*pn = &t as i64;` sets n, as a store through a
+// pointer sets a pointer variable since 0.45.20), and `&q.a[i]`, an element of an array field of
+// what a pointer q points to, comes from q as `&q[i]` and `&q.f` do. Each compiled with 0.45.20.
+// What stays in the frame is fine (frame_targets_ok.lap).
+struct Arr { a: [i64; 4], n: i64 }
+struct Outer { inner: Arr, m: i64 }
+
+let gn: i64 = 0;
+let gp: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn integer_returned() -> i64 {
+    let t: i64 = 1;
+    let n: i64 = 0;
+    let pn: *i64 = &n;
+    *pn = &t as i64;
+    return n;
+}
+
+fn integer_to_global() {
+    let t: i64 = 1;
+    let n: i64 = 0;
+    let pn: *i64 = &n;
+    pn[0] = &t as i64;
+    gn = n;
+}
+
+fn element_of_field() -> *i64 {
+    let t: Arr;
+    let q: *Arr = &t;
+    return &q.a[1];
+}
+
+fn element_of_field_kept() {
+    let t: Arr;
+    let q: *Arr = &t;
+    let r: *i64 = &q.a[2];
+    gp = r;
+}
+
+fn element_of_inner_field() {
+    let t: Outer;
+    let q: *Outer = &t;
+    gp = &q.inner.a[3];
+}
