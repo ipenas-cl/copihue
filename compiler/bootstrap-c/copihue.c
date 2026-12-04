@@ -10669,6 +10669,21 @@ static void refuse_syscall_fn_call(AstNode* n, AstNode* fn) {
                                               : "its value with syscall(nr, ...)");
 }
 
+static void place_text(AstNode* n, char* buf, int len);
+
+// A call that is the whole statement and returns an enum drops a decision (R3:
+// every enum since 0.45.25, an Ok/Err one since 0.45.17). The call is named as
+// the source writes it (k.get, not the impl's symbol); `?` is offered only for
+// the shape it takes.
+static void refuse_dropped_enum(AstNode* n, AstNode* fn) {
+    char call[160];
+    int name_len = (int)strcspn(n->name, "$");
+    place_text(n, call, sizeof call);
+    diag_error(n->line, n->col,
+               "the result of '%.*s' is discarded; match it%s, or write 'let _ = %s;' to drop it on purpose",
+               name_len, n->name, result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "", call);
+}
+
 static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     if (!monomorphize_call(cg, n)) {
         emit(cg, "    xor rax, rax\n");
@@ -10756,10 +10771,8 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
             }
             if (fn && (fn->flags & AF_OWN) && g_stmt_expr == n)
                 diag_error(n->line, n->col, "an owning pointer must be moved into 'own *T'");
-            if (g_stmt_expr == n && g_let_discard != n && !(fn->is_pointer & 1) && fn->value &&
-                result_shaped(enum_lookup(fn->value)))
-                diag_error(n->line, n->col, "the result of '%s' is discarded; match it, use '?', "
-                           "or write 'let _ = %s(...);' to drop it on purpose", n->name, n->name);
+            if (g_stmt_expr == n && g_let_discard != n && enum_ret_allowed(fn))
+                refuse_dropped_enum(n, fn);
         }
     }
     if (call_is_ms64(cg, n, indirect)) {
@@ -12342,8 +12355,6 @@ static void emit_index_check(Codegen* cg, const char* reg, AstNode* ix, int coun
     if (o2_hosted()) emit_bounds_hot(cg, reg, count, skip_neg);
     else emit_bounds_check(cg, reg, count);
 }
-
-static void place_text(AstNode* n, char* buf, int len);
 
 // A constant index of arr, a [elem; n] array field (0.45.4), global array
 // (0.45.6) or local array (a store, 0.45.7; a read and &a[k], 0.45.8), is in
