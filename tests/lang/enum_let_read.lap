@@ -1,0 +1,60 @@
+// An enum a call returns, kept by `let` and read (0.45.26): a match, an argument, a copy, a local
+// written again and then read, an Ok/Err enum, and `let _` to drop one on purpose stay allowed next
+// to the R3 rule for a local never read (tests/errors/memfix_enum_unread.lap). The result of a
+// method is an enum local too: with 0.45.25 `let m = k.get();` made m the address of a temporary,
+// and `match m` compared that address with the tags (ud2, or a wrong arm); a method that returns a
+// struct (`let p = k.mk();`) was an error. Each value on its line.
+enum Look { Near, Far }
+enum Res { Ok(i64), Err(i64) }
+struct P { x: i64, y: i64 }
+
+trait Get { fn get(a: Self) -> Look }
+impl Get for i64 {
+    fn get(a: Self) -> Look {
+        if (a > 3) { return Look::Far; }
+        return Look::Near;
+    }
+}
+
+trait Mk { fn mk(a: Self) -> P }
+impl Mk for i64 { fn mk(a: Self) -> P { return P { x: a, y: a + 1 }; } }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn check(n: i64) -> Res {
+    if (n > 3) { return Res::Ok(n); }
+    return Res::Err(n);
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn main() -> i32 {
+    let r = look(5);
+    show(match r { Near => 1, Far => 2 });              // 2
+    let s = r;
+    show(use_look(s));                                  // 2
+    let t = look(9);
+    t = look(1);
+    show(use_look(t));                                  // 1
+    let c = check(2);
+    show(match c { Ok(v) => v, Err(e) => 0 - e });      // -2
+    let _ = look(0);
+    let k: i64 = 5;
+    let m = k.get();
+    show(match m { Near => 10, Far => 20 });            // 20
+    let j: i64 = 1;
+    let q = j.get();
+    show(use_look(q));                                  // 1
+    let p = k.mk();
+    show(p.x * 10 + p.y);                               // 56
+    return 0;
+}

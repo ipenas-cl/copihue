@@ -1,0 +1,43 @@
+// The enum a call returns, kept by `let` in a local that is never read, is an error (0.45.26, R3 of
+// DESIGN_SECURITY, its second half): the decision is dropped as surely as by `look(5);`. Each form
+// here compiled with 0.45.25: a plain enum, a typed let, an Ok/Err enum (which also offers '?'), a
+// generic function, a method, a local only written again, and one inside a block. A local that is
+// read anywhere (a match, an argument, a copy) stays allowed (tests/lang/enum_let_read.lap).
+enum Look { Near, Far }
+enum Res { Ok(i64), Err(i64) }
+enum Option<T> { None, Some(T) }
+
+trait Get { fn get(a: Self) -> Look }
+impl Get for i64 {
+    fn get(a: Self) -> Look {
+        if (a > 3) { return Look::Far; }
+        return Look::Near;
+    }
+}
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn check(n: i64) -> Res {
+    if (n > 3) { return Res::Ok(n); }
+    return Res::Err(n);
+}
+
+fn wrap<T>(v: T) -> Option<T> { return Option<T>::Some(v); }
+
+fn main() -> i64 {
+    let a = look(5);
+    let b: Look = look(1);
+    let c = check(5);
+    let d = wrap(7);
+    let k: i64 = 5;
+    let e = k.get();
+    let f = look(2);
+    f = look(3);
+    if (k > 1) {
+        let g = look(k);
+    }
+    return 0;
+}

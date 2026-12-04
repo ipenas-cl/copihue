@@ -134,6 +134,8 @@
 #    also an array element, keeps 64 when a function fills it through a pointer.
 #    tests/memfix/kernel_syscall_xmm.lap (0.45.26, with and without --checked) iretq's to ring 3,
 #    which checks that xmm0-xmm4 come back from a syscall function as it set them.
+#    tests/memfix/kernel_enum_method.lap (0.45.26, with and without --checked) matches the enum a
+#    method returns into an untyped let, and reads a struct a method returns the same way.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -239,7 +241,7 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_frame_reads_ok.lap tests/memfix/kernel_frame_keeps_ok.lap \
          tests/memfix/kernel_syscall_pair.lap tests/memfix/kernel_frame_align.lap \
          tests/memfix/kernel_syscall_clear.lap tests/memfix/kernel_frame_align_wide.lap \
-         tests/memfix/kernel_syscall_xmm.lap; do
+         tests/memfix/kernel_syscall_xmm.lap tests/memfix/kernel_enum_method.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -358,7 +360,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_frame_align_wide.lap -O0" "kernel_frame_align_wide.lap -O2" \
               "kernel_frame_align_wide.lap -O0 --checked" "kernel_frame_align_wide.lap -O2 --checked" \
               "kernel_syscall_xmm.lap -O0" "kernel_syscall_xmm.lap -O2" \
-              "kernel_syscall_xmm.lap -O0 --checked" "kernel_syscall_xmm.lap -O2 --checked"; do
+              "kernel_syscall_xmm.lap -O0 --checked" "kernel_syscall_xmm.lap -O2 --checked" \
+              "kernel_enum_method.lap -O0" "kernel_enum_method.lap -O2" \
+              "kernel_enum_method.lap -O0 --checked" "kernel_enum_method.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

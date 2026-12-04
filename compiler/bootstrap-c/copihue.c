@@ -9015,45 +9015,39 @@ static int is_struct_value_arg(Codegen* cg, AstNode* a) {
            typetab_lookup(cg->types, asym->type_name) != NULL;
 }
 
-static EnumType* call_return_enum(Codegen* cg, AstNode* call) {
+// The function a direct call reaches, or NULL. A generic callee still has
+// `Option$1$T` until this call is copied, and the copy's return type is the
+// one the caller stores; a method `k.get()` names its impl only once resolved
+// (0.45.26: before, `let r = k.get();` of an enum made r the address of a
+// temporary, and `match r` compared that address with the tags).
+static AstNode* call_target(Codegen* cg, AstNode* call) {
     AstNode* fn;
     if (!call || call->type != AST_CALL || !call->name || !cg) return NULL;
     if (call->qual && enum_lookup(call->qual)) return NULL;
     fn = find_func(cg, call->name);
-    /* A generic callee still has `Option$1$T` until this call is copied.
-     * The copy's return type is the enum the caller has to store. */
-    if (fn && fn->ntparams > 0) {
+    if (!fn || fn->ntparams > 0) {
         if (!monomorphize_call(cg, call)) return NULL;
         fn = find_func(cg, call->name);
     }
+    return fn;
+}
+
+static EnumType* call_return_enum(Codegen* cg, AstNode* call) {
+    AstNode* fn = call_target(cg, call);
     if (!fn || !enum_ret_allowed(fn)) return NULL;
     return enum_lookup(fn->value);
 }
 
 // The struct a direct call returns through the hidden pointer, or NULL.
 static StructType* call_return_struct(Codegen* cg, AstNode* call) {
-    AstNode* fn;
-    if (!call || call->type != AST_CALL || !call->name || !cg) return NULL;
-    if (call->qual && enum_lookup(call->qual)) return NULL;
-    fn = find_func(cg, call->name);
-    if (fn && fn->ntparams > 0) {
-        if (!monomorphize_call(cg, call)) return NULL;
-        fn = find_func(cg, call->name);
-    }
+    AstNode* fn = call_target(cg, call);
     if (!fn || !sret_mode_ok(fn)) return NULL;
     return fn_ret_struct(fn);
 }
 
 // The element of the slice a direct call returns (`str` is "u8"), or NULL.
 static const char* call_return_slice(Codegen* cg, AstNode* call) {
-    AstNode* fn;
-    if (!call || call->type != AST_CALL || !call->name || !cg) return NULL;
-    if (call->qual && enum_lookup(call->qual)) return NULL;
-    fn = find_func(cg, call->name);
-    if (fn && fn->ntparams > 0) {
-        if (!monomorphize_call(cg, call)) return NULL;
-        fn = find_func(cg, call->name);
-    }
+    AstNode* fn = call_target(cg, call);
     if (!fn || !sret_mode_ok(fn) || !fn_ret_slice(fn)) return NULL;
     return fn->value ? fn->value : "i64";
 }
@@ -10725,17 +10719,36 @@ static void refuse_syscall_fn_call(AstNode* n, AstNode* fn) {
 
 static void place_text(AstNode* n, char* buf, int len);
 
-// A call that is the whole statement and returns an enum drops a decision (R3:
-// every enum since 0.45.25, an Ok/Err one since 0.45.17). The call is named as
+// A call n to fn that returns an enum and drops that decision (R3): the whole
+// statement (every enum since 0.45.25, an Ok/Err one since 0.45.17), or the
+// value of `let into = n;` with into never read (0.45.26). The call is named as
 // the source writes it (k.get, not the impl's symbol); `?` is offered only for
 // the shape it takes.
-static void refuse_dropped_enum(AstNode* n, AstNode* fn) {
+static void refuse_dropped_enum(AstNode* n, AstNode* fn, AstNode* into) {
     char call[160];
     int name_len = (int)strcspn(n->name, "$");
+    const char* try_it = result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "";
     place_text(n, call, sizeof call);
-    diag_error(n->line, n->col,
-               "the result of '%.*s' is discarded; match it%s, or write 'let _ = %s;' to drop it on purpose",
-               name_len, n->name, result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "", call);
+    if (into)
+        diag_error(into->line, into->col,
+                   "the result of '%.*s' is kept in '%s', which is never read; match it%s, or write "
+                   "'let _ = %s;' to drop it on purpose", name_len, n->name, into->name, try_it, call);
+    else
+        diag_error(n->line, n->col,
+                   "the result of '%.*s' is discarded; match it%s, or write 'let _ = %s;' to drop it on purpose",
+                   name_len, n->name, try_it, call);
+}
+
+// 1 if n reads the variable name anywhere: a name, or a node that carries it
+// (a field, an element, a call through it). `name = e` and `let name` do not
+// read it. A shadowing name counts as a read, so this never finds too few.
+static int name_read_in(AstNode* n, const char* name) {
+    int i;
+    if (!n) return 0;
+    if (n->type != AST_ASSIGN && n->type != AST_LET && n->name && !strcmp(n->name, name)) return 1;
+    for (i = 0; i < n->child_count; i++)
+        if (name_read_in(n->children[i], name)) return 1;
+    return 0;
 }
 
 static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
@@ -10826,7 +10839,7 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
             if (fn && (fn->flags & AF_OWN) && g_stmt_expr == n)
                 diag_error(n->line, n->col, "an owning pointer must be moved into 'own *T'");
             if (g_stmt_expr == n && g_let_discard != n && enum_ret_allowed(fn))
-                refuse_dropped_enum(n, fn);
+                refuse_dropped_enum(n, fn, NULL);
         }
     }
     if (call_is_ms64(cg, n, indirect)) {
@@ -17260,6 +17273,8 @@ static int try_enum_let(Codegen* cg, AstNode* n) {
         diag_error(n->line, n->col, "an enum local needs a value");
         return 1;
     }
+    if (call_return_enum(cg, n->children[0]) && !name_read_in(g_cur_fn, n->name))
+        refuse_dropped_enum(n->children[0], find_func(cg, n->children[0]->name), n);
     symtab_add_struct(cg->symtab, n, e->name, e->size > 0 ? e->size : 8, 8);
     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
     gen_enum_store(cg, &cg->symtab->symbols[cg->symtab->count - 1], n->children[0]);
