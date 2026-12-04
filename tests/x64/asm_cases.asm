@@ -2475,3 +2475,105 @@ big:
     or qword [rsp], 0
     leave
     ret
+;---
+; first-pass sizes decide a later jump: an `equ` defined below (F) and a data label defined below (str_1)
+; make `sub rsp, F` and `mov rsi, str_1` small in nasm pass 1, and the memory operands
+; with F large; the forward `js` below then sees the pass-1 layout and stays short
+section .text
+global _start
+_start:
+look: ret
+use_look: ret
+element_loops:
+    push rbp
+    mov rbp, rsp
+    sub rsp, F
+    mov [rbp - F + 8], r12
+    mov [rbp - F + 16], r13
+    mov [rbp - F + 24], r14
+    ; Array local: a: [S; 3] (48 bytes total)
+    mov r12, 0
+    mov r13, 0
+.L14:
+    cmp r12, 3
+    jge .L15
+    mov rax, r12
+    test rax, rax
+    js .Lbounds_error_17
+    cmp rax, 3
+    jge .Lbounds_error_17
+    shl rax, 4
+    lea rax, [rbp-48+rax]
+    add rax, 8
+    mov [rbp-72], rax
+    mov rbx, r12
+    shl rbx, 1
+    mov rax, 5
+    sub rax, rbx
+    push rax
+    pop rsi
+    mov rdi, [rbp-72]
+    call look
+    mov rax, [rbp-72]
+    add r12, 1
+.L16:
+    jmp .L14
+.L15:
+    mov r12, 0
+.L18:
+    cmp r12, 3
+    jge .L19
+    imul rax, r13, 10
+    mov r14, rax
+    mov rax, r12
+    test rax, rax
+    js .Lbounds_error_21
+    cmp rax, 3
+    jge .Lbounds_error_21
+    shl rax, 4
+    lea rax, [rbp-48+rax]
+    add rax, 8
+    mov [rbp-80], rax
+    mov rax, [rbp-80]
+    push rax
+    pop rdi
+    call use_look
+    add rax, r14
+    mov r13, rax
+    add r12, 1
+.L20:
+    jmp .L18
+.L19:
+    mov rax, r13
+    mov r12, [rbp - F + 8]
+    mov r13, [rbp - F + 16]
+    mov r14, [rbp - F + 24]
+    leave
+    ret
+    xor rax, rax
+    mov r12, [rbp - F + 8]
+    mov r13, [rbp - F + 16]
+    mov r14, [rbp - F + 24]
+    leave
+    ret
+.Lbounds_error_17:
+    mov rsi, str_1
+    mov rdx, 19
+    mov rdi, 2
+    mov rax, 1
+    syscall
+    mov rdi, 1
+    mov rax, 60
+    syscall
+.Lbounds_error_21:
+    mov rsi, str_1
+    mov rdx, 19
+    mov rdi, 2
+    mov rax, 1
+    syscall
+    mov rdi, 1
+    mov rax, 60
+    syscall
+F equ 144
+section .data
+str_1: db 120
