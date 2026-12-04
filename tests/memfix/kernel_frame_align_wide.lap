@@ -1,0 +1,121 @@
+// Flat kernel at 0x8000 for QEMU (0.45.26, hallazgo 106), with and without --checked. A frame slot is
+// aligned to 16 at most, as rbp is, so a local, a parameter or a temporary of a type that asks for
+// more (align(64)) is a compile error (tests/errors/memfix_frame_align_wide.lap); what the program
+// writes instead is checked here: a global Line keeps align(64), also as an array element, and a
+// function fills one through a pointer. An array local of a type that asks for align(16) starts
+// 16-aligned from rbp, whatever comes before it: with 0.45.25 [Mid; 2] after an i64 sat at rbp-40
+// (FAIL01). _start leaves rsp at 0x5FF8 before it jumps to kmain, as a System V call does, so rbp
+// is 16-aligned in every function. COM1 says MEMOK, or FAIL and the number of the first check that
+// failed.
+
+align(64) struct Line { a: i64, b: i64 }
+align(16) struct Mid { lo: u64, hi: u64 }
+
+let bad: i64 = 0;
+let g: Line;
+let lines: [Line; 2];
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn fill(out: *Line, x: i64) -> i64 {
+    out.a = x;
+    out.b = x + 1;
+    return 0;
+}
+
+fn frames() -> i64 {
+    let k: i64 = 3;
+    let m: [Mid; 2];
+    let j: i64 = 4;
+    let n: [Mid; 3];
+    m[1].hi = k as u64;
+    n[2].lo = j as u64;
+    check(1, ((&m[0]) as i64 & 15) == 0);
+    check(2, ((&n[0]) as i64 & 15) == 0);
+    fill(&g, 5);
+    fill(&lines[1], 7);
+    check(3, ((&g) as i64 & 63) == 0);
+    check(4, ((&lines[1]) as i64 & 63) == 0);
+    check(5, g.a + g.b + lines[1].a + lines[1].b == 26);
+    check(6, m[1].hi as i64 + n[2].lo as i64 + k + j == 14);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    frames();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x5FF8");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

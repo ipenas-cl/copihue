@@ -1,0 +1,37 @@
+// An array local of a type that asks for align(16) starts 16-aligned from rbp, whatever comes before
+// it (0.45.26): with 0.45.25 the slot of [V; 2] after an i64 was rbp-40, so this printed 8 first. A
+// type that asks for more than 16 is a compile error in the frame (hallazgo 106); a global of it
+// keeps its alignment, filled through a pointer. tests/memfix/kernel_frame_align_wide.lap runs the
+// same checks under QEMU. Each value on its line.
+align(16) struct V { lo: u64, hi: u64 }
+align(64) struct Line { a: i64, b: i64 }
+
+let g: Line;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn fill(out: *Line, x: i64) -> i64 {
+    out.a = x;
+    out.b = x + 1;
+    return 0;
+}
+
+fn main() -> i32 {
+    let k: i64 = 3;
+    let m: [V; 2];
+    let j: i64 = 4;
+    let n: [V; 3];
+    m[1].hi = k as u64;
+    n[2].lo = j as u64;
+    fill(&g, 5);
+    show((&m[0]) as i64 & 15);              // 0
+    show((&n[0]) as i64 & 15);              // 0
+    show((&g) as i64 & 63);                 // 0
+    show(m[1].hi as i64 + n[2].lo as i64);  // 7
+    show(g.a + g.b);                        // 11
+    return 0;
+}
