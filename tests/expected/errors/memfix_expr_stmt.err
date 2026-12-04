@@ -1,25 +1,13 @@
-tests/errors/memfix_expr_stmt.lap:12:5: error: 'nope + 1' computes a value and drops it; to update nope, write 'nope = nope + 1;', or write 'let _ = nope + 1;' to drop it on purpose
-     12 |     nope + 1;
+tests/errors/memfix_expr_stmt.lap:14:5: error: use of undeclared variable 'nope'
+     14 |     nope + 1;
         |     ^
-tests/errors/memfix_expr_stmt.lap:12:5: error: use of undeclared variable 'nope'
-     12 |     nope + 1;
-        |     ^
-tests/errors/memfix_expr_stmt.lap:13:5: error: the value of 'bump(...) + missing(...)' is computed and dropped; store it or test it, or write 'let _ = bump(...) + missing(...);' to drop it on purpose
-     13 |     bump(&n) + missing(2);
-        |     ^
-tests/errors/memfix_expr_stmt.lap:13:16: error: unknown function 'missing'
-     13 |     bump(&n) + missing(2);
+tests/errors/memfix_expr_stmt.lap:15:16: error: unknown function 'missing'
+     15 |     bump(&n) + missing(2);
         |                ^
-tests/errors/memfix_expr_stmt.lap:14:5: error: the value of '-bump(...)' is computed and dropped; store it or test it, or write 'let _ = -bump(...);' to drop it on purpose
-     14 |     -bump(n);
-        |     ^
-tests/errors/memfix_expr_stmt.lap:14:11: error: argument 1 of 'bump': expected *i64, found i64
-     14 |     -bump(n);
+tests/errors/memfix_expr_stmt.lap:16:11: error: argument 1 of 'bump': expected *i64, found i64
+     16 |     -bump(n);
         |           ^
-tests/errors/memfix_expr_stmt.lap:15:5: error: the value of '[...]' is computed and dropped; store it or test it, or write 'let _ = [...];' to drop it on purpose
-     15 |     [bump(&n), 2];
+tests/errors/memfix_expr_stmt.lap:17:5: error: an array literal is a value only in 'let a: [T; N] = [...]'; declare the array first
+     17 |     [bump(&n), 2];
         |     ^
-tests/errors/memfix_expr_stmt.lap:15:5: error: an array literal is a value only in 'let a: [T; N] = [...]'; declare the array first
-     15 |     [bump(&n), 2];
-        |     ^
-8 errors, compilation failed
+4 errors, compilation failed

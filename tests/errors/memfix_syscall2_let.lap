@@ -1,5 +1,5 @@
 // let (a, b) takes the two values of syscall2(nr, ...) (0.45.24). Anything else gives one value,
-// which would leave b without one: syscall(), a function, a number, a method call. syscall2 needs
+// which would leave b without one: syscall(), a function, a number; n.syscall2() is no method. syscall2 needs
 // the number, takes at most 6 arguments, and the names take no type (both are i64). Outside a
 // function it is refused too: a global holds one value. 0.45.23 read `let (` as a syntax error
 // ("expected ';' after this").

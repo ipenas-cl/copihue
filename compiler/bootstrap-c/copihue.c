@@ -4518,7 +4518,13 @@ static AstNode* parse_pair_let(Parser* p) {
     init = parse_expr(p);
     expect(p, T_SEMI);
     pair->flags |= AF_PAIR;
-    if (!is_syscall2_call(init)) {
+    if (init->type == AST_CALL && (init->flags & AF_METHOD) && init->name && !strcmp(init->name, "syscall2")) {
+        // One message (0.45.27; before, also "no method 'syscall2' for 'i64'").
+        diag_error(init->line, init->col, "syscall2 is a builtin, not a method: write let (%.*s, %.*s) = "
+                   "syscall2(nr, ...);", names[0].len, names[0].s, names[1].len, names[1].s);
+        init = num_node("0");
+        rdx = num_node("0");
+    } else if (!is_syscall2_call(init)) {
         diag_error(names[0].line, names[0].col,
                    "let (%.*s, %.*s) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); "
                    "for one value write let %.*s = ...;", names[0].len, names[0].s,
@@ -22633,8 +22639,11 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         gen_expr(cg, n);
         g_stmt_expr = prev_stmt;
     } else if (drops_value(n)) {
-        refuse_dropped_value(n);
+        // Since 0.45.27 an error in the expression itself (`nope + 1;` with nope not declared) is
+        // its only message: advice to store the value would name what does not exist.
+        int errors = g_error_count;
         gen_discard(cg, n);
+        if (g_error_count == errors) refuse_dropped_value(n);
     }
 }
 

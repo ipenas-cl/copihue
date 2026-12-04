@@ -10,19 +10,16 @@ tests/errors/memfix_syscall2_let.lap:15:10: error: let (c, d) takes two values, 
 tests/errors/memfix_syscall2_let.lap:16:10: error: let (e, f) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); for one value write let e = ...;
      16 |     let (e, f) = 7;
         |          ^
-tests/errors/memfix_syscall2_let.lap:17:10: error: let (g, h) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); for one value write let g = ...;
+tests/errors/memfix_syscall2_let.lap:17:20: error: syscall2 is a builtin, not a method: write let (g, h) = syscall2(nr, ...);
      17 |     let (g, h) = n.syscall2(1);
-        |          ^
+        |                    ^
 tests/errors/memfix_syscall2_let.lap:18:18: error: syscall2() takes the number and up to 6 arguments: let (a, b) = syscall2(nr, a1, ...)
      18 |     let (i, j) = syscall2();
         |                  ^
 tests/errors/memfix_syscall2_let.lap:20:10: error: the names of let (a, b) take no type: both are i64 (rax and rdx)
      20 |     let (m: i64, o) = syscall2(39);
         |          ^
-tests/errors/memfix_syscall2_let.lap:17:20: error: no method 'syscall2' for 'i64'
-     17 |     let (g, h) = n.syscall2(1);
-        |                    ^
 tests/errors/memfix_syscall2_let.lap:19:18: error: syscall2() takes at most 6 arguments
      19 |     let (k, l) = syscall2(1, 2, 3, 4, 5, 6, 7, 8);
         |                  ^
-9 errors, compilation failed
+8 errors, compilation failed
