@@ -23947,17 +23947,21 @@ static const char* frame_inline_struct(FrameScan* fs, const StructField* f, int 
                ? f->type_name : NULL;
 }
 
+static const char* frame_call_struct(FrameScan* fs, AstNode* e);
+
 // The struct obj is, or points to (0.45.21): a local struct, a variable
 // whose type is a pointer to a struct (FrameVar.type, declared or from its
 // initializer), or an element or a field held in line in one of those
 // (`q.inner`, `a[i]`, `q.boxes[i]`); since 0.45.22 also a field that points
-// to a struct (`q.next`). NULL when not known here.
+// to a struct (`q.next`); since 0.45.23 a call that returns a struct by value
+// (frame_call_struct). NULL when not known here.
 static const char* frame_struct_of(FrameScan* fs, AstNode* obj) {
     const char* rec;
     const char* elem;
     const char* t;
     int v, pre;
     if (!obj) return NULL;
+    if (obj->type == AST_CALL) return frame_call_struct(fs, obj);
     if (obj->type == AST_IDENT) {
         v = held_var(fs, obj);
         if (v < 0) return NULL;
@@ -24174,13 +24178,14 @@ static int frame_in_line(FrameScan* fs, AstNode* b) {
     return f && !f->is_pointer && (f->array_len > 0 || is_record(fs->cg, f->type_name));
 }
 
-// A call whose function returns a struct by value (frame_expr_type): a field
-// of it is a part of that value, not a read through a pointer.
-static int frame_struct_call(FrameScan* fs, AstNode* e) {
+// The struct a call returns by value (frame_expr_type), as the type table
+// names it; NULL for anything else. A field of it is a part of that value,
+// not a read through a pointer.
+static const char* frame_call_struct(FrameScan* fs, AstNode* e) {
     char* t = (e && e->type == AST_CALL) ? frame_expr_type(fs, e) : NULL;
-    int rec = t && is_record(fs->cg, t);
+    StructType* st = t ? typetab_lookup(fs->cg->types, t) : NULL;
     free(t);
-    return rec;
+    return st ? st->name : NULL;
 }
 
 // The pointer a read, or the address of a part, steps through: q of `q.f`,
@@ -24191,7 +24196,7 @@ static AstNode* frame_step_base(FrameScan* fs, AstNode* x) {
     x = strip_casts(x);
     if (!x || x->child_count < 1 || (x->type != AST_FIELD_ACCESS && x->type != AST_DEREF && x->type != AST_INDEX))
         return NULL;
-    if (x->type == AST_FIELD_ACCESS && frame_struct_call(fs, strip_casts(x->children[0]))) return NULL;
+    if (x->type == AST_FIELD_ACCESS && frame_call_struct(fs, strip_casts(x->children[0]))) return NULL;
     return frame_in_line(fs, x->children[0]) ? frame_step_base(fs, x->children[0]) : x->children[0];
 }
 
@@ -24266,18 +24271,45 @@ static FrameSource returned_arg(FrameScan* fs, AstNode* call) {
 
 static FrameSource frame_held_source(FrameScan* fs, AstNode* e);
 
+// The call whose struct, returned by value, e is a part of (0.45.23):
+// `f(x).p`, also through parts held in line (frame_in_line: `f(x).s.p`,
+// `f(x).a[i]`); NULL for anything else.
+static AstNode* frame_part_call(FrameScan* fs, AstNode* e) {
+    while (e && e->child_count >= 1 && (e->type == AST_FIELD_ACCESS || e->type == AST_INDEX)) {
+        AstNode* b = strip_casts(e->children[0]);
+        if (e->type == AST_FIELD_ACCESS && frame_call_struct(fs, b)) return b;
+        if (!frame_in_line(fs, b)) return NULL;
+        e = b;
+    }
+    return NULL;
+}
+
+// Where the part e of a call's value (frame_part_call) comes from, given s,
+// where that value comes from: all of it, but an integer field of a struct
+// variable the call gives back only from what its integer fields hold
+// (FrameVar.ints). A frame address the call gives back may be in any field
+// (`S { p: 0, v: x as i64 }`): the summary does not say which.
+static FrameSource frame_part_source(FrameScan* fs, AstNode* e, FrameSource s) {
+    if (frame_int_field(fs, e) && s.var >= 0 && fs->vars[s.var].ints >= 0) s.var = fs->vars[s.var].ints;
+    return s;
+}
+
 // Where the pointer e gives comes from (0.45.18 follows more than a name or a
 // frame address): what it derives from (frame_derived: `q + k`, `&q[i]`,
 // `&q.f`), `s.ptr` of a slice, `as`, and a call to a function that may return
 // that argument. Since 0.45.21 an element or a field of a local array or
 // struct (`a[i]`, `s.p`) comes from that variable, which holds what is stored
 // in any of its parts; an integer field of a struct, from what its integer
-// fields hold (FrameVar.ints).
+// fields hold (FrameVar.ints). Since 0.45.23 a part of the struct a call
+// returns by value (`f(x).p`) comes from where that call's value does
+// (frame_part_source).
 static FrameSource frame_source(FrameScan* fs, AstNode* e) {
     FrameSource s = { NULL, -1 };
     AstNode* d;
     e = strip_casts(e);
     if (!e) return s;
+    d = frame_part_call(fs, e);
+    if (d) return frame_part_source(fs, e, frame_source(fs, d));
     s.addr = frame_address(fs, e);
     if (s.addr) return s;
     d = frame_derived(fs, e);
@@ -24333,13 +24365,16 @@ static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g);
 // Where the value e gives comes from, as frame_source finds it; since
 // 0.45.22 also a call that gives back what it reads through an argument, or
 // more than one argument (frame_call_value), and the pointer e derives from
-// when that is read (frame_exit_source: `&pq.p.a[i]`, `q.next + 8`). It may
-// make variables of no name: one call per use of e.
+// when that is read (frame_exit_source: `&pq.p.a[i]`, `q.next + 8`); since
+// 0.45.23 a part of the struct a call returns by value, as frame_source. It
+// may make variables of no name: one call per use of e.
 static FrameSource frame_derived_source(FrameScan* fs, AstNode* e) {
     FrameSource s = { NULL, -1 };
     AstNode* d;
     e = strip_casts(e);
     if (!e) return s;
+    d = frame_part_call(fs, e);
+    if (d) return frame_part_source(fs, e, frame_derived_source(fs, d));
     if (e->type == AST_CALL) {
         FrameGives g = frame_call_gives(fs, e);
         if (!frame_gives_merge(&g)) return given_arg(fs, e, &g);
@@ -24427,17 +24462,25 @@ static int merge_frame_targets(FrameScan* fs, int v, int src) {
     return grew;
 }
 
-// What f gives v, for the value v may have anywhere (FrameVar.any, also
-// through the copies), and where v may point (FrameVar.to). A struct given a
-// whole value (`s = s2`, `s = *ps`) also gets, for its integer fields
-// (FrameVar.ints), what that value's integer fields hold.
-static void merge_frame_flow(FrameScan* fs, int v, FrameFlow f) {
-    FrameVal* any = &fs->vars[v].any;
-    int ints = fs->vars[v].ints;
+// any may hold the frame address f gives, unless it has one already.
+static void frame_hold(FrameVal* any, FrameFlow f) {
     if (f.addr && !any->holds) {
         any->holds = f.addr;
         any->holds_type = f.type;
     }
+}
+
+// What f gives v, for the value v may have anywhere (FrameVar.any, also
+// through the copies), and where v may point (FrameVar.to). A struct given a
+// whole value (`s = s2`, `s = *ps`) also gets, for its integer fields
+// (FrameVar.ints), what that value's integer fields hold; since 0.45.23 a
+// frame address too (a call that gives back a struct, `r = mk(&t)`, may hold
+// it in an integer field: the summary does not say which field).
+static void merge_frame_flow(FrameScan* fs, int v, FrameFlow f) {
+    FrameVal* any = &fs->vars[v].any;
+    int ints = fs->vars[v].ints;
+    frame_hold(any, f);
+    if (ints >= 0) frame_hold(&fs->vars[ints].any, f);
     if (f.from && !any->from) {
         any->from = f.from;
         any->from_kind = EXIT_THROUGH_GLOBAL;
