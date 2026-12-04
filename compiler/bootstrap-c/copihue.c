@@ -7686,6 +7686,11 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
     { "int_carry", BR_NONE }, { "irq_restore", BR_NONE }, { "retfq", BR_NONE },
 };
 
+// syscall and its old name syscall6: the instruction, in every mode (gen_syscall).
+static int is_syscall_builtin(const char* f) {
+    return !strcmp(f, "syscall") || !strcmp(f, "syscall6");
+}
+
 // The entry of a built-in function, or -1.
 static int builtin_index(const char* f) {
     if (!f) return -1;
@@ -8456,7 +8461,7 @@ static void check_builtin_args(Codegen* cg, AstNode* n) {
         return;
     }
     // syscall registers are raw values: an integer or any pointer.
-    if (!strcmp(f, "syscall") || !strcmp(f, "syscall6")) {
+    if (is_syscall_builtin(f)) {
         for (int i = 0; i < c && i < 7; i++) check_arg(cg, n->children[i], i, f, ty_mem());
         return;
     }
@@ -10646,7 +10651,7 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
 // Helper: Generate builtin function calls
 static const char* hosted_only_builtins[] = {
     "print", "println", "print_int", "malloc", "free", "vec_push", "open", "read", "write",
-    "close", "exit", "syscall", "thread_spawn", "thread_join", "sched_setaffinity",
+    "close", "exit", "thread_spawn", "thread_join", "sched_setaffinity",
     NULL
 };
 
@@ -11027,6 +11032,35 @@ static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
     return 1;
 }
 
+// syscall(nr, a1, ..., a6): rax is the number, then rdi, rsi, rdx, r10, r8, r9;
+// the result is rax. No arguments is the one instruction, with the registers as
+// the caller set them. Since 0.45.24 the same in hosted code, where no arguments
+// emitted nothing and a seventh one was dropped.
+static void gen_syscall(Codegen* cg, AstNode* n) {
+    static const char* regs[] = {"rdi", "rsi", "rdx", "r10", "r8", "r9"};
+    int narg = n->child_count - 1;
+    if (legacy_bits()) {
+        diag_error(n->line, n->col, "%s() is a 64-bit instruction", n->name);
+        return;
+    }
+    if (narg > 6) {
+        diag_error(n->line, n->col, "%s() takes at most 6 arguments", n->name);
+        return;
+    }
+    if (n->child_count == 0) {
+        emit(cg, "    syscall\n");
+        return;
+    }
+    for (int i = 1; i <= narg; i++) {
+        gen_expr(cg, n->children[i]);
+        emit(cg, "    push rax\n");
+    }
+    for (int i = narg; i >= 1; i--)
+        emit(cg, "    pop %s\n", regs[i - 1]);
+    gen_expr(cg, n->children[0]);
+    emit(cg, "    syscall\n");
+}
+
 // Builtins that work everywhere, including --freestanding (kernel) code.
 // Returns 1 if handled.
 static int gen_core_builtin(Codegen* cg, AstNode* n) {
@@ -11400,37 +11434,8 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
         else emit(cg, "    retfq\n");
         return 1;
     }
-    if (!strcmp(f, "syscall") && g_freestanding) {
-        // The instruction, not the hosted Linux helper. No arguments leaves
-        // the registers exactly as the caller set them (one `syscall` line,
-        // so existing programs stay byte-identical). With arguments the
-        // compiler loads rax, then rdi, rsi, rdx, r10, r8, r9, and the
-        // result stays in rax. Up to six arguments after the number.
-        if (legacy_bits()) {
-            diag_error(n->line, n->col, "syscall() is a 64-bit instruction");
-            return 1;
-        }
-        if (n->child_count > 7) {
-            diag_error(n->line, n->col, "syscall() takes at most 6 arguments");
-            return 1;
-        }
-        if (n->child_count == 0) {
-            emit(cg, "    syscall\n");
-            return 1;
-        }
-        {
-            const char* sregs[] = {"rdi", "rsi", "rdx", "r10", "r8", "r9"};
-            int narg = n->child_count - 1;
-            if (narg > 6) narg = 6;
-            for (int i = 0; i < narg; i++) {
-                gen_expr(cg, n->children[i + 1]);
-                emit(cg, "    push rax\n");
-            }
-            for (int i = narg - 1; i >= 0; i--)
-                emit(cg, "    pop %s\n", sregs[i]);
-            gen_expr(cg, n->children[0]);
-            emit(cg, "    syscall\n");
-        }
+    if (is_syscall_builtin(f)) {
+        gen_syscall(cg, n);
         return 1;
     }
     if (!strcmp(f, "int")) {
@@ -11961,32 +11966,6 @@ void gen_builtin_call(Codegen* cg, AstNode* n) {
             emit(cg, ".L%d:\n", bad);
             emit(cg, "    mov rax, -1\n");
             emit(cg, ".L%d:\n", out);
-        }
-    } else if (!strcmp(n->name, "syscall") || !strcmp(n->name, "syscall6")) {
-        // Generic syscall: syscall6(num, arg1, arg2, arg3, arg4, arg5, arg6)
-        // This allows Copihue code to make ANY syscall directly
-        // rax=num, rdi=arg1, rsi=arg2, rdx=arg3, r10=arg4, r8=arg5, r9=arg6
-
-        if (n->child_count >= 1) {
-            // First, evaluate all arguments and push them to stack
-            // We need to do this in reverse order to pop them correctly
-            const char* regs[] = {"rdi", "rsi", "rdx", "r10", "r8", "r9"};
-
-            // Push all arguments
-            for (int i = 1; i < n->child_count && i <= 6; i++) {
-                gen_expr(cg, n->children[i]);
-                emit(cg, "    push rax\n");
-            }
-
-            // Pop arguments into registers (reverse order)
-            for (int i = (n->child_count - 1 < 6 ? n->child_count - 1 : 6); i >= 1; i--) {
-                emit(cg, "    pop %s\n", regs[i-1]);
-            }
-
-            // Syscall number in rax
-            gen_expr(cg, n->children[0]);  // syscall number
-            emit(cg, "    syscall\n");
-            // Result already in rax
         }
     } else if (!strcmp(n->name, "vec_push")) {
         gen_vec_push(cg, n);
