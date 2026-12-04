@@ -18,7 +18,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.19"
+#define LANG_VERSION  "0.45.20"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -23879,7 +23879,8 @@ static char* frame_expr_type(FrameScan* fs, AstNode* e) {
         v = held_var(fs, e);
         return (v >= 0 && fs->vars[v].type) ? strdup(fs->vars[v].type) : NULL;
     case AST_ADDR_OF:
-        t = (e->child_count == 1 && e->children[0]->type == AST_IDENT) ? frame_expr_type(fs, e->children[0]) : NULL;
+        t = (e->child_count == 1 && e->children[0] && e->children[0]->type == AST_IDENT)
+                ? frame_expr_type(fs, e->children[0]) : NULL;
         if (!t) return NULL;
         p = malloc(strlen(t) + 3);
         snprintf(p, strlen(t) + 3, "p$%s", t);
@@ -24566,9 +24567,10 @@ static int check_frame_indirect(FrameScan* fs, AstNode* n) {
 static int check_frame_call(FrameScan* fs, AstNode* n) {
     unsigned long long kept = 0, stored[64];
     AstNode* fn;
-    int refused = 0;
+    int refused = 0, atomic;
     if (n->type != AST_CALL || fs->lasts) return 0;
-    if (atomic_stored_arg(n) >= 0) return check_frame_arg_store(fs, n, 0, atomic_stored_arg(n), NULL);
+    atomic = atomic_stored_arg(n);
+    if (atomic >= 0) return check_frame_arg_store(fs, n, 0, atomic, NULL);
     if (frame_indirect(fs, n)) return check_frame_indirect(fs, n);
     memset(stored, 0, sizeof stored);
     for (int k = 0; (fn = frame_callee(fs, n, k)); k++)
