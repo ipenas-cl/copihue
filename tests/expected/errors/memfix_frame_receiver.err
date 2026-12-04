@@ -1,0 +1,13 @@
+tests/errors/memfix_frame_receiver.lap:43:19: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     43 |     return k.keep(&t);
+        |                   ^
+tests/errors/memfix_frame_receiver.lap:50:19: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     50 |     return k.keep(&t);
+        |                   ^
+tests/errors/memfix_frame_receiver.lap:56:19: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     56 |     return k.keep(&t);
+        |                   ^
+tests/errors/memfix_frame_receiver.lap:65:23: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     65 |         return k.keep(&t);
+        |                       ^
+4 errors, compilation failed

@@ -23626,6 +23626,7 @@ typedef struct {
     int aliased;       // &v is taken: v may change through a pointer, so its order is not followed
     int last_set;      // its latest FrameSet, -1 for none; FrameSet.prev chains the others
     int nsets;         // over FRAME_ORDER_SETS: its order is not followed (bounds the cost)
+    char* type;        // its type for a method call, mangled (frame_decl_type); NULL if not known
 } FrameVar;
 
 // `r = q`: r holds what q holds and comes from where q does. With reach
@@ -23707,12 +23708,18 @@ static int frame_var(FrameScan* fs, const char* name) {
     return -1;
 }
 
+static char* frame_decl_type(FrameScan* fs, AstNode* d);
+
+// decl's variable, with its type found before it is visible (`let k = k`
+// reads the outer k).
 static void add_frame_var(FrameScan* fs, AstNode* decl) {
+    char* type = decl ? frame_decl_type(fs, decl) : NULL;
     FrameVar* v;
     fs->vars = safe_realloc(fs->vars, sizeof(FrameVar) * (size_t)(fs->nvars + 1));
     v = &fs->vars[fs->nvars++];
     memset(v, 0, sizeof *v);
     v->decl = decl;
+    v->type = type;
     v->any.from_kind = EXIT_PARAM;
     v->live = 1;
     v->last_set = -1;
@@ -23803,6 +23810,14 @@ static int frame_global(FrameScan* fs, const char* name) {
     return global_exact(gst, name) || (fs->fn->mod && global_exact(gst, link_sym(fs->fn->mod, name)));
 }
 
+// A call through a function pointer (0.45.20), as gen_expr tells it: its name
+// is a local or a parameter, or a global that is not a function.
+static int frame_indirect(FrameScan* fs, AstNode* n) {
+    if (!n->name) return 0;
+    if (!n->qual && frame_var(fs, n->name) >= 0) return 1;
+    return frame_global(fs, n->name) && !find_func_from(fs->cg, n->name, fs->fn->mod, 0);
+}
+
 // The variable a place starts from: `out` in out.next, out[i], *out,
 // *(out + 8), &out.f.
 static AstNode* place_root(AstNode* n) {
@@ -23842,13 +23857,60 @@ static int frame_offset(FrameScan* fs, AstNode* n) {
     return 1;
 }
 
-// The impl type of a method call's receiver as the caller declares it (a
-// local, a parameter, or `as T`), mangled; NULL when not known here.
-static char* frame_receiver_type(FrameScan* fs, AstNode* recv) {
-    int v = held_var(fs, recv);
-    AstNode* d = (recv && recv->type == AST_CAST) ? recv : v >= 0 ? fs->vars[v].decl : NULL;
-    if (!d || !d->value || is_marker(d->struct_type)) return NULL;
-    return decl_mangled(d->is_pointer, d->value, 0);
+// The type of e as expr_ty finds it, mangled, for the impl a method call on
+// it runs; NULL when not known here. A local or a parameter, or `as T`, as
+// declared; since 0.45.20 also a `let` without a type (FrameVar.type), an
+// integer literal, a string, `&v` of a variable, and a call of a function of
+// the program that is not generic.
+static char* frame_expr_type(FrameScan* fs, AstNode* e) {
+    AstNode* fn;
+    int v;
+    char* t;
+    char* p;
+    if (!e) return NULL;
+    switch (e->type) {
+    case AST_NUMBER:
+        return strdup("i64");
+    case AST_STRING:
+        return strdup("p$u8");
+    case AST_CAST:
+        return (!e->value || is_marker(e->struct_type)) ? NULL : decl_mangled(e->is_pointer, e->value, 0);
+    case AST_IDENT:
+        v = held_var(fs, e);
+        return (v >= 0 && fs->vars[v].type) ? strdup(fs->vars[v].type) : NULL;
+    case AST_ADDR_OF:
+        t = (e->child_count == 1 && e->children[0]->type == AST_IDENT) ? frame_expr_type(fs, e->children[0]) : NULL;
+        if (!t) return NULL;
+        p = malloc(strlen(t) + 3);
+        snprintf(p, strlen(t) + 3, "p$%s", t);
+        free(t);
+        return p;
+    case AST_CALL:
+        fn = (e->name && !frame_indirect(fs, e)) ? find_func_from(fs->cg, e->name, fs->fn->mod, 0) : NULL;
+        return (fn && fn->value && !fn->ntparams && !fn_ret_slice(fn)) ? mangle_spelled(fn->value) : NULL;
+    default:
+        return NULL;
+    }
+}
+
+// The type d's variable has for a method call (0.45.20), mangled; NULL when
+// not known here: the declared one, or, for a `let` without a type, the one
+// gen_stmt binds from its initializer: an integer is i64 and a pointer keeps
+// its type (anything else is not followed).
+static char* frame_decl_type(FrameScan* fs, AstNode* d) {
+    int bits, sg, pre;
+    char* t;
+    if (is_marker(d->struct_type)) return NULL;
+    if (d->value) return decl_mangled(d->is_pointer, d->value, 0);
+    if (d->type != AST_LET || d->child_count < 1) return NULL;
+    t = frame_expr_type(fs, d->children[0]);
+    if (t && int_name(t, &bits, &sg)) {
+        free(t);
+        return strdup("i64");
+    }
+    if (t && mangled_ptr_prefix(t, &pre)) return t;
+    free(t);
+    return NULL;
 }
 
 // Impl i is a method by that name, with a type and a function.
@@ -23859,17 +23921,17 @@ static int impl_of(int i, const char* method) {
 // The k-th function a call may run, as the caller's module sees it; NULL past
 // the last. The function it names (since 0.45.19 also a generic's template,
 // whose summary stands for every copy); else, as resolve_method will choose
-// it, the impl of a method by that name for the receiver's type, or every
-// impl by that name when that type is not known here (0.45.19). None for a
-// builtin and an indirect call.
+// it, the impl of a method by that name for the receiver's type
+// (frame_expr_type), or every impl by that name when that type is not known
+// here (0.45.19). None for a builtin and an indirect call.
 static AstNode* frame_callee(FrameScan* fs, AstNode* call, int k) {
     AstNode* fn;
     char* recv;
     int exact = 0, seen = 0;
-    if (!call->name || (!call->qual && frame_var(fs, call->name) >= 0)) return NULL;
+    if (!call->name || frame_indirect(fs, call)) return NULL;
     fn = find_func_from(fs->cg, call->name, fs->fn->mod, 0);
     if (fn || call->qual || call->child_count < 1) return k == 0 ? fn : NULL;
-    recv = frame_receiver_type(fs, call->children[0]);
+    recv = frame_expr_type(fs, call->children[0]);
     for (int i = 0; recv && i < g_nimpls; i++)
         if (impl_of(i, call->name) && !strcmp(g_impls[i].ty, recv)) exact = 1;
     for (int i = 0; i < g_nimpls; i++) {
@@ -24001,12 +24063,17 @@ static void note_frame_write(FrameScan* fs, AstNode* e) {
 }
 
 // A variable that may get a pointer by a store through memory: one declared
-// as a pointer, or a `let` without a type. An integer gets one only through a
-// cast (`*pn = &t as i64`), and a struct or an array is storage whose fields
-// and elements the check does not follow.
+// as a pointer or with a type parameter, or a `let` without a type that is
+// not known to be an integer (FrameVar.type). An integer gets one only
+// through a cast (`*pn = &t as i64`), and a struct or an array is storage
+// whose fields and elements the check does not follow.
 static int frame_holds_pointers(FrameScan* fs, int v) {
     AstNode* d = fs->vars[v].decl;
-    return d && !is_marker(d->struct_type) && ((d->is_pointer & 1) || !d->value);
+    const char* t = fs->vars[v].type;
+    int pre;
+    if (!d || is_marker(d->struct_type)) return 0;
+    if (d->value) return (d->is_pointer & 1) || frame_type_param(fs, d->value);
+    return !t || mangled_ptr_prefix(t, &pre);
 }
 
 // Every variable whose address is taken and that may hold a pointer may hold
@@ -24480,14 +24547,6 @@ static int atomic_stored_arg(AstNode* n) {
     return !strcmp(n->name, "compare_exchange") && n->child_count == 3 ? 2 : -1;
 }
 
-// A call through a function pointer (0.45.20), as gen_expr tells it: its name
-// is a local or a parameter, or a global that is not a function.
-static int frame_indirect(FrameScan* fs, AstNode* n) {
-    if (!n->name) return 0;
-    if (!n->qual && frame_var(fs, n->name) >= 0) return 1;
-    return frame_global(fs, n->name) && !find_func_from(fs->cg, n->name, fs->fn->mod, 0);
-}
-
 // The arguments of a call through a function pointer (0.45.20): the function
 // that runs is not known here, so it may keep any of them past the call
 // (FrameCall.param NULL). 1 if refused.
@@ -24648,6 +24707,7 @@ static int scan_function(FrameScan* fs, Codegen* cg, AstNode* fn, int summary) {
 }
 
 static void free_frame_scan(FrameScan* fs) {
+    for (int i = 0; i < fs->nvars; i++) free(fs->vars[i].type);
     free(fs->vars);
     free(fs->copies);
     free(fs->sets);
