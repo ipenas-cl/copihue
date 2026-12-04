@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.23** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.24** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
 - Values that were wrong in silence (0.45.21): a frame address kept in an element or a field of a local array or struct (`a[0] = &t; gp = a[0];`, also through a pointer to it, by a function, and by a literal), read back through a pointer (`gp = *pq`), set in a local integer through a pointer (`*pn = &t as i64`), or taken as `&q.a[i]` below a pointer to the frame is an error; a store through a pointer kept in a field of a local (`h.next = out; h.next.p = &t;`) is one through that pointer; and a store through a local pointer sets only the locals that pointer may point to, so a pointer that never pointed to the one written is no longer refused (below).
@@ -1766,6 +1767,104 @@ fmsg.lap:10:10: error: cannot store r in the global 'gp', which outlives the fun
 ```
 
 (0.45.22 wrote `(line 8, stored through a pointer to it)` and the sentence of the order.) Without the store through `pq` it says `(line N, read through a pointer)`. Fix: as before. No program of `tests/`, `examples/` or `bench/` changed its assembly or stopped compiling in any mode for these rules; one `.err` has the new message (`memfix_frame_chain.err`, CHANGELOG, 0.45.23).
+
+### Two values of a system call: `syscall2` and `-> (i64, i64)` (0.45.24)
+
+In the Linux x86-64 convention `rax` holds the number and the result, and `rdx` the third argument; a kernel can also give a second result in `rdx` (a `wait` that gives the pid and the exit code). `let (a, b) = syscall2(nr, a1, ..., a6);` loads the registers as `syscall(nr, ...)` does (`rax` the number, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`), executes `syscall`, and stores `rax` in `a` and `rdx` in `b`, both `i64`. The parentheses are the tuple syntax of the language specification (`let (x, y) = pair;`); the compiler takes it only for these two values. `_` drops one of them. They are two ordinary locals of the block. Linux returns only `rax` and keeps `rdx`, so on Linux the second value is the third argument. `spair_ok.lap` prints `hi`, `3` and `3`, each on its line:
+
+```
+fn main() -> i64 {
+    let (n, len) = syscall2(1, 1, "hi\n", 3);
+    print_int(n);
+    println("");
+    print_int(len);
+    println("");
+    return 0;
+}
+```
+
+`rdx` is read only there. `syscall2` where there is no second value (a `let` of one name, a statement, an operand, an argument) would lose it, so it is an error. `sone.lap` has `let pid = syscall2(61, 0 - 1, 0, 0);`:
+
+```
+sone.lap:2:15: error: syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), or call syscall(nr, ...) for rax alone
+      2 |     let pid = syscall2(61, 0 - 1, 0, 0);
+        |               ^
+1 error, compilation failed
+```
+
+Fix: `let (pid, code) = syscall2(61, 0 - 1, 0, 0);`, or `let pid = syscall(61, 0 - 1, 0, 0);` for `rax` alone. The other way, `let (a, b)` of anything that gives one value (`syscall`, a function, a number) is an error; `slet.lap` has `let (pid, code) = syscall(61, 0 - 1, 0, 0);`:
+
+```
+slet.lap:2:10: error: let (pid, code) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); for one value write let pid = ...;
+      2 |     let (pid, code) = syscall(61, 0 - 1, 0, 0);
+        |          ^
+1 error, compilation failed
+```
+
+Fix: `syscall2(...)`, or `let pid = syscall(...);`. `syscall2()` without the number, more than 6 arguments, a type on a name (`let (a: i64, b)`: both are `i64`), and `let (a, b)` outside a function (a global holds one value) are errors too, each with its message (REFERENCE).
+
+In a kernel, a `syscall fn` declared `-> (i64, i64)` gives both with `return (a, b);`: `a` in `rax`, `b` in `rdx`, and the `sysret` epilogue leaves them as they are. Off the end it gives `(0, 0)`, not the `rdx` the body left. `skernel_ok.lap` compiles with `--freestanding`:
+
+```
+syscall fn sys_call(nr: i64, pid: i64, opts: i64) -> (i64, i64) {
+    if (nr == 61 && pid == 0 - 1) {
+        return (42, 7);
+    }
+    return (0 - 1, 0);
+}
+
+fn user_main() -> i64 {
+    let (pid, code) = syscall2(61, 0 - 1, 0);
+    return pid + code;
+}
+
+fn _start() -> i64 {
+    wrmsr(0xC0000082, &sys_call);
+    return 0;
+}
+```
+
+`tests/memfix/kernel_syscall_pair.lap` is that in full: it enters ring 3 with `iretq`, and ring 3 checks each pair, all six arguments, `(0, 0)` off the end, `_` and a loop, and writes `MEMOK` through the kernel under QEMU at `-O0` and `-O2`, with and without `--checked`. With the `xor rdx, rdx` of the end taken out of its assembly it writes `FAILC`. Every `return` of such a function gives two values; `sret1.lap` has `return pid;`:
+
+```
+sret1.lap:2:5: error: 'sys_call' returns two values (rax and rdx); write return (a, b);
+      2 |     return pid;
+        |     ^
+1 error, compilation failed
+```
+
+Fix: `return (pid, 0);`. Only a syscall function returns two values; `splain.lap` has `fn split(x: i64) -> (i64, i64)`:
+
+```
+splain.lap:1:4: error: only a syscall function returns two values (in rax and rdx, to let (a, b) = syscall2(...)); 'split' can return a struct
+      1 | fn split(x: i64) -> (i64, i64) {
+        |    ^
+1 error, compilation failed
+```
+
+Fix: `struct Split { q: i64, r: i64 }` and `-> Split`. `return (a, b)` in a function of one value, a type other than `i64` (`-> (u8, i64)`), and a struct as one of the values are errors; `&t` as one of them is the error of `return &t`.
+
+A syscall function is entered by the `syscall` instruction and returns with `sysret` to the ring 3 address in `rcx`, so a call to it never comes back. 0.45.23 compiled `sys_call(61, 0)` to `call sys_call`; it is an error now, and says how ring 3 reads it. `scall.lap` has `let r = sys_call(61, 0);`:
+
+```
+scall.lap:6:13: error: 'sys_call' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so it cannot be called; ring 3 reads its two values with let (a, b) = syscall2(nr, ...)
+      6 |     let r = sys_call(61, 0);
+        |             ^
+1 error, compilation failed
+```
+
+(For a function of one value it ends `ring 3 reads its value with syscall(nr, ...)`.) Fix: put what the kernel also needs in a plain function that the syscall function calls. `&sys_call` (for `LSTAR`) stays allowed.
+
+`syscall`, `syscall6` and `syscall2` are one builtin in every mode. In a hosted program 0.45.23 emitted nothing for `syscall()` with no arguments, so `naked fn yield_raw() { rax = 24; syscall(); }` gave back 24; it is the instruction now, as in `--freestanding`, and `tests/lang/syscall_bare.lap` prints `0` and `0`, each on its line. A seventh argument, which a hosted program dropped, is an error; `shosted7.lap` has `let r = syscall(1, 1, 0, 0, 0, 0, 0, 99);`:
+
+```
+shosted7.lap:2:13: error: syscall() takes at most 6 arguments
+      2 |     let r = syscall(1, 1, 0, 0, 0, 0, 0, 99);
+        |             ^
+1 error, compilation failed
+```
+
+Fix: the number and at most six arguments. Of the programs of `tests/`, `examples/` and `bench/`, none stopped compiling in any mode; two `--freestanding` tests built as hosted programs (only in that comparison), `tests/freestanding/insns.lap` and `rax_branch.lap`, gain the `syscall` line of their `syscall()`.
 
 ### A function cannot be named like a built-in (0.45.17)
 

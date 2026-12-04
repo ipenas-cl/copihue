@@ -2425,6 +2425,49 @@ This is safe because the compiler, not the user, names `rsp` and `rbp`. In a fun
 
 `syscall fn` is a `syscall` entry. Arguments arrive in the Linux convention and are presented to the body as ordinary parameters: `nr` from `rax`, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`. At most seven parameters. The prologue switches to the stack last stored by `set_syscall_stack(top)` (the top must be 16-byte aligned; the kernel sets this before any entry) and the epilogue returns with `o64 sysret`. NASM has no `sysretq` mnemonic; `o64 sysret` is REX.W SYSRET (encoding `48 0F 07`). It loads RIP from `rcx` and RFLAGS from `r11`, forces ring 3, and takes `CS`/`SS` from `STAR`. The value in `rax` is the return value. With seven parameters the epilogue drops the spacer and the seventh argument with `add rsp, 16` so that drop does not overwrite `rax`. The `syscall` instruction does not consult the TSS; `set_syscall_stack` is the stack switch. The compiler does not write `STAR`, `LSTAR`, `SFMASK`, or `EFER`; do that with `wrmsr`.
 
+**Two values (0.45.24).** `syscall fn name(nr: i64, ...) -> (i64, i64)` returns two values, `rax` and `rdx`, which ring 3 reads with `let (a, b) = syscall2(nr, ...)` (Loose instructions, below). Every `return` gives both, `return (a, b);`: `a` is computed and pushed, then `b`, then the drops, then `pop rdx` / `pop rax` and the jump to the `sysret` epilogue, which writes neither register. Off the end the function gives `(0, 0)` (`xor rdx, rdx` before the `xor rax, rax` that a function of one value has). `skernel_ok.lap` compiles with `--freestanding`:
+
+```
+syscall fn sys_call(nr: i64, pid: i64, opts: i64) -> (i64, i64) {
+    if (nr == 61 && pid == 0 - 1) {
+        return (42, 7);
+    }
+    return (0 - 1, 0);
+}
+
+fn user_main() -> i64 {
+    let (pid, code) = syscall2(61, 0 - 1, 0);
+    return pid + code;
+}
+
+fn _start() -> i64 {
+    wrmsr(0xC0000082, &sys_call);
+    return 0;
+}
+```
+
+`tests/memfix/kernel_syscall_pair.lap` enters ring 3 with `iretq` and checks there what each call gives back: `(42, a2 + 7)` and `(a1 + 1, a2 - 1)` from two `return (a, b)`, `(a5 + a6, a3 * a4)` with all six arguments (the seven-parameter epilogue, `add rsp, 16`), `(0, 0)` off the end although the body leaves `a2` in `rdx`, `let (_, c)`, and a `let (a, b)` in a loop; COM1 says `MEMOK` under QEMU at `-O0` and `-O2`, with and without `--checked`. With the `xor rdx, rdx` taken out of its assembly it says `FAILC`.
+
+The errors, each at its line:
+
+- `return pid;` (or `return;`) in such a function: `'sys_call' returns two values (rax and rdx); write return (a, b);`. Fix: `return (pid, 0);`.
+- `-> (i64, i64)` on any other function (plain, `naked`, `interrupt`): `only a syscall function returns two values (in rax and rdx, to let (a, b) = syscall2(...)); 'split' can return a struct`. Fix: `struct Split { q: i64, r: i64 }` and `-> Split`.
+- `return (a, b)` in a function of one value: `return (a, b) gives two values; only a syscall function declared -> (i64, i64) returns two (rax and rdx)`.
+- A type other than `i64`, as written: `the two values of a syscall function are i64, in rax and rdx: write -> (i64, i64), not 'u8'` (also `'*i64'`, `'str'`).
+- A struct, a slice, an enum or an owning pointer as one of the values would give its address: `return value: expected i64, found P; each value of return (a, b) is an integer in a register (rax, rdx)`. `&t` as one of them is the frame error of `return &t` (`cannot return &t: 't' lives in this function's frame, ...`), for either value.
+- `(1, 2, 3)` is `expected ')', found ','`.
+
+A syscall function is entered by `syscall` and leaves with `sysret` to the ring 3 address in `rcx`, so a call to it never comes back to the caller. Since 0.45.24 a call is an error (0.45.23 compiled `sys_call(61, 0)` to `call sys_call`); its address, `&sys_call` for `LSTAR`, stays allowed. `scall.lap` has `let r = sys_call(61, 0);` with `sys_call` declared `-> (i64, i64)`:
+
+```
+scall.lap:6:13: error: 'sys_call' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so it cannot be called; ring 3 reads its two values with let (a, b) = syscall2(nr, ...)
+      6 |     let r = sys_call(61, 0);
+        |             ^
+1 error, compilation failed
+```
+
+For a function of one value the end is `ring 3 reads its value with syscall(nr, ...)`. Fix: what the kernel also needs goes in a plain function that the syscall function calls. A call through a function pointer to a syscall function is not detected.
+
 ### Naked functions and `bits`
 
 ```copihue
@@ -2479,7 +2522,46 @@ A call from `bits 16` or `bits 32` uses the same registers as a naked parameter,
 
 `extern __syscall_rsp;` is a qword with no storage of its own. Reading it is `mov rax, [__syscall_rsp]`. Naming `__syscall_rsp` or `__syscall_user_rsp` makes the compiler emit both quads, which is the same pair `set_syscall_stack` defines. Without `-c`, any other `extern` name needs a definition in this assembly file. `data answer { dq 42; }` is that definition, and the two declarations may come in either order. `let saved_ksp: i64 = 0` is the other form: the NASM label is the Copihue name (`saved_ksp: dq 0`). `extern` of a name that already has a `let` is `extern 'x' is already defined`. With `-c`, an `extern` name that this object does not define is a NASM `extern` (see Relocatable objects). `__syscall_rsp` and `__syscall_user_rsp` stay defined in the object that names them, so only one object in the link may name them.
 
-`syscall()` in `--freestanding`, `--flat`, or `--boot` with no arguments is the one instruction `syscall`. The caller has already set `rax`, `rdi`, `rsi`, and `rdx`. `syscall(n, a1, a2, a3, a4, a5, a6)` loads those registers and then executes `syscall`: `rax` is the number, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`. The result stays in `rax` until the next expression that writes the accumulator. Six arguments after the number is the maximum (`syscall() takes at most 6 arguments`). A bare `syscall()` stays one instruction, so a program that filled the registers itself does not gain extra moves. In `bits 16` or `bits 32` it is `syscall() is a 64-bit instruction`. Hosted `syscall(n, a1, a2, ...)` is the same register load plus `syscall`, and that helper is still the Linux path. It is not what `--freestanding` calls. `let r = syscall(8)` stores `rax` into `r` before the next statement. A later immediate store or `if` reloads `r`. A naked `rax = 8; syscall(); while (rax == 0)` keeps the result as well, because that `while` jumps on the flags instead of replacing `rax` with 0 or 1. In `bits 16` and `bits 32` the same condition also restores `ebx` after `cmp eax, ebx`, so `while (ebx != 0)` does not zero a named `ebx`. An arithmetic expression in those modes restores `ebx` as well, so `di = di + 24` does not replace the INT 15h continuation token.
+`syscall()` in `--freestanding`, `--flat`, or `--boot` with no arguments is the one instruction `syscall`. The caller has already set `rax`, `rdi`, `rsi`, and `rdx`. `syscall(n, a1, a2, a3, a4, a5, a6)` loads those registers and then executes `syscall`: `rax` is the number, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`. The result stays in `rax` until the next expression that writes the accumulator. Six arguments after the number is the maximum (`syscall() takes at most 6 arguments`). A bare `syscall()` stays one instruction, so a program that filled the registers itself does not gain extra moves. In `bits 16` or `bits 32` it is `syscall() is a 64-bit instruction`. Hosted `syscall(n, a1, a2, ...)` is the same register load plus `syscall`. `syscall6` is another name of `syscall`. Since 0.45.24 the three spellings (`syscall`, `syscall6`, `syscall2`) are one builtin in every mode: in a hosted program 0.45.23 emitted nothing for a bare `syscall()` (so `naked fn yield_raw() { rax = 24; syscall(); }` gave back 24; `tests/lang/syscall_bare.lap` prints `0` and `0`, each on its line, `sched_yield`'s result through that function and through `syscall(24)`), and dropped a seventh argument, which is now the error above (`shosted7.lap:2:13: error: syscall() takes at most 6 arguments` for `let r = syscall(1, 1, 0, 0, 0, 0, 0, 99);`; fix: at most six arguments after the number).
+
+**`let (a, b) = syscall2(nr, a1, ..., a6)` (0.45.24)** loads the registers as `syscall` does, executes `syscall`, and stores `rax` in `a` and `rdx` in `b`. Both are `i64` locals of the block, as if declared by two `let`s; `_` for either drops it. The parentheses are the tuple syntax of the language specification (`let (x, y) = pair;`); the compiler takes it only here and in `-> (i64, i64)` / `return (a, b)` of a syscall function (above). Linux gives back only `rax` and keeps `rdx`, so on Linux `b` is the third argument; a kernel of this language gives a second value with `-> (i64, i64)`. The generated text is `syscall`, `mov [a], rax` (or the register of `a` at hosted `-O2`), `mov rax, rdx`, `mov [b], rax`: the second `let` comes right after the first and storing `a` writes no other register; if anything else ever came between them, the compiler says so as its own bug (`the second value of let (a, b) is not next to its syscall2 (this is a compiler bug, please report it)`) instead of reading another `rdx`. `spair_ok.lap` prints `hi`, `3` and `3`, each on its line:
+
+```
+fn main() -> i64 {
+    let (n, len) = syscall2(1, 1, "hi\n", 3);
+    print_int(n);
+    println("");
+    print_int(len);
+    println("");
+    return 0;
+}
+```
+
+`tests/lang/syscall_pair.lap` also has `_`, a `let (a, b)` in a loop body and both values used after other calls. The errors:
+
+- `syscall2` where there is no second value (`let x = syscall2(...)`, a statement, an operand, an argument; `n.syscall2(...)` is `no method 'syscall2' for 'i64'`): `syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), or call syscall(nr, ...) for rax alone`. `sone.lap`:
+
+```
+sone.lap:2:15: error: syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), or call syscall(nr, ...) for rax alone
+      2 |     let pid = syscall2(61, 0 - 1, 0, 0);
+        |               ^
+1 error, compilation failed
+```
+
+- `let (a, b)` of anything else (`syscall(...)`, a function, a syscall function, a number, `n.syscall2(...)`): `slet.lap`:
+
+```
+slet.lap:2:10: error: let (pid, code) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); for one value write let pid = ...;
+      2 |     let (pid, code) = syscall(61, 0 - 1, 0, 0);
+        |          ^
+1 error, compilation failed
+```
+
+- `let (a, b) = syscall2();`: `syscall2() takes the number and up to 6 arguments: let (a, b) = syscall2(nr, a1, ...)`. Seven arguments after the number: `syscall2() takes at most 6 arguments`. In `bits 16` / `bits 32`: `syscall2() is a 64-bit instruction`.
+- `let (a: i64, b) = ...`: `the names of let (a, b) take no type: both are i64 (rax and rdx)`. `let (a, a)`: `redeclaration of 'a' in the same block`.
+- At the top of a file: `let (a, b) = syscall2(...) is a statement of a function; a global holds one value: declare let g: i64 = 0; and set it in the function`.
+
+Fixes: `let (a, b) = syscall2(nr, ...)` for both values, `let a = syscall(nr, ...)` for `rax` alone. `let r = syscall(8)` stores `rax` into `r` before the next statement. A later immediate store or `if` reloads `r`. A naked `rax = 8; syscall(); while (rax == 0)` keeps the result as well, because that `while` jumps on the flags instead of replacing `rax` with 0 or 1. In `bits 16` and `bits 32` the same condition also restores `ebx` after `cmp eax, ebx`, so `while (ebx != 0)` does not zero a named `ebx`. An arithmetic expression in those modes restores `ebx` as well, so `di = di + 24` does not replace the INT 15h continuation token.
 
 ### Raw data
 
@@ -2801,7 +2883,8 @@ Before 0.45.17 it compiled. Fix: `match`, `?`, or `let _ = check(5);`. Not under
 | `strlen(s)`, `strcmp(a, b)`, `strcpy(dst, src)` | C-style string helpers |
 | `malloc(n)`, `free(p)` | memory from `mmap`/`munmap`. `free` of a null pointer returns 0 |
 | `open(path, flags[, mode])`, `read(fd, buf, n)`, `write(fd, buf, n)`, `close(fd)` | Linux syscalls; default mode is `0644` |
-| `syscall6(nr, a1, ..., a6)` | any Linux syscall |
+| `syscall6(nr, a1, ..., a6)` | any Linux syscall (the same builtin as `syscall`, also in `--freestanding`) |
+| `let (a, b) = syscall2(nr, a1, ..., a6)` | the same, with `rax` in `a` and `rdx` in `b` (0.45.24; see Loose instructions) |
 | `vec_push(v, x)` | append one element to a local `vec` and return the new length. See Vectors and owning pointers |
 | `exit(code)` | terminate the process |
 | `thread_spawn(fn, stack_top, tid)` | Linux `clone` (syscall 56). See Hosted threads |
