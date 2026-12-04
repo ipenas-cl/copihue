@@ -24183,15 +24183,21 @@ static void diag_frame_store(AstNode* at, AstNode* addr, int how, FrameExitKind 
 
 // A frame address (frame_reason) passed to the parameter param of fn, which
 // keeps it after the call returns (frame_summary). An impl or a copy is named
-// as the call names it, up to the '$' of its symbol.
+// as the call names it, up to the '$' of its symbol. param NULL: fn is a
+// function pointer (0.45.20), whose function is not known here.
 static void diag_frame_call(AstNode* at, AstNode* addr, int how, const char* fn, const char* param) {
     char what[128], why[512];
     int shown = (int)strcspn(fn, "$");
     frame_reason(at, addr, how, what, sizeof what, why, sizeof why);
-    diag_error(at->line, at->col, "cannot pass %s to '%.*s', which keeps its parameter '%s' after it returns "
-               "(in a global or through one, or by passing it to a function that does): %s; pass the address "
-               "of a global or of heap memory, or make '%.*s' copy the value instead of the pointer",
-               what, shown, fn, param, why, shown, fn);
+    if (!param)
+        diag_error(at->line, at->col, "cannot pass %s to '%s', a function pointer: the function it calls is not "
+                   "known here and may keep it after it returns: %s; pass the address of a global or of heap memory, "
+                   "or call the function by its name so that this check can read what it does", what, fn, why);
+    else
+        diag_error(at->line, at->col, "cannot pass %s to '%.*s', which keeps its parameter '%s' after it returns "
+                   "(in a global or through one, or by passing it to a function that does): %s; pass the address "
+                   "of a global or of heap memory, or make '%.*s' copy the value instead of the pointer",
+                   what, shown, fn, param, why, shown, fn);
 }
 
 // Where exit x goes: its kind and root, and, through a local pointer, that
@@ -24474,17 +24480,37 @@ static int atomic_stored_arg(AstNode* n) {
     return !strcmp(n->name, "compare_exchange") && n->child_count == 3 ? 2 : -1;
 }
 
+// A call through a function pointer (0.45.20), as gen_expr tells it: its name
+// is a local or a parameter, or a global that is not a function.
+static int frame_indirect(FrameScan* fs, AstNode* n) {
+    if (!n->name) return 0;
+    if (!n->qual && frame_var(fs, n->name) >= 0) return 1;
+    return frame_global(fs, n->name) && !find_func_from(fs->cg, n->name, fs->fn->mod, 0);
+}
+
+// The arguments of a call through a function pointer (0.45.20): the function
+// that runs is not known here, so it may keep any of them past the call
+// (FrameCall.param NULL). 1 if refused.
+static int check_frame_indirect(FrameScan* fs, AstNode* n) {
+    FrameCall call = { n->name, NULL, NULL };
+    int refused = 0;
+    for (int j = 0; j < n->child_count; j++)
+        refused |= check_frame_exit(fs, n->children[j], EXIT_CALL, NULL, -1, &call);
+    return refused;
+}
+
 // A call that passes e to a parameter its function keeps past the call, or
 // stores through another parameter (the summaries of every function the call
-// may run, frame_callee), or an atomic builtin that stores e through its
-// first argument (0.45.20), unless the frame lasts as long as the program. 1
-// if refused.
+// may run, frame_callee), an atomic builtin that stores e through its first
+// argument, or a call through a function pointer (both 0.45.20), unless the
+// frame lasts as long as the program. 1 if refused.
 static int check_frame_call(FrameScan* fs, AstNode* n) {
     unsigned long long kept = 0, stored[64];
     AstNode* fn;
     int refused = 0;
     if (n->type != AST_CALL || fs->lasts) return 0;
     if (atomic_stored_arg(n) >= 0) return check_frame_arg_store(fs, n, 0, atomic_stored_arg(n), NULL);
+    if (frame_indirect(fs, n)) return check_frame_indirect(fs, n);
     memset(stored, 0, sizeof stored);
     for (int k = 0; (fn = frame_callee(fs, n, k)); k++)
         refused |= check_frame_kept(fs, n, fn, &kept) | check_frame_stored(fs, n, fn, stored);

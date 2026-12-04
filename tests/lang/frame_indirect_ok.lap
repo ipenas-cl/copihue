@@ -1,0 +1,58 @@
+// What the frame check accepts in a call through a function pointer (0.45.20): integers, the
+// address of a global, a pointer that came from the caller, and a frame address in main, whose
+// frame lasts as long as the program. A direct call of the same function with a frame address
+// stays allowed (its summary says it does not keep it). memfix_frame_indirect.lap has what is
+// refused. tests/memfix/kernel_frame_indirect_ok.lap runs the same operations under QEMU. Each
+// value on its line.
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn peek(p: *i64) -> i64 {
+    return *p;
+}
+
+fn keep(p: *i64) -> i64 {
+    gp = p;
+    return *p + 1;
+}
+
+fn values() -> i64 {
+    let a: i64 = 20;
+    let h = &add;
+    return h(a, 22);
+}
+
+fn global_addr() -> i64 {
+    let h = &keep;
+    return h(&g);
+}
+
+fn from_caller(p: *i64, h: i64) -> i64 {
+    return h(p) + 2;
+}
+
+fn direct() -> i64 {
+    let t: i64 = 5;
+    return peek(&t);
+}
+
+fn main() -> i32 {
+    let t: i64 = 7;
+    let h = &peek;
+    show(values());                 // 42
+    show(global_addr());            // 41
+    show(from_caller(&g, &peek));   // 42
+    show(h(&t));                    // 7
+    show(direct());                 // 5
+    return 0;
+}
