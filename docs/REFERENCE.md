@@ -932,7 +932,7 @@ fn first(n: i64) -> *i64 {
 frame_bad.lap:5:12: error: cannot return &t: 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> Point'), or take a pointer from the caller (fn make(out: *Point)) and fill it
       5 |     return &t;
         |            ^
-frame_bad.lap:12:12: error: cannot return q: it holds &a[0] (line 10), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn first(out: *i64)) and fill it
+frame_bad.lap:12:12: error: cannot return q: it holds &a[0] (line 10), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn first(out: *i64)) and fill it
      12 |     return q;
         |            ^
 2 errors, compilation failed
@@ -945,7 +945,7 @@ A frame address is, also under `as`:
 - `&P { ... }`;
 - a local array used as a value (`return arr` in a `-> *T` function: the array is its address).
 
-`return e` of a frame address is refused. So is `return q` (also `return q as T`) where `q` is a local or a parameter that is set to a frame address anywhere in the function (`let q: *P = &t;` or `q = &t;`, in any block), or that copies one that is (`let r: *P = q;` or `r = q;`, any number of steps). A name declared again in an inner block is another variable. The second message names the address and the line where `q` got it.
+`return e` of a frame address is refused. So is `return q` (also `return q as T`) where `q` is a local or a parameter that holds a frame address there (`let q: *P = &t;` or `q = &t;`), or that copies one that does (`let r: *P = q;` or `r = q;`, any number of steps). What `q` holds is what its last assignment before the `return` gave it, when that assignment is a statement of a block that holds the `return` and no other assignment of `q` comes between them (0.45.19); otherwise (`q` set in a loop or in a branch) it is anything any assignment of the function gives it, and the message ends in `(this check does not follow which assignment runs last)`. A name declared again in an inner block is another variable. The second message names the address and the line where `q` got it.
 
 The hint names the type to return by value. In a function that returns a pointer it is the pointee (`'-> Point'` for `-> *Point`), as above. In a function that does not return a pointer (an address given back as an integer), since 0.45.6 it is the type of the storage in the frame (the struct of `&t`, the element of `&a[i]` or of an array used as a value, the declared type of `&n` or `&t.y`), and the hint does not ask to change the return type; when that type is not known (a local declared without a type) it names none. 0.45.5 said `declare the function '-> T'` and `fn f(out: *T)` there. With `fn level() -> i64 { let n: i64 = 5; return &n as i64; }` (`frame_int_bad.lap`):
 
@@ -958,13 +958,13 @@ frame_int_bad.lap:3:12: error: cannot return &n: 'n' lives in this function's fr
 
 Fix: `return n;`. Without a type (`let k = 3; return &k as i64;`) the hint is `return a value instead, or take a pointer from the caller and fill it`. A `return p` that also has the wrong type keeps both errors, which say different things (`tests/errors/easy_ret.lap`: the escape, then `return value: expected i64, found *u8`). Tests: `tests/errors/memfix_ret_hint.lap` (an integer, a field, an element, a struct, an untyped local), `easy_ret.lap`, `ptr_as_int.lap`.
 
-The check reads the function once and does not follow the order of the statements or the branches: `q = &t; ...; q = &origin; return q` is refused although `q` points to the global when it returns (`frame_order.lap`: `cannot return q: it holds &t (line 7), ...`, the rest as above). Fix: a second variable for the address of the local, or `return &origin`.
+Since 0.45.19 the check follows the order of the statements of a block: `q = &t; ...; q = &origin; return q` compiles, because `q` points to the global when it returns (from 0.45.5 to 0.45.18 it was `cannot return q: it holds &t (line 7), ... (this check does not follow which assignment runs last)`; `tests/lang/frame_order_ok.lap` has it now). It still does not follow branches or loops: with `q = &origin; if (c) { q = &t; } return q;`, or `q = &t;` later in the body of a loop that returns `q`, the `return` is refused and the message ends in `(this check does not follow which assignment runs last)`. Fix: a second variable for the address of the local, or `return &origin`. See Storing a pointer into the frame for what else is followed in order and what is not.
 
-Since 0.45.18 the check also follows what comes from a frame address: `return q + 8`, `return &q[i]` and `return &q.f` where `q` holds one, `return s.ptr` of a slice of a local array, and `return same(&t)` where `same` may return its argument (see the next section; the message says `it comes from &t (line N)`). A slice that views the frame is refused by its own check (see Returning and storing a slice), which this one leaves alone, and in a function that returns a slice and in a `naked` function (whose locals are not in a frame) only `&P { ... }` is checked here. Before 0.45.5 every form above compiled, and the caller read whatever the stack held by then (`tests/errors/memfix_ret_*.lap` compile with 0.45.4). Two existing error tests gained the message: `tests/errors/easy_ret.lap` (`return p` with `p = &b`) and `ptr_as_int.lap` (`return n` with `n = buf`). Tests: `tests/errors/memfix_ret_addr.lap`, `memfix_ret_addr_var.lap`, `memfix_ret_lit_var.lap`, `memfix_ret_elem_var.lap`, `memfix_ret_scalar.lap`, `memfix_ret_array.lap`, `memfix_ret_field.lap`, `memfix_ret_field_elem.lap`, `memfix_ret_chain.lap`, `memfix_ret_order.lap`; `tests/lang/frame_ok.lap` and `tests/memfix/kernel_frame_ok.lap` under QEMU (`--flat` at `-O0` and `-O2`) for what is still accepted.
+Since 0.45.18 the check also follows what comes from a frame address: `return q + 8`, `return &q[i]` and `return &q.f` where `q` holds one, `return s.ptr` of a slice of a local array, and `return same(&t)` where `same` may return its argument (see the next section; the message says `it comes from &t (line N)`). A slice that views the frame is refused by its own check (see Returning and storing a slice), which this one leaves alone, and in a function that returns a slice and in a `naked` function (whose locals are not in a frame) only `&P { ... }` is checked here. Before 0.45.5 every form above compiled, and the caller read whatever the stack held by then (`tests/errors/memfix_ret_*.lap` compile with 0.45.4). Two existing error tests gained the message: `tests/errors/easy_ret.lap` (`return p` with `p = &b`) and `ptr_as_int.lap` (`return n` with `n = buf`). Tests: `tests/errors/memfix_ret_addr.lap`, `memfix_ret_addr_var.lap`, `memfix_ret_lit_var.lap`, `memfix_ret_elem_var.lap`, `memfix_ret_scalar.lap`, `memfix_ret_array.lap`, `memfix_ret_field.lap`, `memfix_ret_field_elem.lap`, `memfix_ret_chain.lap` (`memfix_ret_order.lap`, the false positive, was removed in 0.45.19: it compiles); `tests/lang/frame_ok.lap` and `tests/memfix/kernel_frame_ok.lap` under QEMU (`--flat` at `-O0` and `-O2`) for what is still accepted.
 
 ### Storing a pointer into the frame (0.45.17)
 
-A frame address (the forms above: `&t`, `&a[i]`, `&t.f`, `&P { ... }`, a local array used as a value, also under `as`), or a variable that holds one, cannot be stored where it outlives the function: in a global (`g = &t`), in a part of a global or through a pointer it holds (`gb.p = &t`, `garr[i] = &t`, `gn.next = &t`), or through a pointer a parameter gives (`out.next = &t`, `*out = &t`, `out[i] = &t`, `b.ps[1] = &t`). It is the same walk as `return` (one per function, before any code), so a variable is refused if it is set to a frame address anywhere in the function, through `let r = q` too, whatever runs last. What stays allowed (`fstore_ok.lap`) prints `42`, `20`, `5` and `41`, each on its line:
+A frame address (the forms above: `&t`, `&a[i]`, `&t.f`, `&P { ... }`, a local array used as a value, also under `as`), or a variable that holds one, cannot be stored where it outlives the function: in a global (`g = &t`), in a part of a global or through a pointer it holds (`gb.p = &t`, `garr[i] = &t`, `gn.next = &t`), or through a pointer a parameter gives (`out.next = &t`, `*out = &t`, `out[i] = &t`, `b.ps[1] = &t`). It is the same walk as `return` (one per function, before any code), so a variable is refused if it holds a frame address at the store, through `let r = q` too: since 0.45.19 that is what its last assignment before the store in the same block gave it, and otherwise (a loop, a branch) anything any assignment gives it (before 0.45.19, always the latter). What stays allowed (`fstore_ok.lap`) prints `42`, `20`, `5` and `41`, each on its line:
 
 ```
 struct Node { v: i64, next: *Node }
@@ -1006,7 +1006,7 @@ The frame of `main`, of `_start` (the entry of `--freestanding` and `--flat`), a
 fstore.lap:7:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
       7 |     gp = &t;
         |          ^
-fstore.lap:13:16: error: cannot store q through the parameter 'out', whose memory the caller keeps: it holds &t (line 12), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+fstore.lap:13:16: error: cannot store q through the parameter 'out', whose memory the caller keeps: it holds &t (line 12), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      13 |     out.next = q;
         |                ^
 2 errors, compilation failed
@@ -1066,7 +1066,7 @@ fn main() -> i64 {
 fcall.lap:15:10: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
      15 |     keep(&t);
         |          ^
-fcall.lap:21:12: error: cannot return same(...): it comes from &a[0] (line 20), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn give(out: *i64)) and fill it
+fcall.lap:21:12: error: cannot return same(...): it comes from &a[0] (line 20), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn give(out: *i64)) and fill it
      21 |     return same(q + 8);
         |            ^
 fcall.lap:27:14: error: cannot store &t through 'o', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
@@ -1077,22 +1077,152 @@ fcall.lap:27:14: error: cannot store &t through 'o', which comes from the parame
 
 Before 0.45.18 all three compiled. Fix: pass or store the address of a global or of heap memory, or the value itself; or make the callee copy the value. Measured with 0.45.17: of 39 forms, 34 compiled (10 through a local pointer, 14 through a call, 6 of arithmetic, 3 of `&q[i]` and `&q.f`, and `return s.ptr`); the other 5, a slice of a local array returned or stored, were already errors.
 
-Not followed, and so still compiled:
+No program of this repository did any of these: the `-S` of `tests/`, `examples/` and `bench/` is the same in every mode. Tests: `tests/errors/memfix_frame_local.lap`, `memfix_frame_call.lap`, `memfix_frame_arith.lap`, `tests/lang/frame_escape_ok.lap`, and `tests/memfix/kernel_frame_calls_ok.lap` under QEMU.
 
-- a method call (`k.keep(&t)`), a call of a generic function, and an indirect call: they have no summary;
-- a function that stores its parameter through another parameter (`fn link(a: *Node, b: *Node) { a.next = b; }`): the caller may give both from one frame, so that does not count as keeping it;
+**Methods, generics, and a store through another parameter (0.45.19).** The summary now covers:
+
+- a method of an `impl`: `k.keep(&t)` and `keep(k, &t)` are checked against the impl of `keep` for the type the receiver is declared with (a local or a parameter with a type, or `as T`); when the receiver has no declared type there (`let k = 2;`), against every impl of a method by that name, so one that keeps its parameter makes the call an error even if the impl that runs does not;
+- a generic function: its template has a summary, which stands for every copy (inferred or with `<T>`); a method called on a type parameter inside it counts as every impl by that name, and a variable of a type parameter counts as an integer offset (`p - k` with `k: T`). Each copy gets its own summary when it is made;
+- a function that stores a parameter through another one (`fn link(a: *Node, b: *Node) { a.next = b; }`, `fn set(a: **i64, b: *i64) { *a = b; }`, or one that passes both to such a function): a call is refused when the argument stored through is a parameter or a global of the caller, a local pointer that comes from one, or `&g` of a global, and the other argument is a frame address. Two arguments from the caller's frame (`link(&a, &b)`) are fine, as before.
+
+The message of the third names both parameters and where the store would land: `cannot pass &t to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the parameter 'out', whose memory the caller keeps: ...`. A method in a message is written as the source calls it (`cannot return k.give(...)`), and an impl or a copy by its name, not its symbol. Since 0.45.19 `q - k` also follows `k` declared with `let k: i64` (0.45.18 did not see a `let` with an integer type as an offset). What stays allowed (`fmeth_ok.lap`) prints `7` and `40`, each on its line:
+
+```
+struct Node { v: i64, next: *Node }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+trait Keep { fn keep(a: Self, p: *i64) -> i64 }
+
+impl Keep for i64 {
+    fn keep(a: Self, p: *i64) -> i64 {
+        gp = p;
+        return a;
+    }
+}
+
+fn id<T>(x: T) -> T {
+    return x;
+}
+
+fn link(a: *Node, b: *Node) {
+    a.next = b;
+}
+
+fn local() -> i64 {
+    let t: i64 = 5;
+    let q = id(&t);              // q stays in this frame
+    let a: Node;
+    let b: Node;
+    b.v = 2;
+    link(&a, &b);                // both nodes are in this frame
+    return *q + a.next.v;
+}
+
+fn main() -> i64 {
+    print_int(local());          // 7
+    println("");
+    let k: i64 = 1;
+    k.keep(&g);
+    print_int(*gp);              // 40: a global's address
+    println("");
+    return 0;
+}
+```
+
+`fmeth.lap` has the same `Keep`, `link`, a generic `fn keepg<T>(x: T, p: *i64) -> T { gp = p; return x; }`, and three functions that pass `&t` to them: `let k: i64 = 2; return k.keep(&t);`, `return keepg(2, &t);`, and `fn by_other_param(out: *Node) { let t: Node; link(out, &t); }`:
+
+```
+fmeth.lap:26:19: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     26 |     return k.keep(&t);
+        |                   ^
+fmeth.lap:31:21: error: cannot pass &t to 'keepg', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepg' copy the value instead of the pointer
+     31 |     return keepg(2, &t);
+        |                     ^
+fmeth.lap:36:15: error: cannot pass &t to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
+     36 |     link(out, &t);
+        |               ^
+3 errors, compilation failed
+```
+
+All three compiled with 0.45.18. Fix: as above, pass the address of a global or of heap memory, or the value; for `link`, give it two nodes of the same frame, or a node that outlives the caller (`malloc` in hosted code). Measured with 0.45.18: 33 forms that keep or give back a frame address through a method, a generic or another parameter compiled; all 33 are errors now (listed in the CHANGELOG). Tests: `tests/errors/memfix_frame_method.lap`, `memfix_frame_generic.lap`, `memfix_frame_through.lap`, `tests/lang/frame_method_ok.lap`, and `tests/memfix/kernel_frame_method_ok.lap` under QEMU.
+
+**The order of a block (0.45.19).** A variable holds, at a store, a `return` or a call, what its last assignment before it gave it, when that assignment is a statement of a block that holds the store and no other assignment of the variable comes between them, at any depth; then a value copied from another variable is that one's at the copy. Otherwise it holds what any assignment of the function gives it, as before 0.45.19, and the message ends in `(this check does not follow which assignment runs last)`. A store of a frame address, or of a parameter in a summary, in a global `g = e` does not count when a later statement of the same block sets `g` again and nothing between them (nor that value) calls a function, returns, breaks, continues, jumps, declares a name `g`, or uses `g` other than to read or write through it (`*g`, `g.f`, `g[i]`). What this accepts (`forder_ok.lap`) prints `7` and `41`, each on its line:
+
+```
+struct Node { v: i64, next: *Node }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+fn with(p: *i64) -> i64 {
+    gp = p;
+    let v = *gp;
+    gp = 0;                      // set again before anything can read it
+    return v;
+}
+
+fn last(out: *Node) -> i64 {
+    let t: i64 = 1;
+    let n: Node;
+    let q: *i64 = &t;
+    let v = *q;
+    q = &g;                      // the last assignment before the store
+    gp = q;
+    let o = out;
+    o = &n;                      // o points into this frame now
+    o.next = &n;
+    return v + *gp;
+}
+
+fn main() -> i64 {
+    let t: i64 = 7;
+    let n: Node;
+    print_int(with(&t));         // 7
+    println("");
+    print_int(last(&n));         // 41
+    println("");
+    return 0;
+}
+```
+
+With 0.45.18 it did not compile (`with` kept its parameter, `gp = q` held `&t`). What is still refused (`forder.lap`: `q = &g; q = &t; gp = q;`; `gp = q; q = &g;` in a loop after `let q: *i64 = &t;`; and `gp = &t; touch(); gp = 0;`):
+
+```
+forder.lap:11:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 10), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     11 |     gp = q;
+        |          ^
+forder.lap:19:14: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 16), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     19 |         gp = q;
+        |              ^
+forder.lap:27:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     27 |     gp = &t;
+        |          ^
+3 errors, compilation failed
+```
+
+The first: `q` holds `&t` at the store, set right before it. The second is a real escape too: the first time round the loop `q` still holds `&t` (the message keeps the ending because `q` is set again inside the loop). The third: `touch()` could read `gp` while it holds `&t` and keep it. Fix: store the address of a global or of heap memory, or set the global again before any call. Measured with 0.45.18: 10 safe forms were refused (the ones above, in a loop body, after an `if`, a copy taken before the reassignment, a parameter kept only in a variable that is set again, and a global cleared in the summary); 11 `.err` files of `tests/errors/` lose the `(this check does not follow which assignment runs last)` that no longer applies, and `tests/errors/memfix_ret_order.lap` compiles (removed; its case is in `tests/lang/frame_order_ok.lap`). Tests: `tests/errors/memfix_frame_order.lap` (12 forms still refused), `tests/lang/frame_order_ok.lap`, and `tests/memfix/kernel_frame_order_ok.lap` under QEMU.
+
+The order is not followed (anything any assignment gives the variable counts, as before) for a variable whose address is taken (`&q`), in a function with a `label`, in blocks nested deeper than 32, and for a variable assigned more than 256 times in the function (that bounds the cost: a function with 20000 assignments of one pointer compiles in 0.08 s, 0.06 s with 0.45.18). A global cleared before anything reads it is not protected from another thread or an interrupt handler that reads it in between.
+
+Not followed, and so still compiled (all measured with probes; the list is the same in DESIGN_SECURITY §2.7):
+
+- an indirect call (`let h = &keep; h(&t);`): it has no summary;
+- a frame address stored through a pointer to a local pointer variable (`let pq: **i64 = &q; *pq = &t; gp = q;`): `q` is changed through memory, which is not followed (hallazgo 89);
 - `&q.a[i]` and other addresses two or more steps below a pointer `q`;
-- `q - k` where `k` is not a literal or a variable declared with an integer type (`let k = 8;` without a type);
+- `q - k` where `k` is not a literal, a variable declared with an integer type, or of a type parameter (`let k = 8;` without a type);
 - a frame address inside a struct passed by value, and a pointer read from memory (`let o = q.next;` does not hold what `q` holds);
+- an argument stored through that is not a name, a field or an element of one, or `&g` (a call's result: `link(next(out), &t)`);
 - `main` called from another function (its frame is treated as lasting as long as the program).
 
-Refused although safe, because the walk does not follow the order of the statements: a function that stores its parameter in a global and clears the global before it returns (`gp = p; ...; gp = 0;`) keeps it for the summary, and a local pointer copied from a parameter and then set to a local before the store (`let o = out; o = &n; o.next = &t;`) still comes from `out`. Write a second variable instead. No program of this repository did any of these: the `-S` of `tests/`, `examples/` and `bench/` is the same in every mode. Tests: `tests/errors/memfix_frame_local.lap`, `memfix_frame_call.lap`, `memfix_frame_arith.lap`, `tests/lang/frame_escape_ok.lap`, and `tests/memfix/kernel_frame_calls_ok.lap` under QEMU.
+Refused although safe: a method call whose receiver has no declared type, when some impl by that name (not the one that runs) keeps the parameter; what the order above does not reach (a branch, a loop, a variable whose address is taken); and a global set again only after a call.
 
 ### Local arrays and `&a[i]`
 
 A local `[T; N]` holds its elements at their real size, one after the other: `a[i]` is at `i * sizeof(T)` from the start of the array. The frame still reserves at least 8 bytes per element (see Stack probing above), so `[u8; 3]` occupies 24 bytes of the frame and its elements are the first 3.
 
-**The bound is the length `N`, for every element type (0.45.2).** In hosted code, and with `--checked`, these accesses to an element of a local array compare the index with `N`: a read (`a[i]`, `a[i].x`, `sum(a[i])`, `let t: P = a[i]`), a store (`a[i] = v` of an integer or a pointer since 0.45.7, `a[i] = q` of a whole struct, `a[i].x = v`, `a[i].p.y = v`), and `&a[i]`. They are not compared inside `unsafe`, for an index that a `for` proves, for the index of a hosted `-O2` `i = C; while (i < lim)` when the array has at least `lim` elements, and in `--freestanding`, `--flat` and `--boot` without `--checked`; a `naked` or `bits 16`/`bits 32` function has no local arrays. An index outside `[0, N)` writes `Array bounds error\` to standard error (19 bytes: the last one is a backslash, not a newline) and exits with code 1, before anything is read or written; in a kernel built with `--checked` it executes `ud2` instead (0.45.9, see Bounds traps in a kernel). Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots (`[Point; 2]` with a 16-byte `Point` against 4), so `pts[2]` and `pts[3]` read and wrote the 32 bytes after the array; a store to a field of an element (`pts[i].x = v`) was not checked at all; and a hosted `-O2` `while (i < 4)` over `[Point; 2]` dropped the check because the array "had" 4 elements.
+**The bound is the length `N`, for every element type (0.45.2).** In hosted code, and with `--checked`, these accesses to an element of a local array compare the index with `N`: a read (`a[i]`, `a[i].x`, `sum(a[i])`, `let t: P = a[i]`), a store (`a[i] = v` of an integer or a pointer since 0.45.7, `a[i] = q` of a whole struct, `a[i].x = v`, `a[i].p.y = v`), and `&a[i]`. They are not compared inside `unsafe`, for an index that a `for` proves, for the index of a hosted `-O2` `i = C; while (i < lim)` when the array has at least `lim` elements, and in `--freestanding`, `--flat` and `--boot` without `--checked`; a `naked` or `bits 16`/`bits 32` function has no local arrays. An index outside `[0, N)` writes `Array bounds error` and a newline to standard error (19 bytes; before 0.45.19 the last byte was a backslash and there was no newline, as the other traps have) and exits with code 1, before anything is read or written; in a kernel built with `--checked` it executes `ud2` instead (0.45.9, see Bounds traps in a kernel). Before 0.45.2 an array of structs larger than 8 bytes was compared with its count of 8-byte slots (`[Point; 2]` with a 16-byte `Point` against 4), so `pts[2]` and `pts[3]` read and wrote the 32 bytes after the array; a store to a field of an element (`pts[i].x = v`) was not checked at all; and a hosted `-O2` `while (i < 4)` over `[Point; 2]` dropped the check because the array "had" 4 elements.
 
 ```
 struct Point { x: i64, y: i64 }
@@ -1113,10 +1243,10 @@ prints `7` and then stops at `pts[2]`: the program's output (standard output and
 
 ```
 7
-Array bounds error\
+Array bounds error
 ```
 
-with exit code 1, and nothing after the backslash. Fix: keep the index below the length (`while (i < 2)`, or `for i in 0..2`, which also lets the compiler omit the check), or make the array as long as the indexes you use. A global array is checked since 0.45.6 (below); a slice is, with its own message (see Slices).
+with exit code 1. Fix: keep the index below the length (`while (i < 2)`, or `for i in 0..2`, which also lets the compiler omit the check), or make the array as long as the indexes you use. A global array is checked since 0.45.6 (below); a slice is, with its own message (see Slices).
 
 **The store `a[i] = v` of an integer or a pointer is compared too (0.45.7).** Before, it was not, in any mode and at any `-O` (finding 34 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7; the documentation of 0.45.2 to 0.45.5 listed it as checked): with `let a: [i64; 3]`, `a[i] = 5` with `i = 3` wrote the 8 bytes after the array, which can be another local. Every element type (`u8` to `i64`, `*T`) and every form is compared: an index in a variable, an expression or a call, a value that calls (it is computed first, then the index is checked, then the element is written), and the hosted `-O2` forms (the index in a register, `a[j + 1] = v`, which now takes the general path, a value kept in a register, a byte from another array).
 
@@ -1139,7 +1269,7 @@ prints `9` and then stops at `a[3]`: the output is
 
 ```
 9
-Array bounds error\
+Array bounds error
 ```
 
 with exit code 1. Before 0.45.7, `a[i] = 7` with `i = 3` wrote `before[0]` and the program went on. A constant index out of range in a store is a compile error, with the format of a field's and a global's (`local_idx_bad.lap`, `a[3] = 7;` on line 4); before 0.45.7 it compiled at `-O0` and wrote past `a`, and at `-O2` the assembler stopped with `symbol 'rbp0' not defined` and `this is a compiler bug`:
@@ -1227,7 +1357,7 @@ elem_compound_bad.lap:5:5: error: the assignment target is not assignable: compo
 
 Fix: `a[i] = a[i] + 5;`, a store whose index is checked (with `a[1] = 2` before it, this prints `7`). A struct local is not an array: with `struct P { x: i64, y: i64 }` and `let s: P;`, `s[i] = 5` and `s[i]` are refused with `cannot index 's': it is a P, not an array or a pointer; use a field (s.x) or declare an array (let s: [P; N])` (0.45.7; before, they compiled and wrote and read the frame at `s + i * 8`, past `s` from `i = 2`). A store through `&a[i]` (`let p: *i64 = &a[i]; *p = v;`, or `put(&a[i], v)` with `fn put(p: *i64, v: i64)`) is checked where the address is taken: an index past the end stops the program at `&a[i]`, before anything writes through `p`. Tests: `tests/lang/local_arr_bound_ok.lap` (every form above with valid indices, the locals around the arrays intact), `local_arr_oob_store.lap`, `local_arr_oob_u8.lap`, `local_arr_oob_i32.lap`, `local_arr_oob_ptr.lap`, `local_arr_oob_neg.lap` (index -1), `local_arr_oob_loop.lap` (`-O2` keeps the check in the loop), `local_arr_oob_call.lap` (the value is computed before the trap), `local_arr_oob_addr.lap` (`&a[i]` given to a function), `tests/errors/memfix_local_index.lap`, `memfix_elem_compound.lap`, and `tests/memfix/kernel_local_bound.lap` under QEMU (`--flat --checked` at `-O0` and `-O2`). For 0.45.8: `tests/errors/memfix_local_read.lap` (a constant out of range read, as an argument, in a condition, `s[2].x`, `&a[3]`, `&s[2].x`, `&s[2]`, `a[-1]`, `a[1 + 2]`, `u8`, `i32` and pointer elements, inside `unsafe`), `memfix_zero_len.lap` (local, global and field of length 0), `tests/lang/local_arr_const_ok.lap` (constants in range, read and `&`, the locals around intact) and `tests/memfix/kernel_local_const.lap` under QEMU (with and without `--checked`).
 
-**An array field `[T; N]` has the same bound (0.45.4).** A read, a store and `&` of an element of an array field compare the index with `N`, with the same trap, in the same modes (hosted, and `--checked`), and are skipped where a local array's would be (`unsafe`, an index that a `for` proves): `s.arr[i]`, `p.arr[i]` with `p: *S`, `ss[j].arr[i]` (after the check of `j`), `h.s.arr[i]`, `s.pts[i].y = v`, `h.ps[i] = q` and `&s.arr[i]`. With `struct Buf { n: i64, data: [i64; 3], tail: i64 }`, `b.data[i] = 7` with `i = 3` ends the program with `Array bounds error\` and exit code 1; before 0.45.4 it wrote `b.tail` and the program went on, and `b.data[i]` with `i = -1` read `b.n`. A constant index out of range is a compile error (`field_idx_bad.lap`):
+**An array field `[T; N]` has the same bound (0.45.4).** A read, a store and `&` of an element of an array field compare the index with `N`, with the same trap, in the same modes (hosted, and `--checked`), and are skipped where a local array's would be (`unsafe`, an index that a `for` proves): `s.arr[i]`, `p.arr[i]` with `p: *S`, `ss[j].arr[i]` (after the check of `j`), `h.s.arr[i]`, `s.pts[i].y = v`, `h.ps[i] = q` and `&s.arr[i]`. With `struct Buf { n: i64, data: [i64; 3], tail: i64 }`, `b.data[i] = 7` with `i = 3` ends the program with `Array bounds error` and exit code 1; before 0.45.4 it wrote `b.tail` and the program went on, and `b.data[i]` with `i = -1` read `b.n`. A constant index out of range is a compile error (`field_idx_bad.lap`):
 
 ```
 field_idx_bad.lap:5:12: error: index 3 is out of range for b.data of type [i64; 3]; the valid indices are 0 to 2
@@ -1240,7 +1370,7 @@ A constant index in range has no check at run time. Fix: an index in the range t
 
 **An element of an array field has the element's type; the field alone is not a value (0.45.16).** `s.f[i]` of a `[T; N]` field is a `T` and `&s.f[i]` a `*T`, decided by the function that says which field an expression names and its element type (`array_field`), as for a named array: with `ps: [*i64; 3]`, `let p: *i64 = h.ps[i]`, `load(h.ps[0])` with `fn load(p: *i64)`, `*h.ps[i] = 40`, `let pp: **i64 = &h.ps[2]` and `return h.ps[0]` from a `-> *i64` function all compile, for a local and a global struct. Before 0.45.16 `h.ps[i]` was an `i64` (`expected *i64, found i64`; the code was already right) and `&h.ps[i]` a `*i64`; an element of a `[u8; N]` field was typed through the same path, so `s.name[i] + 1` is now `u8` arithmetic, as with a local `[u8; N]` (in this repository that added a `movzx` to `tests/lang/struct_width.lap` and `tests/memfix/kernel_const_size.lap`, with the same values). The field without an index, read or assigned, is an error in every context: `let p: *i64 = h.ps`, `take(h.ps)`, `return h.ps`, `h.arr == x`, `h.arr + 1` and `*h.ps` are `'h.ps' is an array of 3 elements; write 'h.ps[0]' for the first one or '&h.ps[0]' for its address`, and `h.ps = q` is `'h.ps' is an array of 3 elements; assign its elements, as in 'h.ps[0] = ...'`. Before, a read gave the address of the array with the type of an element and an assignment wrote the first element. `&h.ps` (a pointer to the first element), `sizeof(h.ps)` and `h.ps[i]` are unchanged. Tests: `tests/lang/field_ptr_array.lap` (prints 7, 42, 9, 1, 8, 40, 9, 40, 40, 5, 6, 24, 40, 8, 1, 40, 4 and 3, each on its line), `tests/memfix/kernel_field_ptr_array.lap` under QEMU (`-O0`, `-O2`, with and without `--checked`), `tests/errors/memfix_field_whole.lap` and `memfix_field_whole_store.lap`.
 
-**A global array `[T; N]` has the same bound (0.45.6).** A read, a store (of any element type) and `&` of an element of a global array compare the index with `N`, with the same trap (`Array bounds error\`, exit code 1; `ud2` in a kernel), in the same modes (hosted always; `--freestanding`, `--flat` and `--boot` only with `--checked`) and with the same exceptions as a local array: not inside `unsafe`, not for an index that a `for` proves, not for the index of a hosted `-O2` `i = C; while (i < lim)` when the array has at least `lim` elements, and never in a `naked` or `bits 16`/`bits 32` function. That covers `g[i]`, `g[i] = v`, `&g[i]`, and for an array of structs `ps[i].x`, `ps[i].x = v`, `ps[i] = q`, `&ps[i]` and `ps[i].arr[k]` (then the field's own check). The hosted `-O2` forms check too: a store with the index in a register (when the value calls, after the value, as on the general path), `g[j + 1] = v` (it takes the general path), a byte read from another global, and the loops described under `-O2` above.
+**A global array `[T; N]` has the same bound (0.45.6).** A read, a store (of any element type) and `&` of an element of a global array compare the index with `N`, with the same trap (`Array bounds error`, exit code 1; `ud2` in a kernel), in the same modes (hosted always; `--freestanding`, `--flat` and `--boot` only with `--checked`) and with the same exceptions as a local array: not inside `unsafe`, not for an index that a `for` proves, not for the index of a hosted `-O2` `i = C; while (i < lim)` when the array has at least `lim` elements, and never in a `naked` or `bits 16`/`bits 32` function. That covers `g[i]`, `g[i] = v`, `&g[i]`, and for an array of structs `ps[i].x`, `ps[i].x = v`, `ps[i] = q`, `&ps[i]` and `ps[i].arr[k]` (then the field's own check). The hosted `-O2` forms check too: a store with the index in a register (when the value calls, after the value, as on the general path), `g[j + 1] = v` (it takes the general path), a byte read from another global, and the loops described under `-O2` above.
 
 ```
 struct Point { x: i64, y: i64 }
@@ -1264,7 +1394,7 @@ prints `9` and then stops at `grid[3]`: the output is
 
 ```
 9
-Array bounds error\
+Array bounds error
 ```
 
 with exit code 1. `grid` and `pts` are next to each other in `.bss`: before 0.45.6 `grid[i] = 7` with `i = 3` wrote `pts[0].x` and the program went on, `pts[j].x = 9` with `j = 2` wrote the global after `pts`, `&grid[i]` was not checked, and `grid[3] = 1` or `grid[5]` compiled. A constant index out of range is a compile error with the format of a field's (`global_idx_bad.lap`):
@@ -2244,7 +2374,13 @@ signed.lap:10:19: error: '(a + b) / 2' is computed as u8 in this comparison and 
 2 errors, compilation failed
 ```
 
-The literal is decided by whether it fits the arithmetic's type, never by the values of the variables: `4000000000` fits `u32` (whose largest value is 4294967295), so `a + b > 4000000000` with `u32` operands is that error too, and `a + b > 5000000000` is computed at 64 bits. The parentheses around the cast are part of the fix: `(x + one) as u8 < 50` reads `u8<50>` as a type. The caret is on the operator of the arithmetic. The message comes in every mode and no output file is written.
+The literal is decided by whether it fits the arithmetic's type, never by the values of the variables: `4000000000` fits `u32` (whose largest value is 4294967295), so `a + b > 4000000000` with `u32` operands is that error too, and `a + b > 5000000000` is computed at 64 bits. The parentheses around the cast are part of the fix: `(x + one) as u8 < 50` reads `u8<50>` as a type. The caret is on the operator of the arithmetic. The message comes in every mode and no output file is written. It quotes the expression as the source writes it at every level: at `-O1` and `-O2` the parser folds `(2 + 3)` into `5`, and before 0.45.19 `if (x + (2 + 3) == 255)` with `x: u8` said `'x + 5' is computed as u8 ...` there and `'x + (2 + 3)' ...` at `-O0`; now both say
+
+```
+width_cmp_folded.lap:7:19: error: 'x + (2 + 3)' is computed as u8 in this comparison and can wrap around; write '((x + (2 + 3)) as u8)' to compare the wrapped value, or 'x as i64 + (2 + 3)' for the exact value
+```
+
+(the verdict was always the same; `tests/errors/width_cmp_folded.lap`, built at `-O2`).
 
 What changes for an existing program: an argument, a `return` or a comparison whose arithmetic passed the width of its operands used to give the wrapped value and now gives the exact one (`print_int(x + 100)` with `x: u8 = 200` printed 44 and prints 300; `print_int(~uz)` with `uz: u8 = 0` printed 255 and prints -1, as `let w: i64 = ~uz` already did); a comparison of narrow arithmetic with a side as narrow is an error. `tests/lang/narrow_arith.lap` and `tests/lang/widen_arith.lap` print the wrapped values with `as` since 0.45.13. Tests: `tests/lang/width_call.lap` (output written by hand and **not run** on the Mac that wrote it; the CI runs it), `tests/errors/memfix_width_cmp_*.lap` (in every mode by `tests/memfix/run.sh`) and `tests/memfix/kernel_width.lap`, which QEMU runs at `-O0` and `-O2`, with and without `--checked`.
 
@@ -2370,7 +2506,7 @@ bname.lap:1:4: error: 'read' is a built-in function, and a call to 'read' is alw
 1 error, compilation failed
 ```
 
-The suggested name adds the return type, or `_fn`. Before 0.45.17 it compiled and `print_int(read(&x))` had no `call read`: the built-in `read` took the call and with one argument emitted nothing, so `print_int` printed what was left in `rax`. 21 built-ins did that with no message (`read`, `write`, `open`, `free`, `strcmp`, `strcpy`, `syscall`, `syscall6`, `push`, `cpuid`, `cpuid_edx`, `lidt`, `lgdt`, `invlpg`, `rdrand`, `rdseed`, `save_context`, `restore_context`, `thread_join`, `__slice_eq`, `__slice_ne`); the other 82 gave an error about the built-in's arguments. No program of this repository declared such a function. Tests: `tests/errors/memfix_builtin_name.lap`, `memfix_builtin_name_module.lap`.
+The suggested name adds the return type, or `_fn` when the return type is not one word or is not written: `fn free(p: *i64) { ... }` suggests `'free_fn'` (before 0.45.19, `'free_i64'`, because a missing `->` is `i64`). Before 0.45.17 it compiled and `print_int(read(&x))` had no `call read`: the built-in `read` took the call and with one argument emitted nothing, so `print_int` printed what was left in `rax`. 21 built-ins did that with no message (`read`, `write`, `open`, `free`, `strcmp`, `strcpy`, `syscall`, `syscall6`, `push`, `cpuid`, `cpuid_edx`, `lidt`, `lgdt`, `invlpg`, `rdrand`, `rdseed`, `save_context`, `restore_context`, `thread_join`, `__slice_eq`, `__slice_ne`); the other 82 gave an error about the built-in's arguments. No program of this repository declared such a function. Tests: `tests/errors/memfix_builtin_name.lap`, `memfix_builtin_name_module.lap`.
 
 ## Freestanding mode
 
@@ -2727,9 +2863,9 @@ The regression suite compares the hexdump at `-O0` and `-O2`. When `qemu-system-
 - An `enum` is a tag `i64` and a payload of integers and pointers. It can be returned (hidden pointer in `rdi`), passed by value, stored in a global or a struct field, and matched with `_` or a block arm. It is not an element of a slice, an array, or a `vec`. `match` of a call, a constructor, or `*p` of the enum still needs a local. There is no `|` pattern, no guard, and no named field. `bits 16`, `bits 32`, `naked`, and a `module` reject the value. A literal arm is `i64`. Without `_`, the corrupt-tag path is `ud2`. Hosted `-O2` compares the tag once from `rbx`. A generic enum whose substituted field stays an integer or a pointer is `enum Option<T>` (see Traits). A field that becomes a struct is rejected. `enum Result<T, E> { Ok(T), Err(E) }` is that enum, written by the program. `expr?` is the match that returns `Err` early (see Errors). An arm block may `return` instead of yielding a value. See Enums.
 - A generic function or struct is one monomorphized copy per used combination of integer, pointer, or struct arguments. The copy is an ordinary function or struct. A trait bound (`T: Ord`) is checked on that copy and the call is the impl symbol. There is no vtable (see Traits). An operation with no trait is still `cannot apply '+' to 'Point' in 'add<Point>'`. A type argument cannot be an enum, a slice, an array, a `vec`, or `own *T`. Two `-c` objects that emit the same copy still collide at `ld`. `vec` is not a generic type. `enum Option<T>` is one test, not a rewrite of every `Option`. `Result<T, E>` is a user enum on the same copy, and `?` does not convert `E`. See Generics, Traits, and Errors.
 - Direct calls check the function name, the argument count, and argument types. Assignments and integer or pointer returns are checked. Indirect calls are not. `*i8` and `*u8` match. An integer literal converts to any pointer; a variable does not, without `as`.
-- `&P { ... }` and the locals of a function live until it returns: `return` of a pointer into the frame, directly or through a local set to one anywhere in the function, is an error (0.45.5; see Returning a pointer into the frame), and so is `&P { ... }` in a loop (0.45.3) and a store of one in a global or through a pointer a parameter or a global gives (0.45.17, outside `main`, `_start` and a function that never returns; see Storing a pointer into the frame). The check does not follow the order of the statements, so `q = &t; q = &g; return q` is refused. Since 0.45.18 it also follows a local pointer that comes from a parameter or a global, a call to a function that keeps or returns its argument, and arithmetic (`q + 8`, `&q[i]`, `&q.f`, `s.ptr`); a method call, a generic, an indirect call and the other forms listed under Storing a pointer into the frame are still not followed. A statement that is an expression is evaluated, operands and calls, since 0.45.18 (see Expression statements). A struct is not a number and two structs are not compared with `==` (0.45.17), and a call that drops a Result is an error (0.45.17; see Type checking). The index of a local array (the store `a[i] = v` of an integer or a pointer since 0.45.7), of a `[T; N]` field (0.45.4) and of a global array (0.45.6) is checked against `N`. A constant index out of range is a compile error in a store, a read and `&` of any of them, also in `unsafe` and without `--checked` (a read or `&a[3]` of a local array since 0.45.8; before, it was checked when the program ran); a constant in range has no check at run time. An array of length 0 (`[T; 0]`, local, global or field) is a compile error (0.45.8). `a[i] += v` and `a[i]++` are refused (compound assignment applies to a variable only); write `a[i] = a[i] + v`. An array literal with more values than `N` is an error, global (since 0.45.16) or local; with fewer, the rest is 0 in both (a local since 0.45.17). An untyped `let u = e` of a struct other than a call or a literal is an error that asks for the type (0.45.5); a literal or a call given to a `let` or a variable of another type is an error since 0.45.6 (see Struct values).
+- `&P { ... }` and the locals of a function live until it returns: `return` of a pointer into the frame, directly or through a local that holds one there, is an error (0.45.5; see Returning a pointer into the frame), and so is `&P { ... }` in a loop (0.45.3) and a store of one in a global or through a pointer a parameter or a global gives (0.45.17, outside `main`, `_start` and a function that never returns; see Storing a pointer into the frame). Since 0.45.18 it also follows a local pointer that comes from a parameter or a global, a call to a function that keeps or returns its argument, and arithmetic (`q + 8`, `&q[i]`, `&q.f`, `s.ptr`); since 0.45.19 a method, a generic, a function that stores one parameter through another, and the order of a block (`q = &t; q = &g; return q` compiles; a loop or a branch is still judged by every assignment). An indirect call and the other forms listed under Storing a pointer into the frame are still not followed. A statement that is an expression is evaluated, operands and calls, since 0.45.18 (see Expression statements). A struct is not a number and two structs are not compared with `==` (0.45.17), and a call that drops a Result is an error (0.45.17; see Type checking). The index of a local array (the store `a[i] = v` of an integer or a pointer since 0.45.7), of a `[T; N]` field (0.45.4) and of a global array (0.45.6) is checked against `N`. A constant index out of range is a compile error in a store, a read and `&` of any of them, also in `unsafe` and without `--checked` (a read or `&a[3]` of a local array since 0.45.8; before, it was checked when the program ran); a constant in range has no check at run time. An array of length 0 (`[T; 0]`, local, global or field) is a compile error (0.45.8). `a[i] += v` and `a[i]++` are refused (compound assignment applies to a variable only); write `a[i] = a[i] + v`. An array literal with more values than `N` is an error, global (since 0.45.16) or local; with fewer, the rest is 0 in both (a local since 0.45.17). An untyped `let u = e` of a struct other than a call or a literal is an error that asks for the type (0.45.5); a literal or a call given to a `let` or a variable of another type is an error since 0.45.6 (see Struct values).
 - Struct fields use their real width. Ordinary structs add natural alignment; `packed struct` does not, unless `align(N)` says so. `align(N)` is a power of two from 1 to 4096 on a struct, a field, or a global. Locals are not aligned that way. An array field is `N * sizeof(T)` or a compile error. `sizeof` and `offsetof` are compile-time integers. A narrow integer operator truncates to that type; `i64` and `u64` stay 64-bit. Scalar locals and globals still occupy 8-byte slots. Struct assignment copies the whole value; it does not assign field by field in the source. Nested fields (`r.b.x`) use the real offset.
 - `str` is `[]u8`: a pointer and a length, 16 bytes. A literal is that slice only in a `str` or `[]u8` destination. `a == b` compares the bytes. `s[i..j]` is a local slice. `print(s)` is `write` of the pointer and the length, with no libc. There is no UTF-8, no heap string, and no returning a `str`. An enum field cannot be a `str`. See Strings.
-- Indexing a local array in hosted mode inserts a bounds check that exits the process; `&a[i]` of a local array is checked the same way, against the declared length (0.45.1). Since 0.45.2 that length is also the bound of an array of structs (it was the count of 8-byte slots), and a store to a field of an element (`a[i].x = v`) is checked like the read; since 0.45.7 so is the store `a[i] = v` of an integer or a pointer, which before was not checked in any mode. A constant index has no check at run time: in range it is not needed, out of range it is a compile error (0.45.8). Every check shares one copy of its text, `Array bounds error\`, per program or `-c` object (0.45.8; before, one copy per check). The time the checks cost is not measured yet; the method and the sizes are in [BENCH_BOUNDS.md](BENCH_BOUNDS.md). `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { a[i] }` omits it. `for i in 0..N` omits it when the array has at least `N` elements, including under `--checked`. `bits 16` and `bits 32` do not insert it. Pointer indexing is never checked. A slice `s[i]` is checked in hosted code and writes `index out of range` before exiting with code 1. `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { s[i] }` and `s.ptr[i]` omit it in every mode. `for x in s` and `for i in 0..s.len` omit it when the bound is the loop itself.
+- Indexing a local array in hosted mode inserts a bounds check that exits the process; `&a[i]` of a local array is checked the same way, against the declared length (0.45.1). Since 0.45.2 that length is also the bound of an array of structs (it was the count of 8-byte slots), and a store to a field of an element (`a[i].x = v`) is checked like the read; since 0.45.7 so is the store `a[i] = v` of an integer or a pointer, which before was not checked in any mode. A constant index has no check at run time: in range it is not needed, out of range it is a compile error (0.45.8). Every check shares one copy of its text, `Array bounds error`, per program or `-c` object (0.45.8; before, one copy per check). The time the checks cost is not measured yet; the method and the sizes are in [BENCH_BOUNDS.md](BENCH_BOUNDS.md). `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { a[i] }` omits it. `for i in 0..N` omits it when the array has at least `N` elements, including under `--checked`. `bits 16` and `bits 32` do not insert it. Pointer indexing is never checked. A slice `s[i]` is checked in hosted code and writes `index out of range` before exiting with code 1. `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { s[i] }` and `s.ptr[i]` omit it in every mode. `for x in s` and `for i in 0..s.len` omit it when the bound is the loop itself.
 - Several files on one command, and `import`, are one assembly unit and one object. Modules, `pub`, and `mod__item` are described under Modules. `-c` writes one relocatable object for that unit; `ld` links objects and there is no libc. `bits 16` and `bits 32` exist only as naked functions. A scalar or pointer `let` there is a slot in the image; an array or a struct local is rejected. Named registers are readable and writable only inside `naked`. `bx`, `bp`, `ebx`, `ebp`, `esi`, and `edi` are naked lvalues in `bits 16` and `bits 32`, and rejected in 64-bit code. An `interrupt fn` cannot name `rbp`; it receives a pointer to the CPU frame instead. `save_context` / `restore_context` capture `rsp`, `rbp`, the callee-saved registers, and a resume address without naming those registers. Integer expressions in `bits 16` and `bits 32` use `eax`. A call in those modes uses the naked parameter registers (`ax`/`cx`/`dx`/`si` or `eax`/`ecx`/`edx`/`esi`), at most four, and only a callee of the same bits mode. `jmp reg` and `jmp [name]` are naked-only. The hosted suite assembles `iretq`, `sysret`, `ltr`, and the 64-bit control-register moves and does not execute them; it does execute `cpuid` and `int_carry`. The multi-file tests run as a Linux process. `tests/lang/context.lap` runs the framed switch as a Linux process. `tests/ctx` runs a `#PF` handler and an IRQ handler that rewrite the frame, under QEMU. The boot-sector tests execute real mode and protected mode under QEMU, including `lgdt(&gdtr)`, `write_cr0`, `if carry`, and `outb` on `tests/boot/realmode_builtins.lap`, `ds = 0` plus a local on `tests/boot/seg_local.lap`, and `sp` plus `jmp` on `tests/boot/jmp_sp.lap`. `tests/boot/call16.lap` and `tests/boot/call32.lap` call another function and jump through memory. `tests/boot/rax_keep.lap` executes the `ax` compare and the immediate store under QEMU. `tests/boot/edx_keep.lap` executes `idiv`, a `u32` `div`, a store through `bp+di`, and `lgdt` of a register under QEMU. `tests/freestanding/edx_keep.lap` assembles the remainder, a zero divisor, `lidt`, `invlpg`, and the `bits 32` forms, and is not booted. `tests/freestanding/rax_branch.lap` assembles `syscall`, `while (rax == 0)`, and `let r = syscall(8)`, and is not booted. `tests/freestanding/bits32_regs.lap` assembles `write_cr4`, `rdmsr` / `wrmsr`, and `cpuid` in `bits 32` and is not booted. `tests/freestanding/naked_local.lap` assembles the slot and the segment write and is not booted. `tests/freestanding/naked_regs.lap` assembles the named registers, the sized store, `jmp 0x8200`, and `far_jump` / `retfq`, and is not booted. `tests/freestanding/insns.lap` assembles `lodsb`, `rep stos`, `push`/`pop`, `syscall`, and a load of `__syscall_rsp`, and is not booted. `tests/freestanding/jmp_call.lap` assembles the indirect jump, the bits 16/32 call, and `syscall` with arguments, and is not booted. `tests/freestanding/sections.lap` assembles a named section, `vstart`, and `section_start` / `section_end`, and is not booted. `tests/boot/stc_carry.lap` executes `stc` and `if carry` under QEMU. `tests/boot/section.lap` executes one named section at `0x7C00` under QEMU. `tests/lang/naked_param.lap` runs the 64-bit register parameters. `tests/lang/extern_data.lap` runs a load of an `extern` qword. `tests/link` links two hosted `-c` objects and runs them, and links two freestanding `bits 32` objects that QEMU boots. `tests/usermode` executes long mode, `ltr`, the syscall MSRs, `iretq` to ring 3, `syscall`/`sysret`, and `iretq` from an interrupt, also under QEMU.
 - `syscall fn` does not program `STAR`, `LSTAR`, `SFMASK`, or `EFER`, and it does not emit `swapgs`. The kernel does that with `wrmsr` and `asm`. The `syscall` stack is `set_syscall_stack`, not `TSS.rsp0`. `volatile` is per access, as described above. It is not a memory model by itself; the atomic builtins are the protocol, and they are 64-bit only. `thread_spawn` is a Linux `clone` of one function with a caller-provided stack. It is not a pool, and it is not available in freestanding code. `let volatile` on a local scalar keeps the stack slot at hosted `-O2`.
