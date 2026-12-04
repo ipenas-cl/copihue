@@ -19,9 +19,9 @@ tests/errors/memfix_frame_int_part.lap:47:14: error: cannot pass s to 'put', whi
 tests/errors/memfix_frame_int_part.lap:54:12: error: cannot pass w to 'keepsv', which keeps its parameter 'w' after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 53, stored in an element or a field of 'w'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'keepsv' copy the value instead of the pointer
      54 |     keepsv(w);
         |            ^
-tests/errors/memfix_frame_int_part.lap:60:13: error: cannot pass S { ... } to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it comes from &t (line 60), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
+tests/errors/memfix_frame_int_part.lap:60:11: error: cannot pass S { ... } to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it comes from &t (line 60), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
      60 |     keepv(S { p: &g, v: &t as i64 });
-        |             ^
+        |           ^
 tests/errors/memfix_frame_int_part.lap:66:11: error: cannot pass mk(...) to 'keepv', which keeps its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): it comes from &t (line 66), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keepv' copy the value instead of the pointer
      66 |     keepv(mk(&t as i64));
         |           ^

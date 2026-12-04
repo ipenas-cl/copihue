@@ -3788,6 +3788,9 @@ AstNode* parse_primary(Parser* p) {
             }
             struct_lit->struct_type = base;
             struct_lit->qual = qual;
+            // A message points at the literal where it starts, its type's name.
+            struct_lit->line = t.line;
+            struct_lit->col = t.col;
 
             while (!check_tok(p, T_RBRACE)) {
                 Tok field_name = advance_tok(p);
@@ -4533,6 +4536,8 @@ static AstNode* parse_pair_let(Parser* p) {
                    "let (%.*s, %.*s) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); "
                    "for one value write let %.*s = ...;", names[0].len, names[0].s,
                    names[1].len, names[1].s, names[0].len, names[0].s);
+        // One message (0.45.29): a call of a syscall function here says no more (gen_user_call).
+        if (init->type == AST_CALL) init->flags |= AF_BAD;
         rdx = num_node("0");
     } else if (init->child_count == 0) {
         diag_error(init->line, init->col,
@@ -11047,7 +11052,7 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
         } else {
             int want = fn->child_count - 1;
             if (fn->flags & (AF_SYSCALL | AF_INTERRUPT)) {
-                refuse_entry_call(n, fn);
+                if (!(n->flags & AF_BAD)) refuse_entry_call(n, fn);   // else let (a, b) said it
             } else if (argc != want) {
                 diag_error(n->line, n->col, "function '%s' takes %d argument%s, not %d",
                            n->name, want, want == 1 ? "" : "s", argc);
@@ -15468,13 +15473,18 @@ static const char* first_field(Codegen* cg, const char* st) {
 }
 
 // A struct read where a number goes (0.45.17; before, its address, or for a
-// global its first 8 bytes, with no message).
+// global its first 8 bytes, with no message). A call has no address: since
+// 0.45.29 its message offers a local instead of `&mk(...)`.
 static void diag_struct_scalar(Codegen* cg, AstNode* e, const char* st) {
     char what[96], field[160], addr[128];
     short_place_text(e, what, sizeof what);
     struct_field_text(e, first_field(cg, st), field, sizeof field, addr, sizeof addr);
-    diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), %s for its address, "
-               "or compare field by field", what, st, field, addr);
+    if (e->type == AST_CALL)
+        diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), or keep it in a local "
+                   "(let t: %s = %s;) to take &t or compare field by field", what, st, field, st, what);
+    else
+        diag_error(e->line, e->col, "'%s' is a struct %s, not a number; write a field (%s), %s for its address, "
+                   "or compare field by field", what, st, field, addr);
 }
 
 // `a == b` of two structs compared their addresses before 0.45.17.
@@ -22575,6 +22585,10 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                     diag_error(n->line, n->col, "an owning pointer must be moved into 'own *T'");
                     emit(cg, "    xor rax, rax\n");
                     emit(cg, "    mov [rbp%d], rax\n", off);
+                    return;
+                }
+                if (src_ty.kind == VK_SLICE) {
+                    refuse_slice_let(cg, n, src_ty);
                     return;
                 }
                 VTy dst_ty = ty_decl(cg, 0, n->is_pointer, n->value);

@@ -73,9 +73,9 @@ tests/errors/memfix_dropped_value.lap:45:5: error: the value of 's.x' is compute
 tests/errors/memfix_dropped_value.lap:46:5: error: the value of 'x as u8' is computed and dropped; store it or test it, or write 'let _ = x as u8;' to drop it on purpose
      46 |     x as u8;
         |     ^
-tests/errors/memfix_dropped_value.lap:47:7: error: the value of 'P { ... }' is computed and dropped; store it or test it, or write 'let _ = P { ... };' to drop it on purpose
+tests/errors/memfix_dropped_value.lap:47:5: error: the value of 'P { ... }' is computed and dropped; store it or test it, or write 'let _ = P { ... };' to drop it on purpose
      47 |     P { x: 1, y: 2 };
-        |       ^
+        |     ^
 tests/errors/memfix_dropped_value.lap:48:33: error: 'i + 1' computes a value and drops it; to update i, write 'i = i + 1;', or write 'let _ = i + 1;' to drop it on purpose
      48 |     for (let i: i64 = 0; i < 3; i + 1) { bump(&x); }
         |                                 ^

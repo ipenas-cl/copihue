@@ -1,7 +1,8 @@
 // A syscall function is entered by the syscall instruction and returns with sysret to the ring 3
 // address in rcx (0.45.24): a call to it from the kernel never comes back, so it is refused, with
 // how ring 3 reads its value or its two values. 0.45.23 compiled the first call (call sys_one),
-// and did not read -> (i64, i64). Its address (wrmsr(0xC0000082, &sys_one)) stays allowed.
+// and did not read -> (i64, i64). Its address (wrmsr(0xC0000082, &sys_one)) stays allowed. Since
+// 0.45.29 `let (a, b) = sys_two(1, 2);` gives one error, that of let (a, b), not also this one.
 syscall fn sys_one(nr: i64, a1: i64) -> i64 {
     return a1;
 }

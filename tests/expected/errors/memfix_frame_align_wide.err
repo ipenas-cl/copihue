@@ -19,18 +19,18 @@ tests/errors/memfix_frame_align_wide.lap:26:9: error: 'arr' is an array of Line,
 tests/errors/memfix_frame_align_wide.lap:27:9: error: 'w' is a Wide, which asks for align(32), and the frame is aligned to 16 at most (so is rbp); declare it outside the function, where it keeps align(32)
      27 |     let w: Wide = Wide { x: 5 };
         |         ^
-tests/errors/memfix_frame_align_wide.lap:28:24: error: this Line { ... } is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); set the fields of a global Line instead
+tests/errors/memfix_frame_align_wide.lap:28:19: error: this Line { ... } is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); set the fields of a global Line instead
      28 |     let s = fill(&Line { a: 6, b: 7 }, 8);
-        |                        ^
+        |                   ^
 tests/errors/memfix_frame_align_wide.lap:29:9: error: the Line that 'copyg' returns is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); give 'copyg' a *Line to fill, and pass the address of a global Line
      29 |     g = copyg();
         |         ^
 tests/errors/memfix_frame_align_wide.lap:30:13: error: the Line that 'copyg' returns is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); give 'copyg' a *Line to fill, and pass the address of a global Line
      30 |     let f = copyg().a;
         |             ^
-tests/errors/memfix_frame_align_wide.lap:35:37: error: this Line { ... } is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); set the fields of a global Line instead
+tests/errors/memfix_frame_align_wide.lap:35:32: error: this Line { ... } is built in the frame: Line asks for align(64) and the frame is aligned to 16 at most (so is rbp); set the fields of a global Line instead
      35 | fn mk(x: i64) -> Line { return Line { a: x, b: 1 }; }
-        |                                     ^
+        |                                ^
 tests/errors/memfix_frame_align_wide.lap:37:9: error: parameter 'l' is a Line, which asks for align(64), and the frame is aligned to 16 at most (so is rbp); take a *Line, and pass the address of a global Line
      37 | fn take(l: Line) -> i64 { return l.a; }
         |         ^
