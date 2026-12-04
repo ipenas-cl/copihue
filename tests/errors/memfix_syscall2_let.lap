@@ -1,0 +1,22 @@
+// let (a, b) takes the two values of syscall2(nr, ...) (0.45.24). Anything else gives one value,
+// which would leave b without one: syscall(), a function, a number, a method call. syscall2 needs
+// the number, takes at most 6 arguments, and the names take no type (both are i64). Outside a
+// function it is refused too: a global holds one value. 0.45.23 read `let (` as a syntax error
+// ("expected ';' after this").
+let (ga, gb) = syscall2(39);
+
+fn two() -> i64 {
+    return 2;
+}
+
+fn main() -> i64 {
+    let n = 39;
+    let (a, b) = syscall(39, 0, 0, 7);
+    let (c, d) = two();
+    let (e, f) = 7;
+    let (g, h) = n.syscall2(1);
+    let (i, j) = syscall2();
+    let (k, l) = syscall2(1, 2, 3, 4, 5, 6, 7, 8);
+    let (m: i64, o) = syscall2(39);
+    return a + b + c + d + e + f + g + h + i + j + k + l + m + o;
+}

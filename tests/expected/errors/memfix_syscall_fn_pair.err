@@ -1,0 +1,28 @@
+tests/errors/memfix_syscall_fn_pair.lap:25:35: error: the two values of a syscall function are i64, in rax and rdx: write -> (i64, i64), not 'u8'
+     25 | syscall fn sys_types(nr: i64) -> (u8, str) {
+        |                                   ^
+tests/errors/memfix_syscall_fn_pair.lap:25:39: error: the two values of a syscall function are i64, in rax and rdx: write -> (i64, i64), not 'str'
+     25 | syscall fn sys_types(nr: i64) -> (u8, str) {
+        |                                       ^
+tests/errors/memfix_syscall_fn_pair.lap:9:20: error: 'sys_one' returns two values (rax and rdx); write return (a, b);
+      9 |     if (a1 == 0) { return; }
+        |                    ^
+tests/errors/memfix_syscall_fn_pair.lap:10:5: error: 'sys_one' returns two values (rax and rdx); write return (a, b);
+     10 |     return a1;
+        |     ^
+tests/errors/memfix_syscall_fn_pair.lap:14:5: error: return (a, b) gives two values; only a syscall function declared -> (i64, i64) returns two (rax and rdx)
+     14 |     return (a1, nr);
+        |     ^
+tests/errors/memfix_syscall_fn_pair.lap:18:5: error: return (a, b) gives two values; only a syscall function declared -> (i64, i64) returns two (rax and rdx)
+     18 |     return (a1, 1);
+        |     ^
+tests/errors/memfix_syscall_fn_pair.lap:21:4: error: only a syscall function returns two values (in rax and rdx, to let (a, b) = syscall2(...)); 'plain_pair' can return a struct
+     21 | fn plain_pair(a1: i64) -> (i64, i64) {
+        |    ^
+tests/errors/memfix_syscall_fn_pair.lap:31:16: error: return value: expected i64, found P; each value of return (a, b) is an integer in a register (rax, rdx)
+     31 |     return (0, s);
+        |                ^
+tests/errors/memfix_syscall_fn_pair.lap:36:16: error: cannot return &t: 't' lives in this function's frame, which is gone after the return; return a value instead, or take a pointer from the caller and fill it
+     36 |     return (0, &t as i64);
+        |                ^
+9 errors, compilation failed

@@ -1,0 +1,158 @@
+// A syscall function that returns two values (0.45.24), and ring 3 that reads them with
+// let (a, b) = syscall2(nr, ...). Flat kernel loaded at 0x8000 by tests/usermode/boot.lap, set up
+// as tests/usermode/kernel.lap (identity map of the first 2MB, user-accessible; GDT 0x08 kernel
+// code, 0x10 kernel data, 0x18 user data, 0x20 user code; STAR, LSTAR, SFMASK, EFER.SCE) without
+// the TSS and the IDT: nothing here raises an interrupt. kmain iretq's to user_main in ring 3
+// (stack 0x5000; the syscall stack is 0x6000). user_main checks what each call gives back:
+//   31 with a1 = -1: (42, a2 + 7), the pid and the exit code of a wait;
+//   31 with another a1: (a1 + 1, a2 - 1);
+//   33: (a5 + a6, a3 * a4), all six arguments (the seventh parameter path of the epilogue);
+//   2: falls off the end of sys_call, which is (0, 0), not the rdx the body left;
+//   1: writes a1 to COM1 and returns (0, 0); ring 3 calls it with syscall(), which reads rax.
+// It writes MEMOK, or FAIL and the letter of the first check that failed, through 1.
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0xF2;
+    db 0xCF;
+    db 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0xFA;
+    db 0x20;
+    db 0;
+}
+
+data gdtr {
+    dw 39;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+syscall fn sys_call(nr: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) -> (i64, i64) {
+    if (nr == 1) {
+        serial_putc(a1);
+        return (0, 0);
+    }
+    if (nr == 31) {
+        if (a1 == 0 - 1) { return (42, a2 + 7); }
+        return (a1 + 1, a2 - 1);
+    }
+    if (nr == 33) {
+        return (a5 + a6, a3 * a4);
+    }
+    let left = a1 * 1000 + a2;
+    if (left == 0) { return (1, 1); }
+}
+
+fn user_say(s: i64) -> i64 {
+    if (s == 0) {
+        syscall(1, 77);
+        syscall(1, 69);
+        syscall(1, 77);
+        syscall(1, 79);
+        syscall(1, 75);
+        return 0;
+    }
+    syscall(1, 70);
+    syscall(1, 65);
+    syscall(1, 73);
+    syscall(1, 76);
+    syscall(1, 64 + s);
+    return 0;
+}
+
+fn user_main() -> i64 {
+    let bad = 0;
+    let (pid, code) = syscall2(31, 0 - 1, 3);
+    if (bad == 0 && (pid != 42 || code != 10)) { bad = 1; }
+    let (a, b) = syscall2(31, 5, 9);
+    if (bad == 0 && (a != 6 || b != 8)) { bad = 2; }
+    let (z1, z2) = syscall2(2, 5, 9);
+    if (bad == 0 && (z1 != 0 || z2 != 0)) { bad = 3; }
+    let (_, c) = syscall2(31, 0 - 1, 100);
+    if (bad == 0 && c != 107) { bad = 4; }
+    let (s, m) = syscall2(33, 1, 2, 3, 4, 5, 6);
+    if (bad == 0 && (s != 11 || m != 12)) { bad = 5; }
+    let sum = 0;
+    let i = 0;
+    while (i < 3) {
+        let (p, k) = syscall2(31, 0 - 1, i);
+        if (p == 42) { sum = sum + k; }
+        i = i + 1;
+    }
+    if (bad == 0 && sum != 24) { bad = 6; }
+    if (bad == 0 && pid + code + a + b != 66) { bad = 7; }
+    user_say(bad);
+    while (1) { }
+    return 0;
+}
+
+fn kmain() -> i64 {
+    set_syscall_stack(0x6000);
+    let efer = rdmsr(0xC0000080);
+    wrmsr(0xC0000080, efer | 1);
+    wrmsr(0xC0000081, 0x0010000800000000);
+    wrmsr(0xC0000082, &sys_call);
+    wrmsr(0xC0000084, 0x200);
+    asm("push 0x1B");
+    asm("push 0x5000");
+    asm("push 0x2");
+    asm("push 0x23");
+    asm("push user_main");
+    iretq();
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

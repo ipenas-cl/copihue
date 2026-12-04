@@ -1,0 +1,41 @@
+// A syscall function declared -> (i64, i64) returns rax and rdx (0.45.24): every return gives
+// both, as return (a, b), and only such a function returns two values. Each value is an integer
+// in a register: a struct would give its address in the kernel's frame, and a frame address is
+// refused as for one value. The two types are i64. 0.45.23 did not read -> (...) nor
+// return (a, b) (a syntax error). kernel_syscall_pair.lap has what is allowed.
+struct P { x: i64, y: i64 }
+
+syscall fn sys_one(nr: i64, a1: i64) -> (i64, i64) {
+    if (a1 == 0) { return; }
+    return a1;
+}
+
+syscall fn sys_single(nr: i64, a1: i64) -> i64 {
+    return (a1, nr);
+}
+
+fn plain(a1: i64) -> i64 {
+    return (a1, 1);
+}
+
+fn plain_pair(a1: i64) -> (i64, i64) {
+    return (a1, 1);
+}
+
+syscall fn sys_types(nr: i64) -> (u8, str) {
+    return (1, 2);
+}
+
+syscall fn sys_struct(nr: i64) -> (i64, i64) {
+    let s: P = P { x: 1, y: 2 };
+    return (0, s);
+}
+
+syscall fn sys_frame(nr: i64) -> (i64, i64) {
+    let t = 5;
+    return (0, &t as i64);
+}
+
+fn main() -> i64 {
+    return plain(1);
+}
