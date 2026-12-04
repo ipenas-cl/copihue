@@ -1,0 +1,10 @@
+// flags: -O2
+// At -O1 and -O2 the parser folds (2 + 3) into 5; the message quotes the expression as the source
+// writes it, as at -O0 (0.45.19, hallazgo 83; 0.45.18 said 'x + 5' and 'x - 12' here). The
+// verdict is the same at every level.
+fn main() -> i32 {
+    let x: u8 = 250;
+    if (x + (2 + 3) == 255) { return 1; }
+    if (x - 3 * 4 == 7) { return 2; }
+    return 0;
+}

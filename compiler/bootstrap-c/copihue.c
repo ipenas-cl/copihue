@@ -58,6 +58,28 @@ static void native_note(int line, const char* what) {
     snprintf(g_native_why, sizeof g_native_why, "line %d: %s", line, what);
 }
 
+// The first asm("...") of the program (0.45.19): its text goes to nasm as written, so when nasm
+// refuses the assembly that text is named, not the compiler.
+static const char* g_user_asm_file;
+static int g_user_asm_line;
+
+static void note_user_asm(const char* file, int line) {
+    if (g_user_asm_line) return;
+    g_user_asm_file = file;
+    g_user_asm_line = line;
+}
+
+// nasm refused the assembly and said where in output.asm. otherwise: what follows the message when
+// the program has no asm("...").
+static void report_nasm_failure(const char* otherwise) {
+    if (g_user_asm_line)
+        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed; the program has asm(\"...\") (%s:%d, the "
+                "first one), whose text goes to nasm as it is written: check it against the line of output.asm "
+                "that nasm names (-S writes that assembly)\n", g_user_asm_file, g_user_asm_line);
+    else
+        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed%s\n", otherwise);
+}
+
 static void print_source_line(int line, int col) {
     if (!g_src_text || line <= 0) return;
     const char* p = g_src_text;
@@ -491,6 +513,7 @@ typedef struct AstNode {
     unsigned long long keeps;  // a function: bit i, it keeps parameter i's pointer past the call (frame_summary)
     unsigned long long gives;  // a function: bit i, it may return parameter i's pointer
     unsigned long long* stores;  // a function: stores[i] bit j, it stores parameter j's pointer through parameter i
+    struct AstNode* folded_from; // AF_FOLDED: the expression the parser folded into this number (for messages)
 } AstNode;
 
 // Line and column of a store statement's first token, else of the node.
@@ -522,6 +545,7 @@ typedef struct AstNode {
                            // (let, global, field, parameter, function, cast) whose type was refused
 #define AF_WIDTH   4194304 // a comparison whose arithmetic width is decided (widen_compare)
 #define AF_SCALARS 8388608 // a statement refuse_struct_scalars has checked (lower_stmt)
+#define AF_NO_ARROW 16777216 // a function written without `->`: its value is the default i64
 
 // Symbol table
 typedef struct {
@@ -1939,6 +1963,11 @@ AstNode* fold_binary_op(AstNode* left, AstNode* right, char* op) {
     snprintf(buf, sizeof(buf), "%lld", result);
     folded->value = strdup(buf);
     folded->flags |= AF_FOLDED;
+    // The expression as written, for a message that quotes it (0.45.19; before, `x + 5` for `x + (2 + 3)`).
+    folded->folded_from = ast_new(AST_BINOP);
+    folded->folded_from->op = strdup(op);
+    ast_add(folded->folded_from, left);
+    ast_add(folded->folded_from, right);
 
     return folded;
 }
@@ -5053,9 +5082,9 @@ static TypeSpec refuse_array_of_arrays(Tok at, TypeSpec inner, int n) {
     else if (!inner.bad)
         diag_refusal(at.line, at.col,
                    "an array of arrays ([[%s; %d]; %d]) is not supported; use one array of %lld "
-                   "elements ([%s; %lld]) and index it as a[i * %d + j], or an array of structs "
+                   "element%s ([%s; %lld]) and index it as a[i * %d + j], or an array of structs "
                    "(struct Row { c: [%s; %d] } and [Row; %d], then a[i].c[j])",
-                   e, inner.array_count, n, total, e, total, inner.array_count, e,
+                   e, inner.array_count, n, total, total == 1 ? "" : "s", e, total, inner.array_count, e,
                    inner.array_count, n);
     flat.base_type = inner.base_type;
     flat.is_array = 1;
@@ -5428,7 +5457,10 @@ AstNode* parse_func(Parser* p) {
         }
     }
     // A missing `->` is i64, the same default as an untyped integer `let`.
-    if (!func->value) func->value = strdup("i64");
+    if (!func->value) {
+        func->value = strdup("i64");
+        func->flags |= AF_NO_ARROW;
+    }
 
     // Check if this is a forward declaration (ends with ;) or full definition (has body)
     if (check_tok(p, T_SEMI)) {
@@ -7070,11 +7102,12 @@ static void trap_code(Codegen* cg, const char* label, const char* msg, int len, 
              label, msg_addr, len);
 }
 
-// The bounds trap at .Lbounds_error_<lab>: "Array bounds error" (trap_code).
+// The bounds trap at .Lbounds_error_<lab>: "Array bounds error" and a newline
+// (trap_code), like the other traps (0.45.19; before, a backslash and no newline).
 static void bounds_trap_text(Codegen* cg, int lab, char* buf, int len) {
     char label[48];
     snprintf(label, sizeof label, ".Lbounds_error_%d", lab);
-    trap_code(cg, label, "Array bounds error\\n", 19, buf, len);
+    trap_code(cg, label, "Array bounds error\n", 19, buf, len);
 }
 
 // reg checked against [0, count), the trap in line: the in-range path jumps
@@ -7654,7 +7687,9 @@ static int builtin_index(const char* f) {
 // by that name is the builtin's, which with other arguments emits nothing or
 // another error (0.45.17). It is refused where it is declared, in a module
 // too. An impl method is called by its own symbol (name$Trait$Type).
-// The suggested name is the builtin's with the return type, as in 'read_i64'.
+// The suggested name is the builtin's with the return type, as in 'read_i64',
+// or with "fn" when the return type is not one word or, since 0.45.19, was
+// not written (before, 'free_i64' for `fn free(p: *i64)`).
 static void refuse_builtin_names(AstNode* program) {
     static const char word[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
     for (int i = 0; program && i < program->child_count; i++) {
@@ -7663,7 +7698,8 @@ static void refuse_builtin_names(AstNode* program) {
         if (!fn || fn->type != AST_FUNCTION || !fn->name || strchr(fn->name, '$')) continue;
         if (builtin_index(fn->name) < 0) continue;
         ret = fn->value;
-        if (!ret || !ret[0] || (fn->is_pointer & 1) || ret[strspn(ret, word)]) ret = "fn";
+        if (!ret || !ret[0] || (fn->is_pointer & 1) || ret[strspn(ret, word)] || (fn->flags & AF_NO_ARROW))
+            ret = "fn";
         if (fn->file) focus_file(fn->file);
         diag_error(fn->line, fn->col, "'%s' is a built-in function, and a call to '%s' is always the built-in one; "
                    "rename yours, e.g. '%s_%s'", fn->name, fn->name, fn->name, ret);
@@ -8557,9 +8593,17 @@ static void append_place(AstNode* n, char* buf, int len);
 // same kind. With to_i64, the first operand that is not a number gets ` as i64`.
 static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n, int* cap);
 
+// e as the source writes it: a number the parser folded (-O1 and up) is the expression it came from.
+static AstNode* as_written(AstNode* e) {
+    while (e && e->type == AST_NUMBER && e->folded_from) e = e->folded_from;
+    return e;
+}
+
 static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
+    e = as_written(e);
     if (is_arith_node(e)) {
-        AstNode* l = e->children[0];
+        AstNode* l = as_written(e->children[0]);
+        AstNode* r = e->type == AST_UNARY ? NULL : as_written(e->children[1]);
         if (e->type == AST_UNARY) {
             buf_add(s, n, cap, e->op);
             append_operand(l, l && l->type == AST_BINOP, to_i64, s, n, cap);
@@ -8569,13 +8613,12 @@ static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
         buf_add(s, n, cap, " ");
         buf_add(s, n, cap, e->op);
         buf_add(s, n, cap, " ");
-        append_operand(e->children[1], e->children[1] && e->children[1]->type == AST_BINOP,
-                       to_i64, s, n, cap);
+        append_operand(r, r && r->type == AST_BINOP, to_i64, s, n, cap);
         return;
     }
     if (e && e->type == AST_CAST && e->child_count == 1 && e->value) {
         int keep = 0;
-        AstNode* c = e->children[0];
+        AstNode* c = as_written(e->children[0]);
         append_operand(c, c && c->type == AST_BINOP, &keep, s, n, cap);
         buf_add(s, n, cap, " as ");
         buf_add(s, n, cap, e->value);
@@ -9121,6 +9164,7 @@ static AstNode* ast_clone(AstNode* n) {
     c->file = n->file;
     c->align = n->align;
     c->mod = n->mod;
+    c->folded_from = n->folded_from;
     c->name = n->name ? strdup(n->name) : NULL;
     c->value = n->value ? strdup(n->value) : NULL;
     c->op = n->op ? strdup(n->op) : NULL;
@@ -11478,6 +11522,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
         }
         const char* src = n->children[0]->value;
         native_note(n->line, "asm(\"...\") (user assembly)");
+        note_user_asm(n->file ? n->file : g_src_file, n->line);
         emit(cg, "    ; inline asm\n    ");
         if (g_pic) {
             const char* st = src;
@@ -14021,8 +14066,8 @@ static int array_init_refused(AstNode** slot, const char* name, int n) {
         return 1;
     }
     if (n > 0 && init->child_count > n) {
-        diag_error(init->line, init->col, "%d values for an array of %d elements%s", init->child_count, n,
-                   text ? " (the bytes of the string and its final 0)" : "");
+        diag_error(init->line, init->col, "%d values for an array of %d element%s%s", init->child_count, n,
+                   n == 1 ? "" : "s", text ? " (the bytes of the string and its final 0)" : "");
         return 1;
     }
     return 0;
@@ -14693,11 +14738,11 @@ static int whole_array_field(Codegen* cg, AstNode* n, int store) {
     if (!f) return 0;
     short_place_text(n, what, sizeof what);
     if (store)
-        diag_error(n->line, n->col, "'%s' is an array of %d elements; assign its elements, as in '%s[0] = ...'",
-                   what, f->array_len, what);
+        diag_error(n->line, n->col, "'%s' is an array of %d element%s; assign its elements, as in '%s[0] = ...'",
+                   what, f->array_len, f->array_len == 1 ? "" : "s", what);
     else
-        diag_error(n->line, n->col, "'%s' is an array of %d elements; write '%s[0]' for the first one or '&%s[0]' for its address",
-                   what, f->array_len, what, what);
+        diag_error(n->line, n->col, "'%s' is an array of %d element%s; write '%s[0]' for the first one or '&%s[0]' "
+                   "for its address", what, f->array_len, f->array_len == 1 ? "" : "s", what, what);
     return 1;
 }
 
@@ -26973,7 +27018,7 @@ static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
     fprintf(f, "\n[map all output.map]\n");
     fclose(f);
     if (run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin") != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
+        report_nasm_failure("");
         return 0;
     }
     work_path(map_path, n, "output.map");
@@ -27928,7 +27973,7 @@ int main(int argc, char** argv) {
                : !plain ? emit_flat_measured(exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
                         : run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
         if (rc != 0) {
-            if (plain) fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed\n");
+            if (plain) report_nasm_failure("");
             return 1;
         }
         if (plain && work_publish("output.bin", exe_out) != 0) return 1;
@@ -27976,7 +28021,7 @@ int main(int argc, char** argv) {
     }
 
     if (run_cmd("nasm -f elf64 %s -o %s", WORK_ASM, "output.o") != 0) {
-        fprintf(stderr, COMPILER_BIN ": error: assembler (nasm) failed; this is a compiler bug, please report it\n");
+        report_nasm_failure("; this is a compiler bug, please report it");
         return 1;
     }
     if (g_reloc) {

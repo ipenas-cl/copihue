@@ -1,0 +1,12 @@
+// An array of one element is "1 element" in the messages (0.45.19, hallazgo 81; 0.45.18 wrote
+// "1 elements"): a [T; 1] field read or assigned whole, and an array of arrays of one element.
+struct S { a: [i64; 1], n: i64 }
+
+fn main() -> i64 {
+    let s: S;
+    let t: S;
+    s.a = t.a;
+    let v = s.a;
+    let m: [[i64; 1]; 1];
+    return 0;
+}

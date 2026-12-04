@@ -226,6 +226,13 @@ for src in tests/native/refuse_asm.lap tests/native/refuse_naked.lap; do
   else pass=$((pass+1)); fi
   rm -f "$WORK/def/fb.o" "$WORK/def/output.asm"
 done
+# An asm("...") that nasm refuses: the message names that asm, not a compiler bug (0.45.19).
+if ( cd "$WORK/def" && "$CC" -c -o bad.o "$ROOT/tests/native/asm_nasm_error.lap" >/dev/null 2>err.txt ) ||
+   ! grep -q 'error: assembler (nasm) failed; the program has asm("...") (.*asm_nasm_error.lap:6, the first one)' "$WORK/def/err.txt" ||
+   grep -q 'compiler bug' "$WORK/def/err.txt"; then
+  fail=$((fail+1)); failed+=("asm refused by nasm"); echo "FAIL asm refused by nasm: built, or the message does not name the asm:"; cat "$WORK/def/err.txt"
+else pass=$((pass+1)); fi
+rm -f "$WORK/def/bad.o" "$WORK/def/output.asm"
 # --freestanding -c is nasm's by design: silent.
 if ! ( cd "$WORK/def" && "$CC" --freestanding -c -o fs.o "$ROOT/tests/link/parts/sec_plain.lap" >/dev/null 2>err.txt ) || [ -s "$WORK/def/err.txt" ] || ! [ -s "$WORK/def/fs.o" ]; then
   fail=$((fail+1)); failed+=("--freestanding -c"); echo "FAIL --freestanding -c: did not build or printed something:"; cat "$WORK/def/err.txt"
@@ -1135,7 +1142,8 @@ fi
 # object. A kernel's trap is ud2 with no text (0.45.9; before, the Linux write and exit, and the text):
 # in --flat --checked and --flat --pic --checked every trap label is followed by ud2, and there is no
 # trap text and no syscall.
-BOUNDS_TEXT="65, 114, 114, 97, 121, 32, 98, 111, 117, 110, 100, 115, 32, 101, 114, 114, 111, 114, 92"
+# "Array bounds error" and a newline (0.45.19; before, a backslash, 92, in place of the newline)
+BOUNDS_TEXT="65, 114, 114, 97, 121, 32, 98, 111, 117, 110, 100, 115, 32, 101, 114, 114, 111, 114, 10"
 SLICE_TEXT="105, 110, 100, 101, 120, 32, 111, 117, 116, 32, 111, 102, 32, 114, 97, 110, 103, 101, 10"
 one_trap_text() {
   awk -v text="db $2, 0" -v trap="^.$3[0-9]+:$" '

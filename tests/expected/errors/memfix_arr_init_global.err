@@ -1,7 +1,7 @@
 tests/errors/memfix_arr_init_global.lap:4:19: error: 3 values for an array of 2 elements
       4 | let g: [i64; 2] = [1, 2, 3];
         |                   ^
-tests/errors/memfix_arr_init_global.lap:6:21: error: 2 values for an array of 1 elements
+tests/errors/memfix_arr_init_global.lap:6:21: error: 2 values for an array of 1 element
       6 | let gp: [*i64; 1] = [0, 0];
         |                     ^
 tests/errors/memfix_arr_init_global.lap:7:19: error: 3 values for an array of 2 elements
