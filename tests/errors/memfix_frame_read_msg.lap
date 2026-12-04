@@ -1,0 +1,38 @@
+// The message of a frame address read back through a pointer (0.45.23): it says that the value was
+// read through a pointer (and, when it got there by a store through a pointer or into a part, that
+// it was read back), not "(this check does not follow which assignment runs last)", which is about
+// the order of a variable's own assignments. 0.45.22 refused all three with that clause.
+struct P { p: *i64, v: i64 }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn read_back() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    let r: *i64 = *pq;
+    gp = r;
+}
+
+fn written_then_read() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    let pq: **i64 = &q;
+    *pq = &t;
+    let r: *i64 = *pq;
+    gp = r;
+}
+
+fn part_then_read() {
+    let t: i64 = 1;
+    let s: P;
+    s.p = &t;
+    let ps: *P = &s;
+    let r: *i64 = ps.p;
+    gp = r;
+}

@@ -1,0 +1,10 @@
+tests/errors/memfix_frame_unknown_int.lap:21:10: error: cannot store n in the global 'gx', which outlives the function: it holds &t (line 20, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     21 |     gx = n;
+        |          ^
+tests/errors/memfix_frame_unknown_int.lap:29:12: error: cannot return n: it holds &t (line 28, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (the i64 itself, not its address), or take a pointer from the caller (fn returned(out: *i64)) and fill it
+     29 |     return n;
+        |            ^
+tests/errors/memfix_frame_unknown_int.lap:37:11: error: cannot store a[0] in the global 'gx', which outlives the function: it comes from &t (line 36, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     37 |     gx = a[0];
+        |           ^
+3 errors, compilation failed

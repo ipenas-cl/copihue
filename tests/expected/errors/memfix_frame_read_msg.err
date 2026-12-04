@@ -1,0 +1,10 @@
+tests/errors/memfix_frame_read_msg.lap:19:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 16, read through a pointer), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     19 |     gp = r;
+        |          ^
+tests/errors/memfix_frame_read_msg.lap:28:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 26, stored through a pointer to it and read back through a pointer), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     28 |     gp = r;
+        |          ^
+tests/errors/memfix_frame_read_msg.lap:37:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 34, stored in an element or a field of 's' and read back through a pointer), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     37 |     gp = r;
+        |          ^
+3 errors, compilation failed

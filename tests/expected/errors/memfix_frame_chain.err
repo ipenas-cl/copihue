@@ -1,7 +1,7 @@
 tests/errors/memfix_frame_chain.lap:21:10: error: cannot store **ppq in the global 'gp', which outlives the function: it comes from &t (line 18), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      21 |     gp = **ppq;
         |          ^
-tests/errors/memfix_frame_chain.lap:30:10: error: cannot store x in the global 'gp', which outlives the function: it holds &t (line 26), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_chain.lap:30:10: error: cannot store x in the global 'gp', which outlives the function: it holds &t (line 26, read through a pointer), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      30 |     gp = x;
         |          ^
 tests/errors/memfix_frame_chain.lap:38:12: error: cannot return **ppq: it comes from &t (line 35), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn two_steps_returned(out: *i64)) and fill it

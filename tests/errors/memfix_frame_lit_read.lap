@@ -1,0 +1,47 @@
+// A frame address read back through `&P { ... }` (0.45.23): the literal is storage of the frame,
+// and a pointer to it reads what its fields hold, so `let q: *P = &P { p: &t, v: 0 }; gp = q.p;`
+// stores &t. Also returned, set through q or through a copy of q, and an integer field that holds
+// one. Each compiled with 0.45.22. An integer field next to a pointer field that holds one, and a
+// global's address, stay allowed (frame_keeps_ok.lap).
+struct P { p: *i64, v: i64 }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn read_back() {
+    let t: i64 = 1;
+    let q: *P = &P { p: &t, v: 0 };
+    gp = q.p;
+}
+
+fn returned() -> *i64 {
+    let t: i64 = 1;
+    let q: *P = &P { p: &t, v: 0 };
+    return q.p;
+}
+
+fn stored_then_read() {
+    let t: i64 = 1;
+    let q: *P = &P { p: &g, v: 0 };
+    q.p = &t;
+    gp = q.p;
+}
+
+fn stored_by_copy() {
+    let t: i64 = 1;
+    let q: *P = &P { p: &g, v: 0 };
+    let r: *P = q;
+    r.p = &t;
+    gp = q.p;
+}
+
+fn integer_field() {
+    let t: i64 = 1;
+    let q: *P = &P { p: &g, v: &t as i64 };
+    gx = q.v;
+}

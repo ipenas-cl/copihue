@@ -1,0 +1,158 @@
+// What stays allowed next to the frame rules of 0.45.23, which follow what a function keeps or
+// stores that it reads through its parameter, a part of the struct a call returns by value, a read
+// through `&P { ... }`, and an integer set through a pointer the check does not follow: a global's
+// address read and kept, a frame address read and stored into a local, a number read and stored,
+// an integer field kept next to a pointer field that holds a frame address, a global cleared
+// right after, a method that keeps a global's address, an integer field and a global's address of
+// what a call returns (and an integer field of one given a frame address, used in the frame), a
+// literal read inside the frame, and a number stored through a pointer not followed. memfix_frame_keeps_read.lap, memfix_frame_stores_read.lap, memfix_frame_call_part.lap,
+// memfix_frame_lit_read.lap and memfix_frame_unknown_int.lap have what is refused.
+// tests/memfix/kernel_frame_keeps_ok.lap runs the same operations under QEMU. Each value on its line.
+struct Box { p: *i64, v: i64 }
+struct S { p: *i64, v: i64 }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn leak(pp: **i64) {
+    gp = *pp;
+}
+
+fn leak_int(b: *Box) {
+    gx = b.v;
+}
+
+fn leak_then_clear(pp: **i64) {
+    gp = *pp;
+    gp = 0;
+}
+
+fn put(o: **i64, pp: **i64) {
+    *o = *pp;
+}
+
+fn copyv(o: *i64, p: *i64) {
+    *o = *p;
+}
+
+fn mk(x: *i64, v: i64) -> S {
+    return S { p: x, v: v };
+}
+
+fn opaque(p: *i64) -> *i64 {
+    return (p as i64 * 1) as *i64;
+}
+
+trait Lk {
+    fn lk(a: Self)
+}
+
+impl Lk for *Box {
+    fn lk(a: Self) {
+        gp = a.p;
+    }
+}
+
+fn keep_global() -> i64 {
+    let q: *i64 = &g;
+    leak(&q);
+    return *gp;
+}
+
+fn put_into_local() -> i64 {
+    let t: i64 = 6;
+    let q: *i64 = &t;
+    let r: *i64 = &g;
+    put(&r, &q);
+    return *r;
+}
+
+fn copy_number() -> i64 {
+    let n: i64 = 5;
+    let x: i64 = 0;
+    copyv(&x, &n);
+    return x;
+}
+
+fn put_global() -> i64 {
+    let q: *i64 = &g;
+    put(&gp, &q);
+    return *gp + 1;
+}
+
+fn keep_int_field() -> i64 {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    s.v = 3;
+    leak_int(&s);
+    return gx;
+}
+
+fn cleared() -> i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    leak_then_clear(&q);
+    return gp == 0;
+}
+
+fn method_global() -> i64 {
+    let s: Box;
+    s.p = &g;
+    let ps: *Box = &s;
+    ps.lk();
+    return *gp + 2;
+}
+
+fn call_int_field() -> i64 {
+    let t: i64 = 1;
+    gx = mk(&g, 7).v;
+    return gx + mk(&t, 0).v;
+}
+
+fn call_global() -> i64 {
+    gp = mk(&g, 0).p;
+    return *gp + 3;
+}
+
+fn literal_in_frame() -> i64 {
+    let t: i64 = 2;
+    let q: *S = &S { p: &t, v: 4 };
+    return q.v + *q.p;
+}
+
+fn literal_global() -> i64 {
+    let q: *S = &S { p: &g, v: 0 };
+    gp = q.p;
+    return *gp + 4;
+}
+
+fn number_not_followed() -> i64 {
+    let n: i64 = 0;
+    let pn: *i64 = opaque(&n);
+    *pn = 9;
+    return n;
+}
+
+fn main() -> i32 {
+    show(keep_global());            // 40
+    show(put_into_local());         // 6
+    show(copy_number());            // 5
+    show(put_global());             // 41
+    show(keep_int_field());         // 3
+    show(cleared());                // 1
+    show(method_global());          // 42
+    show(call_int_field());         // 7
+    show(call_global());            // 43
+    show(literal_in_frame());       // 6
+    show(literal_global());         // 44
+    show(number_not_followed());    // 9
+    return 0;
+}
