@@ -13,7 +13,7 @@ tests/errors/memfix_frame_through.lap:34:13: error: cannot pass &t to 'link', wh
 tests/errors/memfix_frame_through.lap:39:15: error: cannot pass &t to 'hold', which stores its parameter 'b' through its parameter 'out', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'hold' copy the value instead of the pointer
      39 |     hold(out, &t);
         |               ^
-tests/errors/memfix_frame_through.lap:45:15: error: cannot pass q to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the parameter 'out', whose memory the caller keeps: it holds &t (line 44), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
+tests/errors/memfix_frame_through.lap:45:15: error: cannot pass q to 'link', which stores its parameter 'b' through its parameter 'a', so it would be stored through the parameter 'out', whose memory the caller keeps: it holds &t (line 44), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'link' copy the value instead of the pointer
      45 |     link(out, q);
         |               ^
 6 errors, compilation failed

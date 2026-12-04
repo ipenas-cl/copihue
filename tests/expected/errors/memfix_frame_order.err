@@ -1,0 +1,37 @@
+tests/errors/memfix_frame_order.lap:25:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 24), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     25 |     gp = q;
+        |          ^
+tests/errors/memfix_frame_order.lap:33:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 30), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     33 |     gp = r;
+        |          ^
+tests/errors/memfix_frame_order.lap:41:14: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 38), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     41 |         gp = q;
+        |              ^
+tests/errors/memfix_frame_order.lap:53:10: error: cannot store q in the global 'gp', which outlives the function: it holds &t (line 51), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     53 |     gp = q;
+        |          ^
+tests/errors/memfix_frame_order.lap:61:14: error: cannot store &t through 'o', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     61 |     o.next = &t;
+        |              ^
+tests/errors/memfix_frame_order.lap:66:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     66 |     gp = &t;
+        |          ^
+tests/errors/memfix_frame_order.lap:73:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     73 |     gp = &t;
+        |          ^
+tests/errors/memfix_frame_order.lap:80:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     80 |     gp = &t;
+        |          ^
+tests/errors/memfix_frame_order.lap:88:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     88 |     gp = &t;
+        |          ^
+tests/errors/memfix_frame_order.lap:99:14: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     99 |         gp = &t;
+        |              ^
+tests/errors/memfix_frame_order.lap:110:17: error: cannot pass &t to 'park', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'park' copy the value instead of the pointer
+    110 |     return park(&t);
+        |                 ^
+tests/errors/memfix_frame_order.lap:121:18: error: cannot pass &t to 'kept_by_last', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'kept_by_last' copy the value instead of the pointer
+    121 |     kept_by_last(&t);
+        |                  ^
+12 errors, compilation failed

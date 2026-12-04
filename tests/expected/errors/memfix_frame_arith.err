@@ -1,22 +1,22 @@
-tests/errors/memfix_frame_arith.lap:16:16: error: cannot return q + 8: it comes from &a[0] (line 15), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn plus(out: *i64)) and fill it
+tests/errors/memfix_frame_arith.lap:16:16: error: cannot return q + 8: it comes from &a[0] (line 15), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn plus(out: *i64)) and fill it
      16 |     return q + 8;
         |                ^
 tests/errors/memfix_frame_arith.lap:21:17: error: cannot return &t + 8: it comes from &t (line 21), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn direct(out: *i64)) and fill it
      21 |     return &t + 8;
         |                 ^
-tests/errors/memfix_frame_arith.lap:27:16: error: cannot return q - k: it comes from &a[3] (line 26), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn minus(out: *i64)) and fill it
+tests/errors/memfix_frame_arith.lap:27:16: error: cannot return q - k: it comes from &a[3] (line 26), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn minus(out: *i64)) and fill it
      27 |     return q - k;
         |                ^
-tests/errors/memfix_frame_arith.lap:34:12: error: cannot return r: it holds &a[0] (line 32), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn derived_var(out: *i64)) and fill it
+tests/errors/memfix_frame_arith.lap:34:12: error: cannot return r: it holds &a[0] (line 32), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn derived_var(out: *i64)) and fill it
      34 |     return r;
         |            ^
-tests/errors/memfix_frame_arith.lap:40:12: error: cannot return &q[2]: it comes from &a[0] (line 39), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn element(out: *i64)) and fill it
+tests/errors/memfix_frame_arith.lap:40:12: error: cannot return &q[2]: it comes from &a[0] (line 39), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn element(out: *i64)) and fill it
      40 |     return &q[2];
         |            ^
-tests/errors/memfix_frame_arith.lap:46:10: error: cannot store &q.y in the global 'gp', which outlives the function: it comes from &t (line 45), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_arith.lap:46:10: error: cannot store &q.y in the global 'gp', which outlives the function: it comes from &t (line 45), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      46 |     gp = &q.y;
         |          ^
-tests/errors/memfix_frame_arith.lap:52:14: error: cannot return s.ptr: it comes from a (line 51), and 'a' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn slice_ptr(out: *i64)) and fill it
+tests/errors/memfix_frame_arith.lap:52:14: error: cannot return s.ptr: it comes from a (line 51), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn slice_ptr(out: *i64)) and fill it
      52 |     return s.ptr;
         |              ^
 7 errors, compilation failed

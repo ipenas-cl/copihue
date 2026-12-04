@@ -1,0 +1,129 @@
+// What the frame check still refuses now that it follows the order of a block (0.45.19,
+// hallazgo 87). A variable holds what its last assignment before the store gave it, when that
+// assignment is a statement of a block around the store with no other assignment of the variable
+// between them; otherwise (a loop, a branch) what any assignment gives it, and the message says
+// so. A global set to a frame address and set again before anything can read it is fine; a call,
+// a copy of the global, a return, a break, or setting it again only in a branch is not.
+// frame_order_ok.lap has what is accepted.
+struct Node { v: i64, next: *Node }
+
+let g: i64 = 0;
+let gp: *i64 = 0;
+let g2: *i64 = 0;
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn touch() {
+}
+
+fn set_last() {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    q = &t;
+    gp = q;
+}
+
+fn copied_before() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let r = q;
+    q = &g;
+    gp = r;
+}
+
+fn in_loop(n: i64) {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let i: i64 = 0;
+    while (i < n) {
+        gp = q;
+        q = &g;
+        i = i + 1;
+    }
+}
+
+fn in_branch(c: i64) {
+    let t: i64 = 1;
+    let q: *i64 = &g;
+    if (c) {
+        q = &t;
+    }
+    gp = q;
+}
+
+fn reset_to_param(out: *Node) {
+    let t: Node;
+    let n: Node;
+    let o: *Node = &n;
+    o = out;
+    o.next = &t;
+}
+
+fn cleared_after_call() {
+    let t: i64 = 1;
+    gp = &t;
+    touch();
+    gp = 0;
+}
+
+fn cleared_after_copy() {
+    let t: i64 = 1;
+    gp = &t;
+    g2 = gp;
+    gp = 0;
+}
+
+fn cleared_in_branch(c: i64) {
+    let t: i64 = 1;
+    gp = &t;
+    if (c) {
+        gp = 0;
+    }
+}
+
+fn cleared_after_return(c: i64) -> i64 {
+    let t: i64 = 1;
+    gp = &t;
+    if (c) {
+        return 1;
+    }
+    gp = 0;
+    return 0;
+}
+
+fn cleared_after_break(n: i64) {
+    let t: i64 = 1;
+    while (n > 0) {
+        gp = &t;
+        if (n == 3) {
+            break;
+        }
+        gp = 0;
+        n = n - 1;
+    }
+}
+
+fn kept_across_call() -> i64 {
+    let t: i64 = 1;
+    return park(&t);
+}
+
+fn kept_by_last(p: *i64) {
+    let q: *i64 = &g;
+    q = p;
+    gp = q;
+}
+
+fn last_from_param() {
+    let t: i64 = 1;
+    kept_by_last(&t);
+}
+
+fn park(p: *i64) -> i64 {
+    gp = p;
+    touch();
+    gp = 0;
+    return 0;
+}

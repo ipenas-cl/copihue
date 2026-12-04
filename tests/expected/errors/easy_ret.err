@@ -1,4 +1,4 @@
-tests/errors/easy_ret.lap:4:12: error: cannot return p: it holds &b (line 3), and 'b' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (the u8 itself, not its address), or take a pointer from the caller (fn f(out: *u8)) and fill it
+tests/errors/easy_ret.lap:4:12: error: cannot return p: it holds &b (line 3), and 'b' lives in this function's frame, which is gone after the return; return the value instead (the u8 itself, not its address), or take a pointer from the caller (fn f(out: *u8)) and fill it
       4 |     return p;
         |            ^
 tests/errors/easy_ret.lap:4:12: error: return value: expected i64, found *u8

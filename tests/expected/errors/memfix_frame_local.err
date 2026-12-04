@@ -4,7 +4,7 @@ tests/errors/memfix_frame_local.lap:17:14: error: cannot store &t through 'o', w
 tests/errors/memfix_frame_local.lap:24:15: error: cannot store &t through 'o2', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      24 |     o2.next = &t;
         |               ^
-tests/errors/memfix_frame_local.lap:31:10: error: cannot store q through 'o', which comes from the parameter 'out', whose memory the caller keeps: it holds &t (line 29), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_local.lap:31:10: error: cannot store q through 'o', which comes from the parameter 'out', whose memory the caller keeps: it holds &t (line 29), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      31 |     *o = q;
         |          ^
 tests/errors/memfix_frame_local.lap:37:14: error: cannot store &t through 'o', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory

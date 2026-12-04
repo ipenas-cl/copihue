@@ -1,0 +1,120 @@
+// What the frame check accepts since 0.45.19 because it follows the order of a block (hallazgo
+// 87): a pointer variable set to a frame address and then, in the same block, to something else
+// before it is returned or stored (mk was tests/errors/memfix_ret_order.lap, refused from 0.45.5 to
+// 0.45.18), a copy taken before that, a local pointer that comes from a parameter and is then set
+// to a local before the store through it, a function that keeps its parameter only in a variable
+// it sets again, the same in the body of a loop, and a global set to a frame address and set
+// again before anything can read it (no call, no copy, no return or break between).
+// memfix_frame_order.lap has what is still refused. tests/memfix/kernel_frame_order_ok.lap runs
+// the same operations under QEMU. Each value on its line.
+struct P { x: i64, y: i64 }
+struct Node { v: i64, next: *Node }
+
+let g: P;
+let gi: i64 = 40;
+let gp: *i64 = 0;
+let g2: *i64 = 0;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn mk() -> *P {
+    let t: P = P { x: 1, y: 2 };
+    let q: *P = &t;
+    q.x = 5;
+    q = &g;
+    return q;
+}
+
+fn with(p: *i64) -> i64 {
+    gp = p;
+    let v = *gp;
+    gp = 0;
+    return v;
+}
+
+fn cleared() -> i64 {
+    let t: i64 = 7;
+    return with(&t);
+}
+
+fn cleared_here() -> i64 {
+    let t: i64 = 8;
+    gp = &t;
+    let v = *gp + 1;
+    gp = 0;
+    return v;
+}
+
+fn relinked(out: *Node) -> i64 {
+    let t: Node;
+    let n: Node;
+    t.v = 3;
+    let o = out;
+    o = &n;
+    o.next = &t;
+    return n.next.v;
+}
+
+fn reassigned() -> i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let v = *q;
+    q = &gi;
+    g2 = q;
+    return v + *g2;
+}
+
+fn copied() -> i64 {
+    let t: i64 = 2;
+    let q: *i64 = &t;
+    let r = q;
+    q = &gi;
+    g2 = q;
+    return *r + *g2;
+}
+
+fn keep_last(p: *i64) {
+    let q = p;
+    q = &gi;
+    gp = q;
+}
+
+fn summary() -> i64 {
+    let t: i64 = 5;
+    keep_last(&t);
+    return *gp;
+}
+
+fn in_loop(n: i64) -> i64 {
+    let t: i64 = 1;
+    let i: i64 = 0;
+    let s: i64 = 0;
+    while (i < n) {
+        let q: *i64 = &t;
+        s = s + *q;
+        q = &gi;
+        g2 = q;
+        i = i + 1;
+    }
+    return s + *g2;
+}
+
+fn main() -> i32 {
+    let root: Node;
+    g.x = 6;
+    let p = mk();
+    show(p.x);                      // 6
+    show(cleared());                // 7
+    show(cleared_here());           // 9
+    show(gp == 0);                  // 1
+    show(relinked(&root));          // 3
+    show(reassigned());             // 41
+    show(copied());                 // 42
+    show(summary());                // 40
+    show(in_loop(3));               // 43
+    return 0;
+}
