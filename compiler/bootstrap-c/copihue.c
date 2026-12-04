@@ -481,9 +481,10 @@ typedef enum {
     AST_JMP, AST_MEM_STORE, AST_LABEL, AST_TRY
 } AstType;
 
-// How a function may give back a value it reads through a parameter's pointer
-// (0.45.22, AstNode.gives_read): in one step or in more, and whether the last
-// step reads an integer field of a struct (the check keeps those apart).
+// How a function may give back (0.45.22, AstNode.gives_read), and since
+// 0.45.23 keep or store (AstNode.keeps_read, AstNode.stores_read), a value it
+// reads through a parameter's pointer: in one step or in more, and whether the
+// last step reads an integer field of a struct (the check keeps those apart).
 typedef enum { READ_ONE, READ_ONE_INTS, READ_DEEP, READ_DEEP_INTS, FRAME_READS } FrameRead;
 
 typedef struct AstNode {
@@ -521,6 +522,8 @@ typedef struct AstNode {
     unsigned long long gives_read[FRAME_READS];  // [FrameRead] bit i, it may return what it reads through parameter i (0.45.22)
     unsigned long long* stores;  // a function: stores[i] bit j, it stores parameter j's pointer through parameter i
     unsigned long long* stores_ints;  // the same, where an integer field may be: not only a pointer field (0.45.21)
+    unsigned long long keeps_read[FRAME_READS];  // [FrameRead] bit i, it may keep what it reads through parameter i (0.45.23)
+    unsigned long long (*stores_read)[FRAME_READS];  // [i][FrameRead] bit j, it stores through i what it reads through j (0.45.23)
     struct AstNode* folded_from; // AF_FOLDED: the expression the parser folded into this number (for messages)
 } AstNode;
 
@@ -23747,8 +23750,10 @@ typedef struct {
 // parameter that gets the pointer, and, when the function stores that
 // parameter through another of its parameters, that one (by). fn NULL: not a
 // call. indirect: the function keeps param only by passing it to a call
-// through a function pointer (0.45.21, AstNode.keeps_indirect).
-typedef struct { const char* fn; const char* param; const char* by; int indirect; } FrameCall;
+// through a function pointer (0.45.21, AstNode.keeps_indirect). read: what it
+// keeps or stores is a value it reads through param, not param itself
+// (0.45.23, AstNode.keeps_read, AstNode.stores_read).
+typedef struct { const char* fn; const char* param; const char* by; int indirect; int read; } FrameCall;
 
 // `return q`, a store of q into a place that outlives the frame, or q passed
 // to a function that keeps it: reported once the whole function is read, since
@@ -24226,12 +24231,12 @@ static FrameGives frame_call_gives(FrameScan* fs, AstNode* call) {
     return g;
 }
 
-// The bits of FrameRead by which a call gives back what is read through its
-// argument j (g: frame_call_gives).
-static int frame_arg_reads(const FrameGives* g, int j) {
+// The bits of FrameRead in read (a summary's, or FrameGives.read) for what is
+// read through argument j.
+static int frame_arg_reads(const unsigned long long read[FRAME_READS], int j) {
     int kinds = 0;
     for (int r = 0; j < 64 && r < FRAME_READS; r++)
-        if ((g->read[r] >> j) & 1) kinds |= 1 << r;
+        if ((read[r] >> j) & 1) kinds |= 1 << r;
     return kinds;
 }
 
@@ -24531,7 +24536,7 @@ static void add_frame_arg_reads(FrameScan* fs, int v, int a, int kinds) {
 static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g) {
     int v = add_frame_value(fs);
     for (int j = 0; j < call->child_count && j < 64; j++) {
-        int kinds = frame_arg_reads(g, j);
+        int kinds = frame_arg_reads(g->read, j);
         if ((g->args >> j) & 1) merge_frame_value(fs, v, call->children[j], STORE_WHOLE);
         if (kinds) add_frame_arg_reads(fs, v, frame_pointer_var(fs, call->children[j]), kinds);
     }
@@ -24577,9 +24582,9 @@ static void add_frame_store(FrameScan* fs, int into, int via, FrameStoreKind kin
 
 static FrameSource frame_exit_source(FrameScan* fs, AstNode* e);
 
-// e is stored through the pointer p, which may point into this frame
-// (0.45.20): a local pointer, a global (it may hold a frame address until it
-// is set again), a frame address given to a function or an atomic builtin
+// s (frame_stored) is stored through the pointer p, which may point into this
+// frame (0.45.20): a local pointer, a global (it may hold a frame address until
+// it is set again), a frame address given to a function or an atomic builtin
 // that stores through it. Since 0.45.21 it lands where p may point: the
 // variable of a frame address (&q, &a[i]), or the targets of the variable p
 // comes from. read: p is a value, which may be read through a pointer
@@ -24587,9 +24592,9 @@ static FrameSource frame_exit_source(FrameScan* fs, AstNode* e);
 // whose field or element is set, and only a name is followed
 // (`o.inner.f = e` stores into what o points to). kind: the part of a struct
 // it sets.
-static void note_pointer_write(FrameScan* fs, AstNode* p, AstNode* e, int read, FrameStoreKind kind) {
-    FrameSource s = read ? frame_exit_source(fs, p) : frame_source(fs, p);
-    add_frame_store(fs, s.addr ? frame_addr_var(fs, s.addr) : -1, s.addr ? -1 : s.var, kind, frame_stored(fs, e));
+static void note_pointer_write(FrameScan* fs, AstNode* p, FrameStored s, int read, FrameStoreKind kind) {
+    FrameSource to = read ? frame_exit_source(fs, p) : frame_source(fs, p);
+    add_frame_store(fs, to.addr ? frame_addr_var(fs, to.addr) : -1, to.addr ? -1 : to.var, kind, s);
 }
 
 // A variable that may get a pointer by a store through a pointer this check
@@ -24864,13 +24869,17 @@ static FrameVal frame_held(AstNode* addr) {
 // `a[0]`), from any assignment of the function rather than the last one
 // before at when held is not ordered, and, since 0.45.20, by a store through
 // a pointer to it (written) or, since 0.45.21, into a part of a local array
-// or struct (part).
-static void frame_reason(AstNode* at, const FrameVal* held, char* what, int wlen, char* why, int ylen) {
+// or struct (part). Since 0.45.23 read_arg says that held is what is read
+// through at, which a function keeps or stores (FrameCall.read).
+static void frame_reason(AstNode* at, const FrameVal* held, int read_arg, char* what, int wlen, char* why,
+                         int ylen) {
     char shown[128], owner[80], stored[120] = "";
+    const char* verb = read_arg ? "what is read through it holds" : at->type == AST_IDENT ? "it holds"
+                                                                                       : "it comes from";
     AstNode* addr = held->holds;
     frame_address_text(addr, shown, sizeof shown);
     frame_owner_text(addr, owner, sizeof owner);
-    if (at == addr) {
+    if (at == addr && !read_arg) {
         snprintf(what, wlen, "%s", shown);
         snprintf(why, ylen, "%s lives in this function's frame, which is gone after the return", owner);
         return;
@@ -24878,8 +24887,8 @@ static void frame_reason(AstNode* at, const FrameVal* held, char* what, int wlen
     if (held->part) snprintf(stored, sizeof stored, ", stored in an element or a field of '%s'", held->part);
     else if (held->written) snprintf(stored, sizeof stored, ", stored through a pointer to it");
     frame_address_text(at, what, wlen);
-    snprintf(why, ylen, "it %s %s (line %d%s), and %s lives in this function's frame, which is gone after the return%s",
-             at->type == AST_IDENT ? "holds" : "comes from", shown, addr->line, stored, owner,
+    snprintf(why, ylen, "%s %s (line %d%s), and %s lives in this function's frame, which is gone after the return%s",
+             verb, shown, addr->line, stored, owner,
              held->ordered ? "" : " (this check does not follow which assignment runs last)");
 }
 
@@ -24902,7 +24911,7 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, const FrameVal* held) 
     int ptr_fn = fs->fn->is_pointer & 1;
     const char* t = (lit && lit->struct_type) ? lit->struct_type : ptr_fn ? after_star(fs->fn->value)
                                                                          : held->holds_type;
-    frame_reason(at, held, what, sizeof what, why, sizeof why);
+    frame_reason(at, held, 0, what, sizeof what, why, sizeof why);
     if (!frame_entry(fs->fn) && t)
         snprintf(caller, sizeof caller, ", or take a pointer from the caller (fn %s(out: *%s)) and fill it",
                  fs->fn->name, t);
@@ -24933,20 +24942,36 @@ static void frame_place_text(char* where, int len, FrameExitKind kind, const cha
         snprintf(where, len, "%s the %s '%s', %s", kind == EXIT_GLOBAL ? "in" : "through", holder, root, outlives);
 }
 
+// What the function of call keeps or stores, as a message says it: its
+// parameter, or since 0.45.23 what it reads through it (FrameCall.read). fix:
+// how the caller avoids it, for the argument what.
+static void frame_call_text(const FrameCall* call, const char* what, char* kept, int klen, char* fix, int flen) {
+    int shown = (int)strcspn(call->fn, "$");
+    if (!call->read) {
+        snprintf(kept, klen, "its parameter '%s'", call->param);
+        snprintf(fix, flen, "pass the address of a global or of heap memory, or make '%.*s' copy the value instead of "
+                 "the pointer", shown, call->fn);
+        return;
+    }
+    snprintf(kept, klen, "what it reads through its parameter '%s'", call->param);
+    snprintf(fix, flen, "store in what %s points to the address of a global or of heap memory, or make '%.*s' copy "
+             "the value it reads instead of the pointer", what, shown, call->fn);
+}
+
 // A frame address (frame_reason) stored where it outlives the frame
 // (frame_place_text), by the function itself or, since 0.45.19, by the
 // function of the call, through its parameter call->by.
 static void diag_frame_store(AstNode* at, const FrameVal* held, FrameExitKind kind, const char* root,
                              const char* via, const FrameCall* call) {
-    char what[128], why[512], where[240];
+    char what[128], why[512], where[240], kept[160], fix[320];
     frame_place_text(where, sizeof where, kind, root, via);
-    frame_reason(at, held, what, sizeof what, why, sizeof why);
-    if (call->fn)
-        diag_error(at->line, at->col, "cannot pass %s to '%.*s', which stores its parameter '%s' through its "
-                   "parameter '%s', so it would be stored %s: %s; pass the address of a global or of heap memory, "
-                   "or make '%.*s' copy the value instead of the pointer", what, (int)strcspn(call->fn, "$"),
-                   call->fn, call->param, call->by, where, why, (int)strcspn(call->fn, "$"), call->fn);
-    else
+    frame_reason(at, held, call->read, what, sizeof what, why, sizeof why);
+    if (call->fn) {
+        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        diag_error(at->line, at->col, "cannot pass %s to '%.*s', which stores %s through its parameter '%s', so it "
+                   "would be stored %s: %s; %s", what, (int)strcspn(call->fn, "$"), call->fn, kept, call->by, where,
+                   why, fix);
+    } else
         diag_error(at->line, at->col, "cannot store %s %s: %s; store the value itself, or the address of a global "
                    "or of heap memory", what, where, why);
 }
@@ -24955,11 +24980,12 @@ static void diag_frame_store(AstNode* at, const FrameVal* held, FrameExitKind ki
 // call->fn, which keeps it after the call returns (frame_summary). An impl or
 // a copy is named as the call names it, up to the '$' of its symbol. param
 // NULL: fn is a function pointer (0.45.20), whose function is not known here;
-// indirect: fn keeps it only by passing it to one (0.45.21).
+// indirect: fn keeps it only by passing it to one (0.45.21). Since 0.45.23
+// fn may keep what it reads through param (FrameCall.read).
 static void diag_frame_call(AstNode* at, const FrameVal* held, const FrameCall* call) {
-    char what[128], why[512];
+    char what[128], why[512], kept[160], fix[320];
     int shown = (int)strcspn(call->fn, "$");
-    frame_reason(at, held, what, sizeof what, why, sizeof why);
+    frame_reason(at, held, call->read, what, sizeof what, why, sizeof why);
     if (!call->param)
         diag_error(at->line, at->col, "cannot pass %s to '%s', a function pointer: the function it calls is not "
                    "known here and may keep it after it returns: %s; pass the address of a global or of heap memory, "
@@ -24969,11 +24995,12 @@ static void diag_frame_call(AstNode* at, const FrameVal* held, const FrameCall* 
                    "pointer, whose function is not known there and may keep it after it returns: %s; pass the "
                    "address of a global or of heap memory, or make '%.*s' call that function by its name",
                    what, shown, call->fn, call->param, why, shown, call->fn);
-    else
-        diag_error(at->line, at->col, "cannot pass %s to '%.*s', which keeps its parameter '%s' after it returns "
-                   "(in a global or through one, or by passing it to a function that does): %s; pass the address "
-                   "of a global or of heap memory, or make '%.*s' copy the value instead of the pointer",
-                   what, shown, call->fn, call->param, why, shown, call->fn);
+    else {
+        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        diag_error(at->line, at->col, "cannot pass %s to '%.*s', which keeps %s after it returns (in a global or "
+                   "through one, or by passing it to a function that does): %s; %s", what, shown, call->fn, kept,
+                   why, fix);
+    }
 }
 
 // Where exit x goes: its kind and root, and, through a local pointer, that
@@ -25038,6 +25065,30 @@ static FrameSource frame_exit_source(FrameScan* fs, AstNode* e) {
     return s;
 }
 
+// A value that goes where it may outlive the frame (0.45.23): the expression
+// a message names (at) and where the value comes from (src). It is what at
+// gives (frame_going), or what a call reads through at (frame_going_read).
+typedef struct { AstNode* at; FrameSource src; } FrameGoing;
+
+static FrameGoing frame_going(FrameScan* fs, AstNode* e) {
+    FrameGoing v;
+    v.at = strip_casts(e);
+    v.src = frame_exit_source(fs, e);
+    return v;
+}
+
+// What a function reads through the argument arg in the ways kinds says
+// (bits of FrameRead, add_frame_arg_reads), and keeps or stores
+// (AstNode.keeps_read, AstNode.stores_read): a variable of no name.
+static FrameGoing frame_going_read(FrameScan* fs, AstNode* arg, int kinds) {
+    FrameGoing v;
+    v.at = strip_casts(arg);
+    v.src.addr = NULL;
+    v.src.var = add_frame_value(fs);
+    add_frame_arg_reads(fs, v.src.var, frame_pointer_var(fs, arg), kinds);
+    return v;
+}
+
 // `return e`: a frame address, or what comes from one, is refused here. A
 // variable is checked when the whole function has been read, since it may be
 // set to one after this line. A slice return has its own check
@@ -25077,16 +25128,16 @@ static FrameExitKind store_place(FrameScan* fs, AstNode* obj, int in_frame, cons
     return EXIT_THROUGH_LOCAL;
 }
 
-// e goes where it outlives the frame (a store, or a call that keeps it or
+// v goes where it outlives the frame (a store, or a call that keeps it or
 // stores it): a frame address, or what comes from one, is refused here;
 // through a local pointer, and from a variable, at the end. A naked function
 // has no frame: only `&P { ... }`. sets: the part of a struct a store sets. 1
 // if refused.
-static int check_frame_exit(FrameScan* fs, AstNode* e, FrameExitKind kind, const char* root, int through,
+static int check_frame_exit(FrameScan* fs, FrameGoing v, FrameExitKind kind, const char* root, int through,
                             const FrameCall* call, FrameStoreKind sets) {
     int naked = (fs->fn->flags & AF_NAKED) != 0;
-    FrameSource s = frame_exit_source(fs, e);
-    FrameExit x = frame_exit_at(fs, strip_casts(e), s, kind, root, through, call);
+    FrameSource s = v.src;
+    FrameExit x = frame_exit_at(fs, v.at, s, kind, root, through, call);
     x.sets = sets;
     if (s.addr && naked && !addressed_struct_literal(s.addr)) return 0;
     if (s.addr && kind != EXIT_THROUGH_LOCAL) {
@@ -25178,7 +25229,7 @@ static int frame_global_cleared(FrameScan* fs, AstNode* n) {
 // into the frame, is also one into the frame (FrameWrite). Since 0.45.22
 // `*f(out) = e` is a store through what the call gives back
 // (check_frame_through).
-static int check_frame_through(FrameScan* fs, AstNode* p, AstNode* e, const FrameCall* call, FrameStoreKind sets);
+static int check_frame_through(FrameScan* fs, AstNode* p, FrameGoing v, const FrameCall* call, FrameStoreKind sets);
 
 static int check_frame_store(FrameScan* fs, AstNode* n) {
     const char* rec;
@@ -25210,14 +25261,14 @@ static int check_frame_store(FrameScan* fs, AstNode* n) {
     e = n->children[n->child_count - 1];
     if (part)
         add_frame_store(fs, held_var(fs, place_root(n->children[0])), -1, sets, frame_stored(fs, e));
-    else if (n->type == AST_MEM_STORE && kind != EXIT_PARAM)
-        note_pointer_write(fs, n->children[0]->children[0], e, 1, sets);  // `*(p) = e`: the parser keeps the `*`
+    else if (n->type == AST_MEM_STORE && kind != EXIT_PARAM)  // `*(p) = e`: the parser keeps the `*`
+        note_pointer_write(fs, n->children[0]->children[0], frame_stored(fs, e), 1, sets);
     else if (n->type != AST_ASSIGN && kind != EXIT_PARAM)
-        note_pointer_write(fs, n->children[0], e, 0, sets);
+        note_pointer_write(fs, n->children[0], frame_stored(fs, e), 0, sets);
     if (n->type == AST_MEM_STORE && kind == EXIT_RETURN)
-        return check_frame_through(fs, n->children[0]->children[0], e, NULL, sets);
+        return check_frame_through(fs, n->children[0]->children[0], frame_going(fs, e), NULL, sets);
     if (kind == EXIT_RETURN) return 0;
-    return check_frame_exit(fs, e, kind, root, through, NULL, sets);
+    return check_frame_exit(fs, frame_going(fs, e), kind, root, through, NULL, sets);
 }
 
 // Where an argument points, for a function that stores through it (0.45.19):
@@ -25237,27 +25288,54 @@ static FrameExitKind frame_arg_place(FrameScan* fs, AstNode* arg, const char** r
     return store_place(fs, a, frame_object(fs, a, &rec, &elem) && (rec || elem), root, through);
 }
 
-// The arguments of call n that fn keeps past the call, unless an earlier
-// function the call may run (frame_callee) did (bits in *done). 1 if refused.
-static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, unsigned long long* done) {
+// What check_frame_call has checked of a call, so that a second function the
+// call may run (frame_callee) does not report it again: the arguments kept
+// (bit j) and stored through argument i (stored[i] bit j), and since 0.45.23
+// the bits of FrameRead of what is read through argument j and kept
+// (kept_read[j]) or stored through argument i (stored_read[i][j]).
+typedef struct {
+    unsigned long long kept;
+    unsigned long long stored[64];
+    unsigned char kept_read[64];
+    unsigned char stored_read[64][64];
+} FrameChecked;
+
+// The bits of FrameRead of what is read through argument j that read gives
+// (a summary's: AstNode.keeps_read, a row of AstNode.stores_read) and *done
+// does not have yet; they are added to *done.
+static int frame_new_reads(const unsigned long long read[FRAME_READS], int j, unsigned char* done) {
+    int kinds = frame_arg_reads(read, j) & ~*done;
+    *done |= (unsigned char)kinds;
+    return kinds;
+}
+
+// The arguments of call n that fn keeps past the call, and since 0.45.23
+// what it reads through them and keeps (AstNode.keeps_read), unless an
+// earlier function the call may run did (FrameChecked). 1 if refused.
+static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, FrameChecked* done) {
     int refused = 0;
     for (int j = 0; j < n->child_count && j < 64 && j + 1 < fn->child_count; j++) {
-        FrameCall call = { n->name, fn->children[j]->name, NULL, (int)((fn->keeps_indirect >> j) & 1) };
-        if (!((fn->keeps >> j) & 1) || ((*done >> j) & 1)) continue;
-        *done |= 1ULL << j;
-        refused |= check_frame_exit(fs, n->children[j], EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
+        FrameCall call = { n->name, fn->children[j]->name, NULL, (int)((fn->keeps_indirect >> j) & 1), 0 };
+        FrameCall read = { n->name, fn->children[j]->name, NULL, 0, 1 };
+        int kinds = frame_new_reads(fn->keeps_read, j, &done->kept_read[j]);
+        if (kinds)
+            refused |= check_frame_exit(fs, frame_going_read(fs, n->children[j], kinds), EXIT_CALL, NULL, -1, &read,
+                                        STORE_WHOLE);
+        if (!((fn->keeps >> j) & 1) || ((done->kept >> j) & 1)) continue;
+        done->kept |= 1ULL << j;
+        refused |= check_frame_exit(fs, frame_going(fs, n->children[j]), EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
     }
     return refused;
 }
 
-// e is stored through the pointer p, into the part of a struct sets says, by
+// v is stored through the pointer p, into the part of a struct sets says, by
 // the function of call (NULL: by the function itself or an atomic builtin):
 // where p points outlives the frame (frame_arg_place, 0.45.19), it is a store
 // there (check_frame_exit). Since 0.45.22 p may be a call: each argument it
 // may give back is such a pointer in turn, and a pointer it reads through an
 // argument and gives back points where a store through that argument goes
 // (store_place: `set(next(out), &t)`, `*first(out) = &t`). 1 if refused.
-static int check_frame_through(FrameScan* fs, AstNode* p, AstNode* e, const FrameCall* call, FrameStoreKind sets) {
+static int check_frame_through(FrameScan* fs, AstNode* p, FrameGoing v, const FrameCall* call, FrameStoreKind sets) {
     const char* root = NULL;
     int through = -1, refused = 0;
     AstNode* c = strip_casts(p);
@@ -25265,48 +25343,58 @@ static int check_frame_through(FrameScan* fs, AstNode* p, AstNode* e, const Fram
     if (c && c->type == AST_CALL && !frame_indirect(fs, c)) {
         FrameGives g = frame_call_gives(fs, c);
         for (int j = 0; j < c->child_count && j < 64; j++) {
-            if ((g.args >> j) & 1) refused |= check_frame_through(fs, c->children[j], e, call, sets);
-            if (!frame_arg_reads(&g, j)) continue;
+            if ((g.args >> j) & 1) refused |= check_frame_through(fs, c->children[j], v, call, sets);
+            if (!frame_arg_reads(g.read, j)) continue;
             root = NULL;
             through = -1;
             kind = store_place(fs, c->children[j], 0, &root, &through);
-            if (kind != EXIT_RETURN) refused |= check_frame_exit(fs, e, kind, root, through, call, sets);
+            if (kind != EXIT_RETURN) refused |= check_frame_exit(fs, v, kind, root, through, call, sets);
         }
         return refused;
     }
     kind = frame_arg_place(fs, p, &root, &through);
-    return kind == EXIT_RETURN ? 0 : check_frame_exit(fs, e, kind, root, through, call, sets);
+    return kind == EXIT_RETURN ? 0 : check_frame_exit(fs, v, kind, root, through, call, sets);
 }
 
-// Argument j of call n is stored through argument i, into the part of a
+// The argument e of call n is stored through argument i, into the part of a
 // struct sets says, by the function of the call (call) or by an atomic
 // builtin (call NULL): where that outlives the frame, a store there
 // (check_frame_through); through a frame address (`&q`, 0.45.20), a local
 // pointer or a global it may be a store into the frame (note_pointer_write).
+// Since 0.45.23 what is stored may be what the function reads through e in
+// the ways kinds says (bits of FrameRead, frame_going_read); 0 for e itself.
 // 1 if refused.
-static int check_frame_arg_store(FrameScan* fs, AstNode* n, int i, int j, const FrameCall* call,
+static int check_frame_arg_store(FrameScan* fs, AstNode* n, int i, AstNode* e, int kinds, const FrameCall* call,
                                  FrameStoreKind sets) {
     const char* root = NULL;
     int through = -1;
     FrameExitKind kind = frame_arg_place(fs, n->children[i], &root, &through);
-    if (kind != EXIT_PARAM && kind != EXIT_GLOBAL) note_pointer_write(fs, n->children[i], n->children[j], 1, sets);
-    return check_frame_through(fs, n->children[i], n->children[j], call, sets);
+    FrameGoing v = kinds ? frame_going_read(fs, e, kinds) : frame_going(fs, e);
+    if (kind != EXIT_PARAM && kind != EXIT_GLOBAL) {
+        FrameStored read = { v.src.var, -1 };
+        note_pointer_write(fs, n->children[i], kinds ? read : frame_stored(fs, e), 1, sets);
+    }
+    return check_frame_through(fs, n->children[i], v, call, sets);
 }
 
 // The arguments j of call n that fn stores through its parameter i
-// (fn->stores[i], check_frame_arg_store): into a pointer field of a struct,
-// unless fn->stores_ints says it may be another part (0.45.21); done[i] as in
-// check_frame_kept. 1 if refused.
-static int check_frame_stored(FrameScan* fs, AstNode* n, AstNode* fn, unsigned long long* done) {
+// (fn->stores[i], check_frame_arg_store), and since 0.45.23 what it reads
+// through them and stores there (fn->stores_read[i]): into a pointer field of
+// a struct, unless fn->stores_ints says it may be another part (0.45.21);
+// done as in check_frame_kept. 1 if refused.
+static int check_frame_stored(FrameScan* fs, AstNode* n, AstNode* fn, FrameChecked* done) {
     int refused = 0;
     int np = n->child_count < fn->child_count - 1 ? n->child_count : fn->child_count - 1;
     for (int i = 0; fn->stores && i < np && i < 64; i++) {
         for (int j = 0; j < np && j < 64; j++) {
-            FrameCall call = { n->name, fn->children[j]->name, fn->children[i]->name, 0 };
+            FrameCall call = { n->name, fn->children[j]->name, fn->children[i]->name, 0, 0 };
+            FrameCall read = { n->name, fn->children[j]->name, fn->children[i]->name, 0, 1 };
             FrameStoreKind sets = (fn->stores_ints[i] >> j) & 1 ? STORE_WHOLE : STORE_POINTERS;
-            if (!((fn->stores[i] >> j) & 1) || ((done[i] >> j) & 1)) continue;
-            done[i] |= 1ULL << j;
-            refused |= check_frame_arg_store(fs, n, i, j, &call, sets);
+            int kinds = frame_new_reads(fn->stores_read[i], j, &done->stored_read[i][j]);
+            if (kinds) refused |= check_frame_arg_store(fs, n, i, n->children[j], kinds, &read, sets);
+            if (!((fn->stores[i] >> j) & 1) || ((done->stored[i] >> j) & 1)) continue;
+            done->stored[i] |= 1ULL << j;
+            refused |= check_frame_arg_store(fs, n, i, n->children[j], 0, &call, sets);
         }
     }
     return refused;
@@ -25326,10 +25414,10 @@ static int atomic_stored_arg(AstNode* n) {
 // that runs is not known here, so it may keep any of them past the call
 // (FrameCall.param NULL). 1 if refused.
 static int check_frame_indirect(FrameScan* fs, AstNode* n) {
-    FrameCall call = { n->name, NULL, NULL, 0 };
+    FrameCall call = { n->name, NULL, NULL, 0, 0 };
     int refused = 0;
     for (int j = 0; j < n->child_count; j++)
-        refused |= check_frame_exit(fs, n->children[j], EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
+        refused |= check_frame_exit(fs, frame_going(fs, n->children[j]), EXIT_CALL, NULL, -1, &call, STORE_WHOLE);
     return refused;
 }
 
@@ -25339,16 +25427,16 @@ static int check_frame_indirect(FrameScan* fs, AstNode* n) {
 // argument, or a call through a function pointer (both 0.45.20), unless the
 // frame lasts as long as the program. 1 if refused.
 static int check_frame_call(FrameScan* fs, AstNode* n) {
-    unsigned long long kept = 0, stored[64];
+    FrameChecked done;
     AstNode* fn;
     int refused = 0, atomic;
     if (n->type != AST_CALL || fs->lasts) return 0;
     atomic = atomic_stored_arg(n);
-    if (atomic >= 0) return check_frame_arg_store(fs, n, 0, atomic, NULL, STORE_WHOLE);
+    if (atomic >= 0) return check_frame_arg_store(fs, n, 0, n->children[atomic], 0, NULL, STORE_WHOLE);
     if (frame_indirect(fs, n)) return check_frame_indirect(fs, n);
-    memset(stored, 0, sizeof stored);
+    memset(&done, 0, sizeof done);
     for (int k = 0; (fn = frame_callee(fs, n, k)); k++)
-        refused |= check_frame_kept(fs, n, fn, &kept) | check_frame_stored(fs, n, fn, stored);
+        refused |= check_frame_kept(fs, n, fn, &done) | check_frame_stored(fs, n, fn, &done);
     return refused;
 }
 
@@ -25548,6 +25636,76 @@ static int param_index(AstNode* fn, const char* name) {
     return -1;
 }
 
+// A function's summary (frame_summary), as the AstNode fields of the same
+// names hold it.
+typedef struct {
+    unsigned long long keeps, gives;
+    unsigned long long stores[64], stores_ints[64];
+    unsigned long long gives_read[FRAME_READS], keeps_read[FRAME_READS];
+    unsigned long long stores_read[64][FRAME_READS];
+} FrameSummary;
+
+// fn's summary as it is now: all 0 before its first one.
+static void frame_summary_of(AstNode* fn, FrameSummary* s) {
+    memset(s, 0, sizeof *s);
+    s->keeps = fn->keeps;
+    s->gives = fn->gives;
+    memcpy(s->gives_read, fn->gives_read, sizeof s->gives_read);
+    memcpy(s->keeps_read, fn->keeps_read, sizeof s->keeps_read);
+    if (!fn->stores) return;
+    memcpy(s->stores, fn->stores, sizeof s->stores);
+    memcpy(s->stores_ints, fn->stores_ints, sizeof s->stores_ints);
+    memcpy(s->stores_read, fn->stores_read, sizeof s->stores_read);
+}
+
+// fn's summary becomes s.
+static void set_frame_summary(AstNode* fn, const FrameSummary* s) {
+    fn->keeps = s->keeps;
+    fn->gives = s->gives;
+    memcpy(fn->gives_read, s->gives_read, sizeof s->gives_read);
+    memcpy(fn->keeps_read, s->keeps_read, sizeof s->keeps_read);
+    if (!fn->stores) {
+        fn->stores = safe_realloc(NULL, sizeof s->stores);
+        fn->stores_ints = safe_realloc(NULL, sizeof s->stores_ints);
+        fn->stores_read = safe_realloc(NULL, sizeof s->stores_read);
+    }
+    memcpy(fn->stores, s->stores, sizeof s->stores);
+    memcpy(fn->stores_ints, s->stores_ints, sizeof s->stores_ints);
+    memcpy(fn->stores_read, s->stores_read, sizeof s->stores_read);
+}
+
+// What exit x adds to the summary s of the function fs walks: the parameters
+// its value may hold, and what it may hold that was read through them
+// (FrameVal.reads), as given back (a return), kept (a global, through one, a
+// call that keeps it) or stored through the parameter by. *direct and
+// *indirect: the parameters it keeps other than, and only by, a call through
+// a function pointer.
+static void frame_summary_exit(FrameScan* fs, FrameExit* x, FrameSummary* s, unsigned long long* direct,
+                               unsigned long long* indirect) {
+    FrameExitKind kind;
+    const char* root;
+    const char* via;
+    FrameVal r;
+    unsigned long long params, read = 0;
+    int by;
+    if (x->var < 0 || !frame_exit_place(fs, x, &kind, &root, &via)) return;
+    r = frame_value(fs, x->var, &x->pos);
+    params = r.params;
+    by = kind == EXIT_PARAM ? param_index(fs->fn, root) : -1;
+    for (int k = 0; k < FRAME_READS; k++) {
+        read |= r.reads[k];
+        if (kind == EXIT_RETURN) s->gives_read[k] |= r.reads[k];
+        else if (kind != EXIT_PARAM) s->keeps_read[k] |= r.reads[k];
+        else if (by >= 0) s->stores_read[by][k] |= r.reads[k];
+    }
+    if (kind == EXIT_RETURN) s->gives |= params;
+    else if (kind != EXIT_PARAM) s->keeps |= params;
+    else if (by >= 0) s->stores[by] |= params & ~(1ULL << by);
+    if (by >= 0 && x->sets != STORE_POINTERS) s->stores_ints[by] |= (params & ~(1ULL << by)) | read;
+    if (kind == EXIT_CALL && !x->call.param) *indirect |= params;
+    else if (kind != EXIT_RETURN && kind != EXIT_PARAM) *direct |= params;
+}
+
 // What fn does with the pointers its parameters bring (0.45.18), from one walk
 // of its body with its callees' summaries as they are now: fn->keeps, the
 // parameters it keeps past the call (in a global, through one, or by passing
@@ -25559,52 +25717,22 @@ static int param_index(AstNode* fn, const char* name) {
 // only by passing them to a call through a function pointer, for the message
 // (read from the last walk, which sees the callees' summaries as they end).
 // Since 0.45.22 fn->gives_read, what it may return that it read through a
-// parameter (FrameVal.reads). 1 if the summary grew.
+// parameter (FrameVal.reads); since 0.45.23 fn->keeps_read and
+// fn->stores_read[i], what it may keep, or store through parameter i, that it
+// read through a parameter (frame_summary_exit; stores_ints[i] also has those
+// it may store where an integer field is). 1 if the summary grew.
 static int frame_summary(Codegen* cg, AstNode* fn) {
-    static const unsigned long long none[64];
-    const unsigned long long* was = fn->stores ? fn->stores : none;
-    const unsigned long long* was_ints = fn->stores_ints ? fn->stores_ints : none;
     FrameScan fs;
-    unsigned long long keeps = fn->keeps, gives = fn->gives, stores[64], ints[64], direct = 0, indirect = 0;
-    unsigned long long reads[FRAME_READS];
+    FrameSummary was, now;
+    unsigned long long direct = 0, indirect = 0;
     if (!scan_function(&fs, cg, fn, 1)) return 0;
-    memcpy(stores, was, sizeof stores);
-    memcpy(ints, was_ints, sizeof ints);
-    memcpy(reads, fn->gives_read, sizeof reads);
-    for (int i = 0; i < fs.nexits; i++) {
-        FrameExit* x = &fs.exits[i];
-        FrameExitKind kind;
-        const char* root;
-        const char* via;
-        FrameVal r;
-        unsigned long long params;
-        int by;
-        if (x->var < 0 || !frame_exit_place(&fs, x, &kind, &root, &via)) continue;
-        r = frame_value(&fs, x->var, &x->pos);
-        params = r.params;
-        by = kind == EXIT_PARAM ? param_index(fn, root) : -1;
-        for (int k = 0; kind == EXIT_RETURN && k < FRAME_READS; k++) reads[k] |= r.reads[k];
-        if (kind == EXIT_RETURN) gives |= params;
-        else if (kind != EXIT_PARAM) keeps |= params;
-        else if (by >= 0) stores[by] |= params & ~(1ULL << by);
-        if (by >= 0 && x->sets != STORE_POINTERS) ints[by] |= params & ~(1ULL << by);
-        if (kind == EXIT_CALL && !x->call.param) indirect |= params;
-        else if (kind != EXIT_RETURN && kind != EXIT_PARAM) direct |= params;
-    }
+    frame_summary_of(fn, &was);
+    now = was;
+    for (int i = 0; i < fs.nexits; i++) frame_summary_exit(&fs, &fs.exits[i], &now, &direct, &indirect);
     free_frame_scan(&fs);
     fn->keeps_indirect = indirect & ~direct;
-    if (keeps == fn->keeps && gives == fn->gives && !memcmp(stores, was, sizeof stores) &&
-        !memcmp(ints, was_ints, sizeof ints) && !memcmp(reads, fn->gives_read, sizeof reads))
-        return 0;
-    fn->keeps = keeps;
-    fn->gives = gives;
-    memcpy(fn->gives_read, reads, sizeof reads);
-    if (!fn->stores) {
-        fn->stores = safe_realloc(NULL, sizeof stores);
-        fn->stores_ints = safe_realloc(NULL, sizeof ints);
-    }
-    memcpy(fn->stores, stores, sizeof stores);
-    memcpy(fn->stores_ints, ints, sizeof ints);
+    if (!memcmp(&was, &now, sizeof now)) return 0;
+    set_frame_summary(fn, &now);
     return 1;
 }
 

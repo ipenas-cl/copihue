@@ -1,0 +1,168 @@
+// A frame address that a function keeps after it returns, read through its parameter (0.45.23):
+// `fn leak(pp: **i64) { gp = *pp; }` keeps what pp points to, so `leak(&q)` with q = &t keeps &t.
+// Also through a `let`, another function, two steps, a field, a field of what a field points to,
+// an integer field, a field of a global, an array, a method, a generic, a function pointer and a
+// loop. Each compiled with 0.45.22. frame_keeps_ok.lap has what stays allowed.
+struct Box { p: *i64, v: i64 }
+struct Node { p: *i64, v: i64, next: *Node }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+let gb: Box;
+
+fn leak(pp: **i64) {
+    gp = *pp;
+}
+
+fn leak_let(pp: **i64) {
+    let r: *i64 = *pp;
+    gp = r;
+}
+
+fn leak_via(pp: **i64) {
+    leak(pp);
+}
+
+fn leak2(ppp: ***i64) {
+    gp = **ppp;
+}
+
+fn leak_field(b: *Box) {
+    gp = b.p;
+}
+
+fn leak_next(n: *Node) {
+    gp = n.next.p;
+}
+
+fn leak_int(b: *Box) {
+    gx = b.v;
+}
+
+fn leak_global_field(pp: **i64) {
+    gb.p = *pp;
+}
+
+fn leakg<T>(pp: *T) {
+    gb = *pp;
+}
+
+fn call_ptr(h: i64, pp: **i64) {
+    h(*pp);
+}
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn leak_loop(pp: **i64, n: i64) {
+    let i: i64 = 0;
+    while (i < n) {
+        gp = *pp;
+        i = i + 1;
+    }
+}
+
+trait Lk {
+    fn lk(a: Self)
+}
+
+impl Lk for *Box {
+    fn lk(a: Self) {
+        gp = a.p;
+    }
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn direct() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    leak(&q);
+}
+
+fn by_let() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    leak_let(&q);
+}
+
+fn by_another() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    leak_via(&q);
+}
+
+fn two_steps() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let pq: **i64 = &q;
+    leak2(&pq);
+}
+
+fn field() {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    leak_field(&s);
+}
+
+fn field_of_next() {
+    let t: i64 = 1;
+    let a: Node;
+    let b: Node;
+    b.p = &t;
+    a.next = &b;
+    leak_next(&a);
+}
+
+fn int_field() {
+    let t: i64 = 1;
+    let s: Box;
+    s.v = &t as i64;
+    leak_int(&s);
+}
+
+fn global_field() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    leak_global_field(&q);
+}
+
+fn array() {
+    let t: i64 = 1;
+    let a: [*i64; 2];
+    a[0] = &t;
+    a[1] = &g;
+    leak(a);
+}
+
+fn method() {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    let ps: *Box = &s;
+    ps.lk();
+}
+
+fn generic() {
+    let t: i64 = 1;
+    let s: Box;
+    s.p = &t;
+    leakg(&s);
+}
+
+fn function_pointer() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    call_ptr(&keep, &q);
+}
+
+fn in_loop() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    leak_loop(&q, 2);
+}

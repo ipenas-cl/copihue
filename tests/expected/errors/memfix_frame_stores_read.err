@@ -1,0 +1,28 @@
+tests/errors/memfix_frame_stores_read.lap:43:14: error: cannot pass &q to 'put', which stores what it reads through its parameter 'pp' through its parameter 'o', so it would be stored through the parameter 'out', whose memory the caller keeps: what is read through it holds &t (line 42), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'put' copy the value it reads instead of the pointer
+     43 |     put(out, &q);
+        |              ^
+tests/errors/memfix_frame_stores_read.lap:49:14: error: cannot pass &q to 'put', which stores what it reads through its parameter 'pp' through its parameter 'o', so it would be stored in the global 'gp', which outlives the function: what is read through it holds &t (line 48), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'put' copy the value it reads instead of the pointer
+     49 |     put(&gp, &q);
+        |              ^
+tests/errors/memfix_frame_stores_read.lap:55:20: error: cannot pass &q to 'put_field', which stores what it reads through its parameter 'pp' through its parameter 'o', so it would be stored through the parameter 'out', whose memory the caller keeps: what is read through it holds &t (line 54), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'put_field' copy the value it reads instead of the pointer
+     55 |     put_field(out, &q);
+        |                    ^
+tests/errors/memfix_frame_stores_read.lap:61:18: error: cannot pass &q to 'put_via', which stores what it reads through its parameter 'pp' through its parameter 'o', so it would be stored through the parameter 'out', whose memory the caller keeps: what is read through it holds &t (line 60), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'put_via' copy the value it reads instead of the pointer
+     61 |     put_via(out, &q);
+        |                  ^
+tests/errors/memfix_frame_stores_read.lap:67:18: error: cannot pass &q to 'put_let', which stores what it reads through its parameter 'pp' through its parameter 'o', so it would be stored through the parameter 'out', whose memory the caller keeps: what is read through it holds &t (line 66), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'put_let' copy the value it reads instead of the pointer
+     67 |     put_let(out, &q);
+        |                  ^
+tests/errors/memfix_frame_stores_read.lap:73:16: error: cannot pass &n to 'copyv', which stores what it reads through its parameter 'p' through its parameter 'o', so it would be stored through the parameter 'out', whose memory the caller keeps: what is read through it holds &t (line 72), and 't' lives in this function's frame, which is gone after the return; store in what &n points to the address of a global or of heap memory, or make 'copyv' copy the value it reads instead of the pointer
+     73 |     copyv(out, &n);
+        |                ^
+tests/errors/memfix_frame_stores_read.lap:79:21: error: cannot pass &n to 'put_atomic', which stores what it reads through its parameter 'p' through its parameter 'o', so it would be stored through the parameter 'out', whose memory the caller keeps: what is read through it holds &t (line 78), and 't' lives in this function's frame, which is gone after the return; store in what &n points to the address of a global or of heap memory, or make 'put_atomic' copy the value it reads instead of the pointer
+     79 |     put_atomic(out, &n);
+        |                     ^
+tests/errors/memfix_frame_stores_read.lap:87:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 84, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     87 |     gp = r;
+        |          ^
+tests/errors/memfix_frame_stores_read.lap:95:12: error: cannot return r: it holds &t (line 92, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn local_then_return(out: *i64)) and fill it
+     95 |     return r;
+        |            ^
+9 errors, compilation failed
