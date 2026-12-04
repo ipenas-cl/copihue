@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.27** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.28** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -68,6 +68,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.25): a call statement that drops any enum is an error (`look(5);`; before, only an enum with `Ok` and `Err`), and so is a statement that only computes a value (`x == 1;`, which almost always meant `x = 1;`, or a `for` step `i + 1`); `let _ = e;` drops a value on purpose. Every frame slot is whole qwords, so a local after a struct of 17 or 3 bytes stays 8-aligned (an atomic on it is one access), and a local of an `align(16)` type starts 16-aligned. A `syscall fn` clears the registers it does not return before `sysret` (ring 3 got its arguments and the address of a local of the kernel's stack). The address of a function that returns an enum, a struct or a slice is an error (a call through the pointer made it write where its first argument pointed) (below).
 - Values that were wrong in silence (0.45.26): a local, a parameter copy or a temporary of a type that asks for more than `align(16)` is an error (the frame is 16-aligned, so it was not), and an array local of an `align(16)` type starts 16-aligned. A `syscall fn` or `interrupt fn` writes no `xmm` register (hosted `-O2` byte loops left kernel bytes there). `let r = f();` of an enum with `r` never read is an error, and `let m = k.get();` of a method that returns an enum is that enum (it was the address of a temporary, so `match m` reached `ud2`). The address of a `syscall` or `interrupt` function may go to an IDT gate or an MSR, not where it could be called, and an `interrupt fn` cannot be called (below).
 - Values that were wrong in silence (0.45.27): `q - k` of a frame address and any `k` that is not an address (a global, a field, a call) is followed by the frame check; an `asm` that reads `rbp` or `rsp`, one that moves data in a function that takes an address of its frame, and a frame address passed to a function with such an `asm` are errors (the check does not read assembly); an integer field of a struct passed by value brings what the caller put there; a struct passed to a call through a function pointer is a struct used as a number, an error. Allowed now: `gx = mk(&t, 0).v` when `mk` puts `&t` in another field, and `let s = k.nm();` of a function, a method or a generic that returns a slice, which is that slice (below).
+- AXE2 files of a program without `.data` (0.45.28): the image in the file holds the text pages whole (the code, then zeros up to `text_bytes`); 0.45.27 wrote only the code, so the header said text 4096 with an image of 14 bytes and the loader refused the file (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -2455,6 +2456,41 @@ msg.lap:3:5: error: use of undeclared variable 'nope'
 ```
 
 Still as before: the errors the parser gives (line 4 above) come before those of generating the function (line 3), and `let (a, b) = sys_two(1, 2);` of a `syscall fn` gives two errors.
+
+### An AXE2 file of a program without `.data` (0.45.28)
+
+The header of an AXE2 file says how many bytes of text the image has, in whole pages (`text_bytes`), and the data starts on the page after them. The image in the file now always holds those pages whole: a program without `.data` (with or without a `.bss`) has its code and then zeros up to `text_bytes`, so the image is never shorter than the text, as the loader needs. 0.45.27 wrote only the bytes of the code (`nasm -f bin` writes nothing past the last section with bytes), and the header said text 4096 with an image of 14 bytes, which the loader refuses. A program with `.data` already had its text pages whole and is unchanged. `exit.lap`:
+
+```
+naked fn _start() {
+    rax = 5;
+    rdi = 0;
+    syscall();
+    hlt();
+}
+```
+
+`copihue --flat 0x400000 --axe2 --sizes -o exit.axe exit.lap` prints:
+
+```
+text=14
+data=0
+bss=0
+text_bytes=4096
+image=4096
+memsize=4096
+entry=0x400000
+data_at=0x401000
+bss_at=0x401000
+```
+
+and the file is 4128 bytes, the 32-byte header and one page (0.45.27: `image=14`, a file of 46 bytes). The limit of 16 pages counts the image that way too, so a text of 16 pages and 20 bytes with no data (`pages.lap`, `_start` and sixteen `align(4096) fn`) is:
+
+```
+copihue: error: --axe2: the image is 69632 bytes (17 pages); the limit is 65536 bytes (16 pages)
+```
+
+(0.45.27 said `65556 bytes (17 pages)`.) To fix it, keep the code in 16 pages: drop an `align(4096)` from a function that does not need its own page, or split the program. `--axe1`, `--flat` and `--sizes` without `--axe2` write the same files as before. Tests: `tests/axe2/nodata.lap` and `bss_only.lap` (the sizes, the header and the zeros after the code), `tests/axe2/max_pages.lap` (its image is now exactly 65536), and `tests/memfix/kernel_axe2_load.lap`, a loader that QEMU runs with each of the two files: it checks the header, copies the image to `0x400000` and calls `_start` (0.45.27: the check "image at least the text" fails).
 
 ### A function cannot be named like a built-in (0.45.17)
 

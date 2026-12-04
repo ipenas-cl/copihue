@@ -242,6 +242,10 @@ Del escape de un puntero al marco (§2.7, punto 5), lo que quedaba fuera: `q - k
 
 Ningún tamaño ni orden de struct cambia. De `tests/`, `examples/` y `bench/` en los 7 modos cambian solo los dos kernels adaptados (con su forma anterior dejan de compilar) y, a `-O2`, un registro de `tests/memfix/kernel_enum_method.lap` (un `let` sin tipo de un método que devuelve un struct ya no reserva un registro). Pruebas: `tests/errors/memfix_struct_indirect_arg.lap`, `memfix_frame_offset_any.lap`, `memfix_frame_asm.lap`, `memfix_frame_struct_param.lap`, `tests/lang/frame_parts_ok.lap`, y en QEMU `tests/memfix/kernel_frame_parts_ok.lap`.
 
+### 2.27 La cabecera AXE2 de un programa sin `.data` (0.45.28)
+
+No es una regla de este documento, pero es un archivo que decía algo falso sin aviso: la cabecera AXE2 de un programa sin `.data` daba más bytes de texto que de imagen (`text_bytes=4096`, `image=14`) y el cargador lo rechaza. Ahora la imagen se rellena con ceros hasta las páginas de texto (hallazgo 112 de [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7). SEC-1, R3 y las preguntas abiertas no cambian en 0.45.28: de R3 sigue faltando el valor de un enum asignado y nunca leído (§2.26).
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
@@ -452,7 +456,7 @@ Por qué el error de SSHole no compila aquí:
 1. ¿Puede el compilador conocer un `Result` propio para los builtins (R1), o los builtins quedan con centinelas documentados y su forma explícita? Lo primero choca con DESIGN_ERRORS.
 2. ¿Se permite un enum como campo de `Err` (y de otro enum)? Sin eso, R1 deja el tipo de error en un código `i64`.
 3. R3: ¿todo enum devuelto (recomendado) o solo los de forma `Ok`/`Err`? **Respondida en 0.45.25: todo enum (b).** La segunda mitad, en 0.45.26: un local `let r = f()` nunca leído es error (no un aviso), como la llamada suelta (§2.25).
-4. ¿SEC-1 (R2 y R3) puede ir entre S1 y S2, o se mete dentro de S1 aunque su lista esté cerrada? (Estado en 0.45.27: R2 completa; de R3 falta el valor asignado y nunca leído, §2.26.)
+4. ¿SEC-1 (R2 y R3) puede ir entre S1 y S2, o se mete dentro de S1 aunque su lista esté cerrada? (Estado en 0.45.27, igual en 0.45.28: R2 completa; de R3 falta el valor asignado y nunca leído, §2.26.)
 5. ¿Comparar un puntero con un entero que no es literal (`got == n`) debe ser error? No se contó cuántos programas rompería.
 6. Los hallazgos de §2.7 (`malloc` contra -1, `==` y argumentos struct, retorno de struct local, caída intermitente en `match`): ¿parches inmediatos, uno por uno, o se esperan a SEC-1? (El retorno de struct se corrigió en 0.45.0 y los argumentos struct en 0.45.2.)
 7. El retorno de struct por valor (§2.7 punto 4) es el estilo de respaldo de SELFHOST_S0 §3.3 y su golden guarda basura. ¿Se corrige el compilador o se retira ese respaldo del anexo de S0? **Respondida: se corrigió el compilador en 0.45.0.**

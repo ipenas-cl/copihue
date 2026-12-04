@@ -2,6 +2,34 @@
 
 Todos los cambios importantes del proyecto.
 
+## [0.45.28] - 2026-12-04
+
+La cabecera AXE2 de un programa sin `.data` (hallazgo 112 de [DESIGN_SELFHOST_S1.md](docs/DESIGN_SELFHOST_S1.md) §7). Nada más.
+
+### Fixed
+- **La cabecera AXE2 de un programa sin `.data` decía más texto que imagen, y el cargador rechazaba el archivo** (hallazgo 112). `text_bytes` es el largo de `.text` del mapa de nasm redondeado a página; la imagen era lo que escribe `nasm -f bin`, que no escribe nada después de la última sección con bytes, así que sin `.data` terminaba en la última instrucción. Con 0.45.27, `naked fn _start(){ rax=5; rdi=0; syscall(); hlt(); }` con `--flat 0x400000 --axe2 --sizes` daba `text=14`, `text_bytes=4096`, `image=14` y un archivo de 46 bytes. Medido con 0.45.27 (`build/s48/measure.sh`): sin `.data` ni `.bss` (imagen 14 de 4096), solo `.bss` (37 de 4096), dos páginas de texto sin datos (4116 de 8192) y con `.bss` (4119 de 8192) salían mal; con `.data`, con `.data` y `.bss`, y con un texto de una página justa (4096) la imagen ya tenía las páginas enteras. Ahora la imagen de `--axe2` se rellena con ceros hasta `text_bytes` (`axe2_image_bytes`): `image=4096`, archivo de 4128 bytes; `memsize` nunca es menor que la imagen. Los bytes del código son los mismos.
+
+### Changed
+- **Qué puede romper:**
+  - El archivo `--axe2` de un programa sin `.data` crece hasta sus páginas de texto (el campo de imagen y `image=` de `--sizes` también); los demás campos de la cabecera y los bytes del código no cambian. Quien leía `image=` para saber el largo del código debe leer `text=`.
+  - El límite de 16 páginas cuenta la imagen rellenada: el mensaje de un texto de 16 páginas y 20 bytes sin datos dice `--axe2: the image is 69632 bytes (17 pages); ...` (0.45.27: `65556 bytes (17 pages)`). Lo que se acepta y lo que se rechaza no cambia: la memoria ya contaba las páginas de texto enteras.
+  - `--axe1`, `--flat`, `--sizes` sin `--axe2` y `-S` no cambian.
+- **Programas de `tests/`, `examples/` y `bench/` que cambian** (contra 0.45.27, `df29af8`): el `-S` de ninguno (559 programas, 7 modos: `-O0`, `-O2`, `--freestanding`, `--flat 0x10000`, `--flat --checked`, `--flat --pic`, `--flat --pic --checked`). Los archivos de `--flat 0x400000`, `--axe1` y `--axe2` (con `--sizes`, `-O0` y `-O2`) de los programas con `_start`: cambia solo el `--axe2` de los 33 programas existentes sin `.data`, todos por la misma causa y de la misma forma (la imagen de 0.45.27 es el comienzo de la nueva, el resto son ceros, los otros campos iguales): `tests/assign/store_call_flat.lap`, `tests/axe1/err_big.lap`, `tests/axe1/err_bss.lap`, `tests/axe2/max_pages.lap` (61460 → 65536), 12 de `tests/boot/` (`boot_sector`, `call16`, `call32`, `ebx_expr`, `ebx_keep`, `edx_keep`, `jmp_sp`, `narrow_arith`, `rax_keep`, `realmode_builtins`, `seg_local`, `stc_carry`), `tests/ctx/boot.lap`, `tests/ctx/kernel.lap`, 11 de `tests/flat/` (`abs64`, `align_fn`, `entry`, `enum`, `generic`, `ptr_keep`, `ptr_return`, `result`, `rflags_tsc`, `str`, `trait`), `tests/link/parts/slice_chk.lap`, `tests/memfix/trap_ud2.lap`, `tests/stackprobe/flat/kernel.lap` y `tests/usermode/boot.lap`; y el mensaje de `tests/axe2/err_pages.lap` (arriba). Ningún tamaño ni orden de struct cambia (no se tocó el análisis ni la generación).
+- Mensajes: ninguno nuevo; cambia el número del de `err_pages` (arriba).
+
+### Archivos existentes que cambiaron
+- `compiler/bootstrap-c/copihue.c`: `axe2_image_bytes` y `emit_flat_measured` (la imagen, ya rellenada, en un búfer `image` de `image_len` bytes; el límite, `--sizes`, la cabecera y lo escrito usan ese largo). `LANG_VERSION` 0.45.28.
+- `tests/run_tests.sh`: `tests/axe2/max_pages.lap` exige `image=65536`; prueba nueva de `nodata.lap` y `bss_only.lap`. `tests/expected/axe2/err_pages.err`: el número nuevo.
+- `tests/memfix/run.sh`: `kernel_axe2_load.lap` en el lazo de `--freestanding`/`--flat` y en QEMU con cada programa; la llamada a QEMU y la lectura de COM1 pasan a `qemu_serial` y `serial_check` (las usan los dos lazos).
+- README (versión, la lista de lo que tiene, sección nueva), `docs/REFERENCE.md` (AXE2 images: el campo de imagen, la imagen de un programa sin datos, el mensaje del límite, las pruebas), `docs/DESIGN_SELFHOST_S1.md` §7 (112 y el estado), `docs/DESIGN_SECURITY.md` (§2.27, pregunta 4).
+
+### Pruebas
+- `tests/axe2/nodata.lap` y `bss_only.lap` (`tests/run_tests.sh`): la salida exacta de `--sizes` (`tests/expected/axe2/nodata.sizes`, `bss_only.sizes`), la cabecera (imagen 4096, texto 4096), el archivo de 4128 bytes, `-O0` igual a `-O2` y cero cada byte después del código; `max_pages.lap` con imagen 65536. Con 0.45.27 fallan (imagen 20, 52 y 61460).
+- QEMU (ejecutado, `-O0` y `-O2`, con y sin `--checked`): `tests/memfix/kernel_axe2_load.lap` es un cargador; QEMU pone el archivo `--axe2` de `nodata.lap` o `bss_only.lap` en `0x100000` (`-device loader,force-raw=on`), el kernel revisa la cabecera (magia, texto en páginas enteras, imagen al menos el texto, memoria entre la imagen y 16 páginas, entrada dentro del texto, reservado en cero), copia la imagen a `0x400000`, llena con ceros hasta la memoria y llama a `_start`, que da 42: MEMOK en los 8. Con los archivos de 0.45.27: `FAIL03` (imagen menor que el texto) en los 8; control con `_start` que da 41: `FAIL07`.
+- `mkaxe.sh -a` no está en este repositorio (la documentación nombra el `mkaxe.sh` de otro sistema solo para AXE1): no se corrió.
+- `tests/run_tests.sh` (macOS, sin `--nasm` ni `--native`): pasan 579, fallan 2, omitidas 4 (antes 575/2/4; las 2 de siempre, `tests/flat/generic.lap` y `tests/boot/edx_keep.lap`, por el nasm 3.02 local); `tests/memfix` 1852 comprobaciones, 0 fallas (antes 1840); con 0.45.27, `tests/memfix/run.sh` da 16 fallas, todas del cargador. Las comprobaciones de AXE2 de `tests/run_tests.sh` con 0.45.27: 5 fallas. Corpus sin cambios (336; `tests/axe2/` y `tests/memfix/` no entran). Tablas de tipos (tamaño, alineación, campos y orden) iguales en 1118 de 1118 compilaciones (`-O0` y `--flat`).
+- `clang -O2 -Wall -Werror -Wformat-truncation -Wformat-overflow -Wshadow` sin advertencias; `-Wextra`: las mismas 27 de antes, ninguna en código nuevo; gcc-14 no probado aquí.
+
 ## [0.45.27] - 2026-12-04
 
 Lo que el punto 24 de [DESIGN_SELFHOST_S1.md](docs/DESIGN_SELFHOST_S1.md) §7 dejaba fuera (`q - k` con `k` sin tipo entero, lo que escribe un `asm`, el rechazo de más de `gx = mk(&t, 0).v`), `let s = k.nm()` de un método que devuelve un slice, la revisión de SEC-1 de [DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md) y dos mensajes. Cada punto medido antes con 0.45.26. Al medir aparecieron los hallazgos 109 (un campo entero de un struct por valor no traía su parámetro) y 110 (un struct pasado a una llamada por puntero a función era su dirección como número); el 111 es el del método que devuelve un slice.
