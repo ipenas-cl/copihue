@@ -24883,32 +24883,42 @@ static void frame_reason(AstNode* at, const FrameVal* held, char* what, int wlen
              held->ordered ? "" : " (this check does not follow which assignment runs last)");
 }
 
+// fn is where the program starts: main, or _start (the entry of
+// --freestanding and --flat). Nothing of the program calls it.
+static int frame_entry(AstNode* fn) {
+    return !fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"));
+}
+
 // `return at` gives back held->holds, a frame address (frame_reason). The
 // hint names the type to return by value: the function's pointee, or, when
 // it does not return a pointer, the type of the storage in the frame (0.45.6;
 // before, '-> T'), if frame_pointee knew it. Kept in a part of a local array
 // or struct that a function returns by value (0.45.21), the hint is to keep
-// something else there.
+// something else there. Since 0.45.22 the hint of main and _start
+// (frame_entry) does not offer a pointer from the caller: they have none.
 static void diag_frame_return(FrameScan* fs, AstNode* at, const FrameVal* held) {
-    char what[128], why[512], hint[320];
+    char what[128], why[512], hint[320], caller[160] = "";
     AstNode* lit = addressed_struct_literal(held->holds);
     int ptr_fn = fs->fn->is_pointer & 1;
     const char* t = (lit && lit->struct_type) ? lit->struct_type : ptr_fn ? after_star(fs->fn->value)
                                                                          : held->holds_type;
     frame_reason(at, held, what, sizeof what, why, sizeof why);
+    if (!frame_entry(fs->fn) && t)
+        snprintf(caller, sizeof caller, ", or take a pointer from the caller (fn %s(out: *%s)) and fill it",
+                 fs->fn->name, t);
+    else if (!frame_entry(fs->fn))
+        snprintf(caller, sizeof caller, ", or take a pointer from the caller and fill it");
     if (lit)
         snprintf(hint, sizeof hint, "declare the function '-> %s' and return %s { ... }", t, t);
     else if (ptr_fn)
-        snprintf(hint, sizeof hint, "return the value instead (declare the function '-> %s'), "
-                 "or take a pointer from the caller (fn %s(out: *%s)) and fill it", t, fs->fn->name, t);
+        snprintf(hint, sizeof hint, "return the value instead (declare the function '-> %s')%s", t, caller);
     else if (held->part)
         snprintf(hint, sizeof hint, "keep in '%s' the value itself, or the address of a global or of heap memory",
                  held->part);
     else if (t)
-        snprintf(hint, sizeof hint, "return the value instead (the %s itself, not its address), "
-                 "or take a pointer from the caller (fn %s(out: *%s)) and fill it", t, fs->fn->name, t);
+        snprintf(hint, sizeof hint, "return the value instead (the %s itself, not its address)%s", t, caller);
     else
-        snprintf(hint, sizeof hint, "return a value instead, or take a pointer from the caller and fill it");
+        snprintf(hint, sizeof hint, "return a value instead%s", caller);
     diag_error(at->line, at->col, "cannot return %s: %s; %s", what, why, hint);
 }
 
@@ -25106,7 +25116,7 @@ static int breaks_loop(AstNode* n) {
 // keeps them.
 static int frame_lasts_program(AstNode* fn) {
     AstNode* body = fn->children[fn->child_count - 1];
-    if (!fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"))) return 1;
+    if (frame_entry(fn)) return 1;
     for (int i = 0; body && body->type == AST_BLOCK && i < body->child_count; i++) {
         AstNode* s = body->children[i];
         AstNode* c = (s && s->type == AST_WHILE && s->child_count == 2) ? s->children[0] : NULL;
