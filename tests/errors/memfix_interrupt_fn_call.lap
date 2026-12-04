@@ -1,0 +1,20 @@
+// An interrupt function is entered by the CPU through an IDT gate and returns with iretq (0.45.26,
+// hallazgo 108): a call to it pushes only a return address, and iretq pops that as rip and the
+// caller's frame as cs, rflags, rsp and ss, so it never comes back. 0.45.25 compiled both calls.
+// The same rule as a syscall function (tests/errors/memfix_syscall_fn_call.lap). Its address for an
+// IDT gate stays allowed (tests/memfix/kernel_entry_address_ok.lap).
+let ticks: i64 = 0;
+
+interrupt fn tick() {
+    ticks = ticks + 1;
+}
+
+interrupt fn fault(err: i64) {
+    ticks = err;
+}
+
+fn main() -> i64 {
+    tick();
+    fault(14);
+    return ticks;
+}

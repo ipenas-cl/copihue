@@ -1,0 +1,37 @@
+// A frame slot of a type that asks for more alignment than 16 is an error (0.45.26, hallazgo 106):
+// rbp is 16-aligned and no more, so such a local, the copy of such a parameter, or a temporary for
+// a literal or a call's result would be 16-aligned only. Measured in QEMU with 0.45.25, which
+// compiled every line here: an align(64) local at 0x30 and a parameter copy at 0x20 (mod 64). A
+// global keeps align(64), and a function fills one through a pointer
+// (tests/memfix/kernel_frame_align_wide.lap).
+align(64) struct Line { a: i64, b: i64 }
+align(32) struct Wide { x: i64 }
+struct Holder { k: i64, l: Line }
+
+let g: Line;
+
+fn fill(out: *Line, x: i64) -> i64 {
+    out.a = x;
+    return (out as i64) & 63;
+}
+
+fn copyg() -> Line { return g; }
+
+fn main() -> i64 {
+    let t: Line = Line { a: 1, b: 2 };
+    let z: Line;
+    let u = Line { a: 3, b: 4 };
+    let c = copyg();
+    let h: Holder;
+    let arr: [Line; 2];
+    let w: Wide = Wide { x: 5 };
+    let s = fill(&Line { a: 6, b: 7 }, 8);
+    g = copyg();
+    let f = copyg().a;
+    z.a = take(g);
+    return t.a + z.a + u.a + c.a + h.k + arr[0].a + w.x + s + f + fill(&g, 9);
+}
+
+fn mk(x: i64) -> Line { return Line { a: x, b: 1 }; }
+
+fn take(l: Line) -> i64 { return l.a; }

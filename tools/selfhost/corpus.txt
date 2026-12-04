@@ -83,6 +83,7 @@ tests/lang/easy_fn.lap
 tests/lang/eight_args.lap
 tests/lang/else_if.lap
 tests/lang/enum_drop_ok.lap
+tests/lang/enum_let_read.lap
 tests/lang/enum_opt.lap
 tests/lang/enum_use.lap
 tests/lang/expr_stmt.lap
@@ -100,6 +101,7 @@ tests/lang/field_ptr_array.lap
 tests/lang/field_ptr_call.lap
 tests/lang/field_ptr_chain.lap
 tests/lang/fn_pointer.lap
+tests/lang/frame_align_arr.lap
 tests/lang/frame_align.lap
 tests/lang/frame_escape_ok.lap
 tests/lang/frame_indirect_ok.lap

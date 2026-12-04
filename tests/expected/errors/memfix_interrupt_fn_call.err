@@ -1,0 +1,7 @@
+tests/errors/memfix_interrupt_fn_call.lap:17:5: error: 'tick' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so it cannot be called; the CPU runs it for its vector (asm("int N") raises one)
+     17 |     tick();
+        |     ^
+tests/errors/memfix_interrupt_fn_call.lap:18:5: error: 'fault' is an interrupt function: the CPU enters it through an IDT gate and it returns with iretq to the code it interrupted, so it cannot be called; the CPU runs it for its vector (asm("int N") raises one)
+     18 |     fault(14);
+        |     ^
+2 errors, compilation failed

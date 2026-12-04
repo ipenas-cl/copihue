@@ -1,0 +1,189 @@
+// The xmm registers a syscall function leaves for ring 3 (0.45.26, the xmm half of hallazgo 104). Set
+// up as tests/memfix/kernel_syscall_clear.lap, with SSE on (CR4.OSFXSR and OSXMMEXCPT, CR0.MP) so
+// ring 3 can use xmm. Before each call ring 3 puts 0x0A0A0A0A0A0A0A0A in xmm0-xmm4; right after the
+// syscall instruction it copies them to globals. The bodies are what hosted -O2 makes xmm code of: 5,
+// a byte loop it turns into paddb; 6, a sum and an increment it turns into psadbw and paddb; 7, a
+// copy of a 64-byte struct; 8, a byte copy. A kernel (--flat, --freestanding) never emits those
+// xmm loops, and since 0.45.26 no syscall or interrupt function does in any mode
+// (tests/memfix/syscall_xmm.lap), so ring 3 must get the pattern back. Measured with 0.45.25 at -O0
+// and -O2: MEMOK; the same kernel with `pxor xmm1, xmm1` in body 7 gives FAILC. It writes MEMOK, or
+// FAIL and the letter of the first check that failed, through call 1.
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0xF2;
+    db 0xCF;
+    db 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0xFA;
+    db 0x20;
+    db 0;
+}
+
+data gdtr {
+    dw 39;
+    dd gdt;
+}
+
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+struct Big { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64 }
+
+let x0: i64 = 0;
+let x1: i64 = 0;
+let x2: i64 = 0;
+let x3: i64 = 0;
+let x4: i64 = 0;
+let r_ax: i64 = 0;
+let buf: [u8; 64];
+let cnt: [u8; 32];
+let src: [u8; 64];
+let gb: Big;
+
+syscall fn sys_one(nr: i64, a1: i64) -> i64 {
+    if (nr == 1) {
+        serial_putc(a1);
+        return 0;
+    }
+    if (nr == 5) {
+        let i: i64 = 0;
+        while (i < 64) { buf[i] = ((buf[i] + i + a1) & 255) as u8; i = i + 1; }
+        return 50;
+    }
+    if (nr == 6) {
+        let sum: i64 = 0;
+        let i: i64 = 0;
+        while (i < 32) { sum = sum + cnt[i]; cnt[i] = ((cnt[i] + 3) & 255) as u8; i = i + 1; }
+        return 60;
+    }
+    if (nr == 7) {
+        let t: Big = gb;
+        t.h = 9;
+        gb = t;
+        return 70;
+    }
+    if (nr == 8) {
+        let i: i64 = 0;
+        while (i < 64) { buf[i] = src[i]; i = i + 1; }
+        return 80;
+    }
+}
+
+// The call nr with the pattern in xmm0..xmm4; 1 if ring 3 got rax (want) and the pattern back.
+fn clean(nr: i64, want: i64) -> i64 {
+    asm("mov rax, 0x0A0A0A0A0A0A0A0A");
+    asm("movq xmm0, rax");
+    asm("movq xmm1, rax");
+    asm("movq xmm2, rax");
+    asm("movq xmm3, rax");
+    asm("movq xmm4, rax");
+    asm("mov rax, [rbp-8]");
+    asm("mov rsi, 1");
+    asm("syscall");
+    asm("mov [r_ax], rax");
+    asm("movq [x0], xmm0");
+    asm("movq [x1], xmm1");
+    asm("movq [x2], xmm2");
+    asm("movq [x3], xmm3");
+    asm("movq [x4], xmm4");
+    let p = 0x0A0A0A0A0A0A0A0A;
+    return r_ax == want && x0 == p && x1 == p && x2 == p && x3 == p && x4 == p;
+}
+
+fn user_say(s: i64) -> i64 {
+    if (s == 0) {
+        syscall(1, 77);
+        syscall(1, 69);
+        syscall(1, 77);
+        syscall(1, 79);
+        syscall(1, 75);
+        return 0;
+    }
+    syscall(1, 70);
+    syscall(1, 65);
+    syscall(1, 73);
+    syscall(1, 76);
+    syscall(1, 64 + s);
+    return 0;
+}
+
+fn user_main() -> i64 {
+    let bad = 0;
+    if (bad == 0 && clean(5, 50) == 0) { bad = 1; }
+    if (bad == 0 && clean(6, 60) == 0) { bad = 2; }
+    if (bad == 0 && clean(7, 70) == 0) { bad = 3; }
+    if (bad == 0 && clean(8, 80) == 0) { bad = 4; }
+    user_say(bad);
+    while (1) { }
+    return 0;
+}
+
+fn kmain() -> i64 {
+    set_syscall_stack(0x6000);
+    let efer = rdmsr(0xC0000080);
+    wrmsr(0xC0000080, efer | 1);
+    wrmsr(0xC0000081, 0x0010000800000000);
+    wrmsr(0xC0000082, &sys_one);
+    wrmsr(0xC0000084, 0x200);
+    asm("push 0x1B");
+    asm("push 0x5000");
+    asm("push 0x2");
+    asm("push 0x23");
+    asm("push user_main");
+    iretq();
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x620");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000002");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

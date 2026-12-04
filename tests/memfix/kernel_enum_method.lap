@@ -1,0 +1,115 @@
+// Flat kernel at 0x8000 for QEMU (0.45.26, with and without --checked): the result of a method kept
+// by an untyped `let`. With 0.45.25 `let m = k.get();` of a method that returns an enum made m the
+// address of a temporary, so `match m` compared that address with the tags and reached ud2 (no
+// arm matched): the kernel stopped there, without MEMOK. A method that returns a struct
+// (`let p = k.mk();`) was an error. Now m is the enum and p the struct. COM1 says MEMOK, or FAIL
+// and the number of the first check that failed.
+
+enum Look { Near, Far }
+struct P { x: i64, y: i64 }
+
+trait Get { fn get(a: Self) -> Look }
+impl Get for i64 {
+    fn get(a: Self) -> Look {
+        if (a > 3) { return Look::Far; }
+        return Look::Near;
+    }
+}
+
+trait Mk { fn mk(a: Self) -> P }
+impl Mk for i64 { fn mk(a: Self) -> P { return P { x: a, y: a + 1 }; } }
+
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn frames() -> i64 {
+    let k: i64 = 5;
+    let m = k.get();
+    check(1, match m { Near => 10, Far => 20 } == 20);
+    let j: i64 = 1;
+    let q = j.get();
+    check(2, match q { Near => 10, Far => 20 } == 10);
+    let p = k.mk();
+    check(3, p.x * 10 + p.y == 56);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    frames();
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x5FF8");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

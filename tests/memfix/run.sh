@@ -129,6 +129,16 @@
 #    tests/memfix/kernel_syscall_clear.lap (0.45.25, with and without --checked) iretq's to ring 3,
 #    which checks that a syscall function gives back rax and clears rdx, rsi, rdi, r8, r9, r10 and
 #    rbx (its body left kernel data and a syscall stack address there), and keeps r12 and r15.
+#    tests/memfix/kernel_frame_align_wide.lap (0.45.26, with and without --checked) checks that an
+#    array local of an align(16) struct is 16-aligned after an i64, and that an align(64) global,
+#    also an array element, keeps 64 when a function fills it through a pointer.
+#    tests/memfix/kernel_syscall_xmm.lap (0.45.26, with and without --checked) iretq's to ring 3,
+#    which checks that xmm0-xmm4 come back from a syscall function as it set them.
+#    tests/memfix/kernel_enum_method.lap (0.45.26, with and without --checked) matches the enum a
+#    method returns into an untyped let, and reads a struct a method returns the same way.
+#    tests/memfix/kernel_entry_address_ok.lap (0.45.26, with and without --checked) writes the
+#    address of interrupt functions into IDT gates through a local, label_addr, a cast and a chain
+#    of parameters used only as numbers, and of a syscall function into LSTAR, then raises them.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -143,6 +153,8 @@
 #    with exactly the messages of tests/expected/memfix/const_kind.err, which name each one; and
 #    (0.45.13) a file that imports a module (tests/memfix/names_use.lap, names_geo.lap): its messages
 #    name the module's items as the source writes them (tests/expected/memfix/module_names.err).
+# 2d. (0.45.26) tests/memfix/syscall_xmm.lap, -S at -O0 and -O2, hosted and -c: its syscall and
+#    interrupt functions have no xmm instruction, and at -O2 main still has its paddb byte loop.
 #    The QEMU part (3) without qemu-system-x86_64 and perl is skipped; CMP_REQUIRE=1 (the CI) makes
 #    that a failure.
 # The hosted executables are Linux ELF files and are not run here; tests/run_tests.sh runs them on
@@ -231,7 +243,9 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_frame_receiver_ok.lap tests/memfix/kernel_frame_targets_ok.lap \
          tests/memfix/kernel_frame_reads_ok.lap tests/memfix/kernel_frame_keeps_ok.lap \
          tests/memfix/kernel_syscall_pair.lap tests/memfix/kernel_frame_align.lap \
-         tests/memfix/kernel_syscall_clear.lap; do
+         tests/memfix/kernel_syscall_clear.lap tests/memfix/kernel_frame_align_wide.lap \
+         tests/memfix/kernel_syscall_xmm.lap tests/memfix/kernel_enum_method.lap \
+         tests/memfix/kernel_entry_address_ok.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -267,6 +281,18 @@ for case in "const_kind tests/memfix/const_kind_a.lap tests/memfix/const_kind_b.
       bad "$srcs [$mode]: messages differ from tests/expected/memfix/$name.err: $(diff "tests/expected/memfix/$name.err" "$WORK/err.txt" | head -4)"
     ok
   done
+done
+
+# 2d. no xmm register in a syscall or interrupt function, which hosted -O2 used for two byte loops
+src=tests/memfix/syscall_xmm.lap
+for mode in -O0 -O2 "-c -O0" "-c -O2"; do
+  # shellcheck disable=SC2086
+  "$CC" -S $mode -o "$WORK/x.asm" "$src" 2>"$WORK/err.txt" || { bad "$src [$mode]: $(head -3 "$WORK/err.txt")"; continue; }
+  awk '/^[A-Za-z_][A-Za-z_0-9$]*:/ { fn = $1 } /xmm/ { n[fn]++ } END { for (f in n) print f, n[f] }' "$WORK/x.asm" > "$WORK/x.txt"
+  grep -E '^(sys_bump|sys_suminc|on_tick):' "$WORK/x.txt" >/dev/null &&
+    bad "$src [$mode]: a syscall or interrupt function writes xmm: $(tr '\n' ' ' < "$WORK/x.txt")"
+  case $mode in *-O2) grep -q '^main: ' "$WORK/x.txt" || bad "$src [$mode]: main lost its xmm byte loop" ;; esac
+  ok
 done
 
 # 3. QEMU
@@ -334,7 +360,15 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_frame_align.lap -O0" "kernel_frame_align.lap -O2" \
               "kernel_frame_align.lap -O0 --checked" "kernel_frame_align.lap -O2 --checked" \
               "kernel_syscall_clear.lap -O0" "kernel_syscall_clear.lap -O2" \
-              "kernel_syscall_clear.lap -O0 --checked" "kernel_syscall_clear.lap -O2 --checked"; do
+              "kernel_syscall_clear.lap -O0 --checked" "kernel_syscall_clear.lap -O2 --checked" \
+              "kernel_frame_align_wide.lap -O0" "kernel_frame_align_wide.lap -O2" \
+              "kernel_frame_align_wide.lap -O0 --checked" "kernel_frame_align_wide.lap -O2 --checked" \
+              "kernel_syscall_xmm.lap -O0" "kernel_syscall_xmm.lap -O2" \
+              "kernel_syscall_xmm.lap -O0 --checked" "kernel_syscall_xmm.lap -O2 --checked" \
+              "kernel_enum_method.lap -O0" "kernel_enum_method.lap -O2" \
+              "kernel_enum_method.lap -O0 --checked" "kernel_enum_method.lap -O2 --checked" \
+              "kernel_entry_address_ok.lap -O0" "kernel_entry_address_ok.lap -O2" \
+              "kernel_entry_address_ok.lap -O0 --checked" "kernel_entry_address_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
