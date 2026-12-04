@@ -1,0 +1,15 @@
+// syscall() with no arguments is the one instruction, with the registers as the code before it set
+// them, in hosted code too (0.45.24). 0.45.23 emitted nothing for it in a hosted program, so
+// yield_raw gave back the 24 it had put in rax instead of what sched_yield returns (0).
+naked fn yield_raw() {
+    rax = 24;
+    syscall();
+}
+
+fn main() -> i64 {
+    print_int(yield_raw());
+    println("");
+    print_int(syscall(24));
+    println("");
+    return 0;
+}

@@ -1,0 +1,13 @@
+tests/errors/memfix_syscall_fn_call.lap:16:10: error: let (a, b) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); for one value write let a = ...;
+     16 |     let (a, b) = sys_two(1, 2);
+        |          ^
+tests/errors/memfix_syscall_fn_call.lap:14:13: error: 'sys_one' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so it cannot be called; ring 3 reads its value with syscall(nr, ...)
+     14 |     let x = sys_one(1, 2);
+        |             ^
+tests/errors/memfix_syscall_fn_call.lap:15:13: error: 'sys_two' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so it cannot be called; ring 3 reads its two values with let (a, b) = syscall2(nr, ...)
+     15 |     let y = sys_two(1, 2);
+        |             ^
+tests/errors/memfix_syscall_fn_call.lap:16:18: error: 'sys_two' is a syscall function: the syscall instruction enters it and it returns with sysret to ring 3, so it cannot be called; ring 3 reads its two values with let (a, b) = syscall2(nr, ...)
+     16 |     let (a, b) = sys_two(1, 2);
+        |                  ^
+4 errors, compilation failed

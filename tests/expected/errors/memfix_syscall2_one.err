@@ -1,0 +1,13 @@
+tests/errors/memfix_syscall2_one.lap:10:13: error: syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), or call syscall(nr, ...) for rax alone
+     10 |     let x = syscall2(39, 0, 0, 7);
+        |             ^
+tests/errors/memfix_syscall2_one.lap:11:5: error: syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), or call syscall(nr, ...) for rax alone
+     11 |     syscall2(39);
+        |     ^
+tests/errors/memfix_syscall2_one.lap:12:13: error: syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), or call syscall(nr, ...) for rax alone
+     12 |     let y = syscall2(39) + 1;
+        |             ^
+tests/errors/memfix_syscall2_one.lap:13:10: error: syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), or call syscall(nr, ...) for rax alone
+     13 |     show(syscall2(39));
+        |          ^
+4 errors, compilation failed

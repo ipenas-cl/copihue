@@ -204,6 +204,7 @@ tests/lang/struct_return.lap
 tests/lang/struct_str.lap
 tests/lang/struct_value_ok.lap
 tests/lang/struct_width.lap
+tests/lang/syscall_pair.lap
 tests/lang/threads.lap
 tests/lang/trait.lap
 tests/lang/trap_text_field.lap

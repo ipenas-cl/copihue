@@ -1,0 +1,8 @@
+// syscall() takes the number and at most 6 arguments in hosted code too (0.45.24). 0.45.23
+// refused a seventh one only with --freestanding, --flat or --boot, and in a hosted program
+// dropped it: syscall(1, 1, 0, 0, 0, 0, 0, 99) compiled without 99. syscall6 and syscall2 the same.
+fn main() -> i64 {
+    let r = syscall(1, 1, 0, 0, 0, 0, 0, 99);
+    let s = syscall6(1, 1, 0, 0, 0, 0, 0, 99);
+    return r + s;
+}

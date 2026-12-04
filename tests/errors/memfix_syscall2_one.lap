@@ -1,0 +1,15 @@
+// syscall2 gives two values, rax and rdx (0.45.24), only to let (a, b) = syscall2(nr, ...). Read
+// where there is no second value (a let of one name, a statement, an operand, an argument) it would
+// drop rdx, so each is refused with how to write it; syscall(nr, ...) is the call for rax alone.
+// 0.45.23 did not know syscall2 (unknown function). syscall_pair.lap has what is allowed.
+fn show(v: i64) -> i64 {
+    return v;
+}
+
+fn main() -> i64 {
+    let x = syscall2(39, 0, 0, 7);
+    syscall2(39);
+    let y = syscall2(39) + 1;
+    show(syscall2(39));
+    return x + y;
+}

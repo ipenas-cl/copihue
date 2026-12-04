@@ -1,0 +1,7 @@
+tests/errors/memfix_syscall_args_hosted.lap:5:13: error: syscall() takes at most 6 arguments
+      5 |     let r = syscall(1, 1, 0, 0, 0, 0, 0, 99);
+        |             ^
+tests/errors/memfix_syscall_args_hosted.lap:6:13: error: syscall6() takes at most 6 arguments
+      6 |     let s = syscall6(1, 1, 0, 0, 0, 0, 0, 99);
+        |             ^
+2 errors, compilation failed

@@ -120,6 +120,9 @@
 #    or stores when it is a global's address or a number, or stores into a local; an integer field
 #    kept next to a pointer field; a global cleared right after; a part of the struct a call returns
 #    by value; `&P { ... }` read inside the frame; and a number stored through a pointer not followed.
+#    tests/memfix/kernel_syscall_pair.lap (0.45.24, with and without --checked) iretq's to ring 3,
+#    which reads the two values of a `syscall fn ... -> (i64, i64)` with let (a, b) = syscall2(...):
+#    each pair given back, all six arguments, (0, 0) off the end of the function, `_`, a loop.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -220,7 +223,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_frame_method_ok.lap tests/memfix/kernel_frame_order_ok.lap \
          tests/memfix/kernel_frame_written_ok.lap tests/memfix/kernel_frame_indirect_ok.lap \
          tests/memfix/kernel_frame_receiver_ok.lap tests/memfix/kernel_frame_targets_ok.lap \
-         tests/memfix/kernel_frame_reads_ok.lap tests/memfix/kernel_frame_keeps_ok.lap; do
+         tests/memfix/kernel_frame_reads_ok.lap tests/memfix/kernel_frame_keeps_ok.lap \
+         tests/memfix/kernel_syscall_pair.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -317,7 +321,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_frame_reads_ok.lap -O0" "kernel_frame_reads_ok.lap -O2" \
               "kernel_frame_reads_ok.lap -O0 --checked" "kernel_frame_reads_ok.lap -O2 --checked" \
               "kernel_frame_keeps_ok.lap -O0" "kernel_frame_keeps_ok.lap -O2" \
-              "kernel_frame_keeps_ok.lap -O0 --checked" "kernel_frame_keeps_ok.lap -O2 --checked"; do
+              "kernel_frame_keeps_ok.lap -O0 --checked" "kernel_frame_keeps_ok.lap -O2 --checked" \
+              "kernel_syscall_pair.lap -O0" "kernel_syscall_pair.lap -O2" \
+              "kernel_syscall_pair.lap -O0 --checked" "kernel_syscall_pair.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

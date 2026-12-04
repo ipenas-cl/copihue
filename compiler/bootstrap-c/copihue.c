@@ -18,7 +18,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.23"
+#define LANG_VERSION  "0.45.24"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -557,6 +557,10 @@ typedef struct AstNode {
 #define AF_WIDTH   4194304 // a comparison whose arithmetic width is decided (widen_compare)
 #define AF_SCALARS 8388608 // a statement refuse_struct_scalars has checked (lower_stmt)
 #define AF_NO_ARROW 16777216 // a function written without `->`: its value is the default i64
+#define AF_PAIR    33554432 // two values, rax and rdx: a `syscall fn ... -> (i64, i64)`, its
+                            // `return (a, b)`, and of `let (a, b)` the block of its two lets
+                            // and its two syscall2 calls (parse_pair_let: the first with the
+                            // arguments, the second without)
 
 // Symbol table
 typedef struct {
@@ -2365,6 +2369,13 @@ static LoadedToks g_loaded_toks[MAX_LOADED];
 typedef enum { NAME_UNDECLARED, NAME_VARIABLE, NAME_FUNCTION, NAME_TYPE } NameKind;
 typedef struct { NameKind kind; const Tok* init; const Tok* at; const char* file; } NameInfo;
 
+// t[i] is a or b of `let (a, b)` (0.45.24).
+static int pair_let_name(const Tok* t, int i) {
+    if (t[i - 1].t == T_LPAREN) return i >= 2 && t[i - 2].t == T_LET;
+    return t[i - 1].t == T_COMMA && i >= 4 && t[i - 2].t == T_IDENT && t[i - 3].t == T_LPAREN &&
+           t[i - 4].t == T_LET;
+}
+
 static NameKind name_kind_in(const Tok* t, int count, const char* name, NameKind want, NameInfo* ni) {
     int depth = 0, params = 0;
     for (int i = 0; i < count; i++) {
@@ -2383,7 +2394,7 @@ static NameKind name_kind_in(const Tok* t, int count, const char* name, NameKind
             if (j + 2 < count && t[j].t == T_EQ && t[j + 1].t == T_NUM && t[j + 2].t == T_SEMI)
                 init = &t[j + 1];
             k = NAME_VARIABLE;
-        } else if (t[i - 1].t == T_FOR) {
+        } else if (t[i - 1].t == T_FOR || pair_let_name(t, i)) {
             k = NAME_VARIABLE;
         } else if (params && depth == 1 && i + 1 < count && t[i + 1].t == T_COLON &&
                    (t[i - 1].t == T_LPAREN || t[i - 1].t == T_COMMA)) {
@@ -4415,6 +4426,121 @@ static const char* not_place_reason(AstNode* e) {
     }
 }
 
+// A syscall2(...) call as the source wrote it: the only call that gives two values.
+static int is_syscall2_call(const AstNode* e) {
+    return e && e->type == AST_CALL && e->name && !e->qual && !(e->flags & AF_METHOD) &&
+           !strcmp(e->name, "syscall2");
+}
+
+// `let name = init;` at the place of `name` in the source.
+static AstNode* let_named(Tok name, AstNode* init) {
+    AstNode* let = ast_new(AST_LET);
+    let->name = strndup(name.s, name.len);
+    let->line = name.line;
+    let->col = name.col;
+    ast_add(let, init);
+    return let;
+}
+
+// `let (a, b) = syscall2(nr, ...);` (0.45.24): rax goes to a and rdx to b, both i64.
+// It is two ordinary lets, so every check and the -O2 plan see two locals with a
+// value they do not know: `let a = syscall2(nr, ...)`, then `let b = syscall2()`
+// marked AF_PAIR, which is the rdx the first one left (gen_syscall_rdx). They come
+// in a block marked AF_PAIR that the enclosing block takes apart (add_stmt), so
+// a and b live in that block. Only syscall2 gives two values.
+static AstNode* parse_pair_let(Parser* p) {
+    Tok names[2];
+    AstNode* pair = ast_new(AST_BLOCK);
+    AstNode* init;
+    AstNode* rdx;
+    expect(p, T_LPAREN);
+    for (int i = 0; i < 2; i++) {
+        names[i] = peek_tok(p);
+        expect(p, T_IDENT);
+        const_clash(names[i], 1);
+        if (check_tok(p, T_COLON)) {
+            diag_error(names[i].line, names[i].col,
+                       "the names of let (a, b) take no type: both are i64 (rax and rdx)");
+            advance_tok(p);
+            free(parse_type(p).base_type);
+        }
+        if (i == 0) expect(p, T_COMMA);
+    }
+    expect(p, T_RPAREN);
+    expect(p, T_EQ);
+    init = parse_expr(p);
+    expect(p, T_SEMI);
+    pair->flags |= AF_PAIR;
+    if (!is_syscall2_call(init)) {
+        diag_error(names[0].line, names[0].col,
+                   "let (%.*s, %.*s) takes two values, and only syscall2(nr, ...) gives two (rax and rdx); "
+                   "for one value write let %.*s = ...;", names[0].len, names[0].s,
+                   names[1].len, names[1].s, names[0].len, names[0].s);
+        rdx = num_node("0");
+    } else if (init->child_count == 0) {
+        diag_error(init->line, init->col,
+                   "syscall2() takes the number and up to 6 arguments: let (a, b) = syscall2(nr, a1, ...)");
+        init = num_node("0");
+        rdx = num_node("0");
+    } else {
+        init->flags |= AF_PAIR;
+        rdx = ast_new(AST_CALL);
+        rdx->name = strdup("syscall2");
+        rdx->flags |= AF_PAIR;
+        rdx->line = init->line;
+        rdx->col = init->col;
+    }
+    ast_add(pair, let_named(names[0], init));
+    ast_add(pair, let_named(names[1], rdx));
+    return pair;
+}
+
+// After `return`: `(` whose `)` ends the statement and that holds a comma of its
+// own, as in `return (a, b);`. A comma of a call inside, `return (f(a, b));`, is
+// not its own; one of a literal or of type arguments is, and parse_return_value
+// then finds the `)` after the first value and keeps it as one value.
+static int return_pair_ahead(Parser* p) {
+    int depth = 0, comma = 0;
+    if (!check_tok(p, T_LPAREN)) return 0;
+    for (int i = p->pos; i < p->count && p->tokens[i].t != T_EOF; i++) {
+        TokType t = p->tokens[i].t;
+        if (t == T_LPAREN) depth++;
+        else if (t == T_COMMA && depth == 1) comma = 1;
+        else if (t == T_RPAREN && --depth == 0)
+            return comma && i + 1 < p->count && p->tokens[i + 1].t == T_SEMI;
+    }
+    return 0;
+}
+
+// The value of `return`: one expression, or `(a, b)`, the two values of a syscall
+// function declared `-> (i64, i64)` (0.45.24), marked AF_PAIR.
+static void parse_return_value(Parser* p, AstNode* ret) {
+    int saved_brace = g_no_brace;
+    if (!return_pair_ahead(p)) {
+        ast_add(ret, parse_expr(p));
+        return;
+    }
+    expect(p, T_LPAREN);
+    g_no_brace = 0;    // inside parentheses, as parse_primary
+    ast_add(ret, parse_expr(p));
+    if (match_tok(p, T_COMMA)) {
+        ret->flags |= AF_PAIR;
+        ast_add(ret, parse_expr(p));
+    }
+    g_no_brace = saved_brace;
+    expect(p, T_RPAREN);
+}
+
+// A statement into its block; the two lets of `let (a, b)` (parse_pair_let) go in
+// one by one, so the names are the block's.
+static void add_stmt(AstNode* block, AstNode* s) {
+    if (s && s->type == AST_BLOCK && (s->flags & AF_PAIR)) {
+        for (int i = 0; i < s->child_count; i++) ast_add(block, s->children[i]);
+        return;
+    }
+    ast_add(block, s);
+}
+
 static AstNode* parse_stmt_body(Parser* p) {
     if (peek_word(p, "align") && peek_tok_at(p, 1, T_LPAREN)) {
         Tok kw = peek_tok(p);
@@ -4430,7 +4556,7 @@ static AstNode* parse_stmt_body(Parser* p) {
     if (check_tok(p, T_LBRACE)) return parse_block(p);
     if (match_tok(p, T_RET)) {
         AstNode* ret = ast_new(AST_RETURN);
-        if (!check_tok(p, T_SEMI)) ast_add(ret, parse_expr(p));
+        if (!check_tok(p, T_SEMI)) parse_return_value(p, ret);
         expect(p, T_SEMI);
         return ret;
     }
@@ -4438,6 +4564,7 @@ static AstNode* parse_stmt_body(Parser* p) {
         return parse_const_decl(p, 1);
     if (match_tok(p, T_LET)) {
         int is_volatile = 0;
+        if (check_tok(p, T_LPAREN)) return parse_pair_let(p);
         if (peek_word(p, "volatile")) {
             advance_tok(p);
             is_volatile = 1;
@@ -4548,7 +4675,7 @@ static AstNode* parse_stmt_body(Parser* p) {
 
         // Desugar to: { init; while (cond) { body; inc; } }
         AstNode* block = ast_new(AST_BLOCK);
-        ast_add(block, init);
+        add_stmt(block, init);
 
         AstNode* whilenode = ast_new(AST_WHILE);
         ast_add(whilenode, cond);
@@ -4813,7 +4940,7 @@ AstNode* parse_block(Parser* p) {
     AstNode* block = ast_new(AST_BLOCK);
     int consts_at_entry = g_nconsts;
     while (!check_tok(p, T_RBRACE) && !check_tok(p, T_EOF)) {
-        ast_add(block, parse_stmt(p));
+        add_stmt(block, parse_stmt(p));
     }
     expect(p, T_RBRACE);
     g_nconsts = consts_at_entry;   // function-level constants end with their block
@@ -5116,6 +5243,27 @@ static void refuse_array_return(Tok at, TypeSpec spec) {
                e, spec.array_count, e, spec.array_count, e, spec.array_count, e);
 }
 
+// `-> (i64, i64)` (0.45.24): two values, in rax and rdx. Only a syscall function
+// returns them (gen_func says so of any other); its value is i64, marked AF_PAIR.
+static void parse_pair_return(Parser* p, AstNode* func) {
+    expect(p, T_LPAREN);
+    for (int i = 0; i < 2; i++) {
+        Tok at = peek_tok(p);
+        TypeSpec spec = parse_type(p);
+        if (spec.is_pointer || spec.is_array || spec.is_slice || spec.is_vec || spec.is_own ||
+            !spec.base_type || strcmp(spec.base_type, "i64")) {
+            Tok last = p->tokens[p->pos - 1];   // the type as written: from at to here
+            diag_error(at.line, at.col,
+                       "the two values of a syscall function are i64, in rax and rdx: write -> (i64, i64), not '%.*s'",
+                       (int)(last.s + last.len - at.s), at.s);
+        }
+        if (i == 0) expect(p, T_COMMA);
+    }
+    expect(p, T_RPAREN);
+    func->value = strdup("i64");
+    func->flags |= AF_PAIR;
+}
+
 // Parse type specification: i32, [i32; 10], *i32, *mut i32, **u8, Point (struct),
 // `vec T`, `own *T`. `vec` and `own` are contextual: a following type keeps
 // them as types, and any other token leaves the word as a name.
@@ -5286,9 +5434,28 @@ TypeSpec parse_type(Parser* p) {
     return spec;
 }
 
+// `let (a, b) = ...` outside a function. syscall2 runs in a function (parse_pair_let);
+// a global holds one value. The item is read through its `;` and stands for a
+// global named as the first name, so a use of it reports nothing more.
+static AstNode* refuse_global_pair(Parser* p) {
+    Tok at = advance_tok(p);   // (
+    Tok first = peek_tok(p);
+    AstNode* gv = ast_new(AST_GLOBAL_VAR);
+    diag_error(at.line, at.col,
+               "let (a, b) = syscall2(...) is a statement of a function; a global holds one value: "
+               "declare let g: i64 = 0; and set it in the function");
+    gv->name = first.t == T_IDENT ? strndup(first.s, first.len) : strdup("_");
+    gv->value = strdup("i64");
+    gv->flags |= AF_BAD;
+    while (!check_tok(p, T_SEMI) && !check_tok(p, T_EOF)) advance_tok(p);
+    expect(p, T_SEMI);
+    return gv;
+}
+
 AstNode* parse_global_var(Parser* p) {
     expect(p, T_LET);
     int is_volatile = 0;
+    if (check_tok(p, T_LPAREN)) return refuse_global_pair(p);
     if (peek_word(p, "volatile")) {
         advance_tok(p);
         is_volatile = 1;
@@ -5444,7 +5611,10 @@ AstNode* parse_func(Parser* p) {
     // The return type used to be a single token, so `-> *u8` ate `*` and then
     // rejected `u8`. An integer or pointer return is checked against `return`.
     // The value still comes back in rax.
-    if (match_tok(p, T_ARROW)) {
+    if (peek_tok_at(p, 0, T_ARROW) && peek_tok_at(p, 1, T_LPAREN)) {
+        advance_tok(p);
+        parse_pair_return(p, func);
+    } else if (match_tok(p, T_ARROW)) {
         Tok at = peek_tok(p);
         TypeSpec spec = parse_type(p);
         if (spec.is_vec)
@@ -7662,7 +7832,7 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
     { "write_cr0", BR_I64 }, { "write_cr3", BR_I64 }, { "write_cr4", BR_I64 },
     { "print_int", BR_I64 }, { "print", BR_I64 }, { "println", BR_I64 },
     { "exit", BR_I64 }, { "free", BR_I64 }, { "vec_push", BR_I64 },
-    { "syscall", BR_I64 }, { "syscall6", BR_I64 },
+    { "syscall", BR_I64 }, { "syscall6", BR_I64 }, { "syscall2", BR_I64 },
     { "lidt", BR_I64 }, { "lgdt", BR_I64 }, { "invlpg", BR_I64 },
     { "hlt", BR_I64 }, { "cli", BR_I64 }, { "sti", BR_I64 }, { "pause", BR_I64 },
     { "swapgs", BR_I64 }, { "iretq", BR_I64 }, { "sysretq", BR_I64 },
@@ -7685,6 +7855,12 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
     { "cpuid", BR_NONE }, { "cpuid_edx", BR_NONE }, { "far_jump", BR_NONE },
     { "int_carry", BR_NONE }, { "irq_restore", BR_NONE }, { "retfq", BR_NONE },
 };
+
+// syscall, its old name syscall6, and syscall2 (0.45.24): the instruction, in
+// every mode (gen_syscall_builtin).
+static int is_syscall_builtin(const char* f) {
+    return !strcmp(f, "syscall") || !strcmp(f, "syscall6") || !strcmp(f, "syscall2");
+}
 
 // The entry of a built-in function, or -1.
 static int builtin_index(const char* f) {
@@ -8456,7 +8632,7 @@ static void check_builtin_args(Codegen* cg, AstNode* n) {
         return;
     }
     // syscall registers are raw values: an integer or any pointer.
-    if (!strcmp(f, "syscall") || !strcmp(f, "syscall6")) {
+    if (is_syscall_builtin(f)) {
         for (int i = 0; i < c && i < 7; i++) check_arg(cg, n->children[i], i, f, ty_mem());
         return;
     }
@@ -10481,6 +10657,18 @@ static void gen_ms64_call(Codegen* cg, AstNode* n, int indirect) {
     if (argc) emit(cg, "    add rsp, %d\n", 8 * argc);
 }
 
+// A syscall function is entered by the syscall instruction and leaves with sysret
+// to the ring 3 address in rcx, so a call never comes back (0.45.24; before, it
+// compiled). Ring 3 reaches it with syscall(nr, ...), or with
+// let (a, b) = syscall2(nr, ...) when it returns two values.
+static void refuse_syscall_fn_call(AstNode* n, AstNode* fn) {
+    diag_error(n->line, n->col,
+               "'%s' is a syscall function: the syscall instruction enters it and it returns with sysret "
+               "to ring 3, so it cannot be called; ring 3 reads %s",
+               n->name, (fn->flags & AF_PAIR) ? "its two values with let (a, b) = syscall2(nr, ...)"
+                                              : "its value with syscall(nr, ...)");
+}
+
 static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     if (!monomorphize_call(cg, n)) {
         emit(cg, "    xor rax, rax\n");
@@ -10558,7 +10746,9 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
                 diag_error(n->line, n->col, "unknown function '%s'", n->name ? n->name : "(call)");
         } else {
             int want = fn->child_count - 1;
-            if (argc != want) {
+            if (fn->flags & AF_SYSCALL) {
+                refuse_syscall_fn_call(n, fn);
+            } else if (argc != want) {
                 diag_error(n->line, n->col, "function '%s' takes %d argument%s, not %d",
                            n->name, want, want == 1 ? "" : "s", argc);
             } else {
@@ -10646,7 +10836,7 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
 // Helper: Generate builtin function calls
 static const char* hosted_only_builtins[] = {
     "print", "println", "print_int", "malloc", "free", "vec_push", "open", "read", "write",
-    "close", "exit", "syscall", "thread_spawn", "thread_join", "sched_setaffinity",
+    "close", "exit", "thread_spawn", "thread_join", "sched_setaffinity",
     NULL
 };
 
@@ -11027,6 +11217,69 @@ static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
     return 1;
 }
 
+// syscall(nr, a1, ..., a6): rax is the number, then rdi, rsi, rdx, r10, r8, r9;
+// the result is rax (and rdx, which only syscall2 reads). No arguments is the
+// one instruction, with the registers as the caller set them. Since 0.45.24 the
+// same in hosted code, where no arguments emitted nothing and a seventh one was
+// dropped.
+static void gen_syscall(Codegen* cg, AstNode* n) {
+    static const char* regs[] = {"rdi", "rsi", "rdx", "r10", "r8", "r9"};
+    int narg = n->child_count - 1;
+    if (legacy_bits()) {
+        diag_error(n->line, n->col, "%s() is a 64-bit instruction", n->name);
+        return;
+    }
+    if (narg > 6) {
+        diag_error(n->line, n->col, "%s() takes at most 6 arguments", n->name);
+        return;
+    }
+    if (n->child_count == 0) {
+        emit(cg, "    syscall\n");
+        return;
+    }
+    for (int i = 1; i <= narg; i++) {
+        gen_expr(cg, n->children[i]);
+        emit(cg, "    push rax\n");
+    }
+    for (int i = narg; i >= 1; i--)
+        emit(cg, "    pop %s\n", regs[i - 1]);
+    gen_expr(cg, n->children[0]);
+    emit(cg, "    syscall\n");
+}
+
+// The second value of `let (a, b) = syscall2(...)`: the rdx the first let left.
+// parse_pair_let puts the two lets side by side, and storing a writes no other
+// register, so nothing runs in between; a let that does not follow that first
+// one would read some other rdx, and is a compiler bug said as such.
+static void gen_syscall_rdx(Codegen* cg, AstNode* n) {
+    AstNode* prev = g_prev_stmt;
+    if (!prev || prev->type != AST_LET || prev->child_count != 1 ||
+        !(prev->children[0]->flags & AF_PAIR) || prev->children[0]->child_count == 0) {
+        diag_error(n->line, n->col,
+                   "the second value of let (a, b) is not next to its syscall2 (this is a compiler bug, please report it)");
+        return;
+    }
+    emit(cg, "    mov rax, rdx\n");
+}
+
+// syscall2 gives its two values only to `let (a, b)` (parse_pair_let marks both
+// calls AF_PAIR); anywhere else its second value would be lost.
+static void gen_syscall_builtin(Codegen* cg, AstNode* n) {
+    if (!strcmp(n->name, "syscall2")) {
+        if (!(n->flags & AF_PAIR)) {
+            diag_error(n->line, n->col,
+                       "syscall2() gives two values (rax and rdx); read them with let (a, b) = syscall2(nr, ...), "
+                       "or call syscall(nr, ...) for rax alone");
+            return;
+        }
+        if (n->child_count == 0) {
+            gen_syscall_rdx(cg, n);
+            return;
+        }
+    }
+    gen_syscall(cg, n);
+}
+
 // Builtins that work everywhere, including --freestanding (kernel) code.
 // Returns 1 if handled.
 static int gen_core_builtin(Codegen* cg, AstNode* n) {
@@ -11400,37 +11653,8 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
         else emit(cg, "    retfq\n");
         return 1;
     }
-    if (!strcmp(f, "syscall") && g_freestanding) {
-        // The instruction, not the hosted Linux helper. No arguments leaves
-        // the registers exactly as the caller set them (one `syscall` line,
-        // so existing programs stay byte-identical). With arguments the
-        // compiler loads rax, then rdi, rsi, rdx, r10, r8, r9, and the
-        // result stays in rax. Up to six arguments after the number.
-        if (legacy_bits()) {
-            diag_error(n->line, n->col, "syscall() is a 64-bit instruction");
-            return 1;
-        }
-        if (n->child_count > 7) {
-            diag_error(n->line, n->col, "syscall() takes at most 6 arguments");
-            return 1;
-        }
-        if (n->child_count == 0) {
-            emit(cg, "    syscall\n");
-            return 1;
-        }
-        {
-            const char* sregs[] = {"rdi", "rsi", "rdx", "r10", "r8", "r9"};
-            int narg = n->child_count - 1;
-            if (narg > 6) narg = 6;
-            for (int i = 0; i < narg; i++) {
-                gen_expr(cg, n->children[i + 1]);
-                emit(cg, "    push rax\n");
-            }
-            for (int i = narg - 1; i >= 0; i--)
-                emit(cg, "    pop %s\n", sregs[i]);
-            gen_expr(cg, n->children[0]);
-            emit(cg, "    syscall\n");
-        }
+    if (is_syscall_builtin(f)) {
+        gen_syscall_builtin(cg, n);
         return 1;
     }
     if (!strcmp(f, "int")) {
@@ -11961,32 +12185,6 @@ void gen_builtin_call(Codegen* cg, AstNode* n) {
             emit(cg, ".L%d:\n", bad);
             emit(cg, "    mov rax, -1\n");
             emit(cg, ".L%d:\n", out);
-        }
-    } else if (!strcmp(n->name, "syscall") || !strcmp(n->name, "syscall6")) {
-        // Generic syscall: syscall6(num, arg1, arg2, arg3, arg4, arg5, arg6)
-        // This allows Copihue code to make ANY syscall directly
-        // rax=num, rdi=arg1, rsi=arg2, rdx=arg3, r10=arg4, r8=arg5, r9=arg6
-
-        if (n->child_count >= 1) {
-            // First, evaluate all arguments and push them to stack
-            // We need to do this in reverse order to pop them correctly
-            const char* regs[] = {"rdi", "rsi", "rdx", "r10", "r8", "r9"};
-
-            // Push all arguments
-            for (int i = 1; i < n->child_count && i <= 6; i++) {
-                gen_expr(cg, n->children[i]);
-                emit(cg, "    push rax\n");
-            }
-
-            // Pop arguments into registers (reverse order)
-            for (int i = (n->child_count - 1 < 6 ? n->child_count - 1 : 6); i >= 1; i--) {
-                emit(cg, "    pop %s\n", regs[i-1]);
-            }
-
-            // Syscall number in rax
-            gen_expr(cg, n->children[0]);  // syscall number
-            emit(cg, "    syscall\n");
-            // Result already in rax
         }
     } else if (!strcmp(n->name, "vec_push")) {
         gen_vec_push(cg, n);
@@ -15105,8 +15303,9 @@ static void refuse_struct_scalars(Codegen* cg, AstNode* s) {
         refuse_struct_scalar(cg, s->children[1], store_struct_place(cg, s->children[1], struct_value_type(cg, s->children[0]) != NULL, 0));
         return;
     case AST_RETURN:
-        if (s->child_count > 0)
-            refuse_struct_scalar(cg, s->children[0], (g_cur_fn && fn_ret_struct(g_cur_fn)) ? SV_WHOLE : SV_VALUE);
+        // One value, or the two of `return (a, b)`.
+        for (i = 0; i < s->child_count; i++)
+            refuse_struct_scalar(cg, s->children[i], (g_cur_fn && fn_ret_struct(g_cur_fn)) ? SV_WHOLE : SV_VALUE);
         return;
     case AST_IF:
     case AST_WHILE:
@@ -21572,6 +21771,47 @@ static int drops_value(const AstNode* n) {
     }
 }
 
+// `return (a, b)` and `-> (i64, i64)` go together (0.45.24): a function that
+// returns two values gives both every time, and only it gives two. 1 if refused.
+static int pair_return_refused(AstNode* n) {
+    int fn_pair = g_cur_fn && (g_cur_fn->flags & AF_PAIR);
+    if (fn_pair && !(n->flags & AF_PAIR)) {
+        diag_error(n->line, n->col, "'%s' returns two values (rax and rdx); write return (a, b);",
+                   g_cur_fn->name);
+        return 1;
+    }
+    if (!fn_pair && (n->flags & AF_PAIR)) {
+        diag_error(n->line, n->col,
+                   "return (a, b) gives two values; only a syscall function declared -> (i64, i64) returns two "
+                   "(rax and rdx)");
+        return 1;
+    }
+    return 0;
+}
+
+// `return (a, b)`: a in rax and b in rdx, each checked as the i64 it is (a struct,
+// a slice, an enum or an owning pointer would leave its address in the register,
+// as gen_stmt_node refuses for one value). Both are computed before the drops,
+// which may call.
+static void gen_pair_return(Codegen* cg, AstNode* n) {
+    for (int i = 0; i < 2; i++) {
+        AstNode* e = n->children[i];
+        VTy t = expr_ty(cg, e);
+        if (t.kind == VK_STRUCT || t.kind == VK_SLICE || t.kind == VK_ENUM || t.own) {
+            diag_error(e->line, e->col, "return value: expected i64, found %s; each value of return (a, b) "
+                       "is an integer in a register (rax, rdx)", t.disp);
+            return;
+        }
+        check_return(cg, e, t);
+        gen_expr(cg, e);
+        emit(cg, "    push rax\n");
+    }
+    emit_drops(cg, 0, cg->symtab ? cg->symtab->count : 0);
+    emit(cg, "    pop rdx\n");
+    emit(cg, "    pop rax\n");
+    emit(cg, "    jmp .Lret_%s\n", g_fn_name);
+}
+
 static void gen_stmt_node(Codegen* cg, AstNode* n) {
     if (!n) return;  // Null safety
     lower_stmt(cg, n);
@@ -21633,6 +21873,11 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         // `call + expr` already swapped the side into expr when expr is pure.
         if (g_tail_acc && (n->flags & AF_TAIL_ACC) && n->child_count == 1) {
             emit_tail_step(cg, n, 1);
+            return;
+        }
+        if (pair_return_refused(n)) return;
+        if (n->flags & AF_PAIR) {
+            gen_pair_return(cg, n);
             return;
         }
         if (n->child_count > 0 && n->children[0] && n->children[0]->type == AST_IDENT &&
@@ -25545,7 +25790,9 @@ static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
     if (n->type == AST_LABEL) fs->unordered = 1;
     note_frame_alias(fs, n);
     if (n->type == AST_RETURN && n->child_count > 0) {
-        if (check_frame_return(fs, n->children[0])) return;
+        // `return (a, b)` (0.45.24): both values leave the frame.
+        for (i = 0; i < n->child_count; i++)
+            if (check_frame_return(fs, n->children[i])) return;
     } else if (in_loop && addressed_struct_literal(n)) {
         if (!fs->summary) diag_literal_in_loop(n);
         return;
@@ -25958,6 +26205,11 @@ void gen_func(Codegen* cg, AstNode* n) {
         diag_error(n->line, n->col,
                    "a syscall function takes at most 7 arguments (nr, a1, a2, a3, a4, a5, a6)");
     }
+    if ((n->flags & AF_PAIR) && !is_sys) {
+        diag_error(n->line, n->col,
+                   "only a syscall function returns two values (in rax and rdx, to let (a, b) = syscall2(...)); "
+                   "'%s' can return a struct", n->name);
+    }
     if (!is_int && !is_sys && param_count > 16) {
         diag_error(n->line, n->col, "function '%s' has %d parameters; the maximum is 16",
                    n->name, param_count);
@@ -26314,6 +26566,8 @@ void gen_func(Codegen* cg, AstNode* n) {
         // returns to the ring in that frame, including ring 3 when CS.RPL is 3.
         emit(cg, "    iretq\n");
     } else if (is_sys) {
+        // Off the end: 0, or (0, 0) from `-> (i64, i64)`, not whatever rdx holds.
+        if (n->flags & AF_PAIR) emit(cg, "    xor rdx, rdx\n");
         emit(cg, "    xor rax, rax\n");
         emit(cg, ".Lret_%s:\n", g_fn_name);
         emit(cg, "    leave\n");

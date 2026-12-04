@@ -1,0 +1,35 @@
+// let (a, b) = syscall2(nr, ...) (0.45.24): a is rax and b is rdx after the syscall. Linux
+// returns in rax and leaves rdx as it was, the third argument, so here the second value is that
+// argument: getpid with 77 gives (pid, 77), and write of 3 bytes gives (3, 3). Also `_` for a value
+// not kept, a let (a, b) in a loop body, and both values used after other calls (in registers at
+// -O2). tests/memfix/kernel_syscall_pair.lap runs a syscall function that returns two values to
+// ring 3 under QEMU. Each value on its line.
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn main() -> i64 {
+    let (pid, d) = syscall2(39, 0, 0, 77);
+    if (pid > 0) { show(1); } else { show(0); }
+    show(d);
+    let (n, len) = syscall2(1, 1, "ok\n", 3);
+    show(n);
+    show(len);
+    let (_, x) = syscall2(39, 0, 0, 5);
+    show(x);
+    let t = 0;
+    let i = 0;
+    while (i < 3) {
+        let (r, k) = syscall2(39, 0, 0, i * 10);
+        if (r > 0) { t = t + k; }
+        i = i + 1;
+    }
+    show(t);
+    let (p2, q2) = syscall2(39, 0, 0, 11);
+    show(q2);
+    show(q2 + d);
+    if (p2 == pid) { show(1); } else { show(0); }
+    return 0;
+}
