@@ -481,6 +481,11 @@ typedef enum {
     AST_JMP, AST_MEM_STORE, AST_LABEL, AST_TRY
 } AstType;
 
+// How a function may give back a value it reads through a parameter's pointer
+// (0.45.22, AstNode.gives_read): in one step or in more, and whether the last
+// step reads an integer field of a struct (the check keeps those apart).
+typedef enum { READ_ONE, READ_ONE_INTS, READ_DEEP, READ_DEEP_INTS, FRAME_READS } FrameRead;
+
 typedef struct AstNode {
     AstType type;
     char* name;
@@ -513,6 +518,7 @@ typedef struct AstNode {
     unsigned long long keeps;  // a function: bit i, it keeps parameter i's pointer past the call (frame_summary)
     unsigned long long keeps_indirect;  // of keeps, those only passed to a call through a function pointer (0.45.21)
     unsigned long long gives;  // a function: bit i, it may return parameter i's pointer
+    unsigned long long gives_read[FRAME_READS];  // [FrameRead] bit i, it may return what it reads through parameter i (0.45.22)
     unsigned long long* stores;  // a function: stores[i] bit j, it stores parameter j's pointer through parameter i
     unsigned long long* stores_ints;  // the same, where an integer field may be: not only a pointer field (0.45.21)
     struct AstNode* folded_from; // AF_FOLDED: the expression the parser folded into this number (for messages)
@@ -23609,13 +23615,15 @@ typedef struct {
 // ordered: known from the last assignment before that point (0.45.19), not
 // from every assignment of the function. written: holds came from a store
 // through a pointer (0.45.20); part: from a store into an element or a field
-// of that local array or struct (0.45.21).
+// of that local array or struct (0.45.21). reads, for a summary (0.45.22):
+// what it may hold that was read through a parameter's pointer (FrameRead).
 typedef struct {
     AstNode* holds;
     const char* holds_type;  // frame_pointee of holds, found while its names were live
     const char* from;
     FrameExitKind from_kind; // with from: EXIT_PARAM or EXIT_THROUGH_GLOBAL
     unsigned long long params;  // bit i: it may hold the pointer parameter i brought
+    unsigned long long reads[FRAME_READS];  // [FrameRead] bit i: it may hold what was read through parameter i
     int ordered;
     int written;
     const char* part;
@@ -23627,7 +23635,8 @@ typedef struct {
 // elements and fields may point into. unknown: it may also point where this
 // check does not follow (a call that does not return its argument, a
 // pointer derived in a way not followed, `&P { ... }`), so a store through
-// it may set any variable whose address is taken.
+// it may set, and since 0.45.22 a read through it may give what holds, any
+// variable whose address is taken.
 typedef struct {
     int* var;
     int n;
@@ -23663,7 +23672,10 @@ typedef enum { STORE_WHOLE, STORE_INTS, STORE_POINTERS } FrameStoreKind;
 // `r = q.next`, `r = *q`, `r = q[i]`, a value read through q in one step: r
 // comes from where q does and gets what is stored where q points (each of its
 // targets). Since 0.45.22 q may be a variable of no name for a pointer that is
-// itself read (`**ppq`, `pa.next.p`: one per step). COPY_REACH, a value that comes from a read in a way not followed
+// itself read (`**ppq`, `pa.next.p`: one per step), or r itself (r gets all
+// it reaches in one step or more), and when q may point where this check does
+// not follow, r gets what every variable whose address is taken holds.
+// COPY_REACH, a value that comes from a read in a way not followed
 // (`r = q.v * 2`): r only comes from where q does, and points where this
 // check does not follow.
 typedef enum { COPY_VALUE, COPY_READ, COPY_REACH } FrameCopyKind;
@@ -23676,8 +23688,9 @@ enum { FRAME_WRITTEN = 1, FRAME_PART = 2 };
 // `r = q` and the like (FrameCopyKind). how: dst got it by a store
 // (FRAME_WRITTEN, FRAME_PART), else 0. read: for COPY_READ, the targets of
 // src already given a copy of their own to dst; ints: what it reads is an
-// integer field, so a struct target gives its FrameVar.ints.
-typedef struct { int dst, src; FrameCopyKind kind; int how; int read; int ints; } FrameCopy;
+// integer field, so a struct target gives its FrameVar.ints; aliased: dst got
+// frame_aliased_value (src points where this check does not follow).
+typedef struct { int dst, src; FrameCopyKind kind; int how; int read; int ints; int aliased; } FrameCopy;
 
 // What `let v = e` or `v = e` gives v: a frame address and the variable whose
 // storage it is in (into, -1 for &P { ... }), the variable whose pointer it
@@ -23772,6 +23785,8 @@ typedef struct {
     FrameWrite* writes;
     int nwrites;
     int memory;        // what stores through pointers not followed give (FrameWrite), -1 before one
+    int aliased[2];    // what a read through a pointer not followed may give, whole and [1] an integer field
+                       // (frame_aliased_value, 0.45.22); -1 before one
 } FrameScan;
 
 // Where the pointer an expression gives comes from: a frame address, or a
@@ -24188,14 +24203,60 @@ static AstNode* frame_derived(FrameScan* fs, AstNode* e) {
     return e->children[plus && frame_offset(fs, e->children[0]) ? 1 : 0];
 }
 
-// The argument a call may give back (the summaries of the functions it may run).
-static FrameSource returned_arg(FrameScan* fs, AstNode* call) {
-    FrameSource s = { NULL, -1 };
+// What a call may give back, from the summaries of every function it may run
+// (frame_callee): its arguments (args, bit j: AstNode.gives), and since
+// 0.45.22 what is read through each (read[FrameRead], AstNode.gives_read), also
+// by an atomic builtin that returns the value its pointer held
+// (atomic_load_*, swap, fetch_add, compare_exchange): in one step through its
+// first argument.
+typedef struct {
+    unsigned long long args;
+    unsigned long long read[FRAME_READS];
+} FrameGives;
+
+static FrameGives frame_call_gives(FrameScan* fs, AstNode* call) {
+    FrameGives g;
     AstNode* fn;
-    for (int k = 0; (fn = frame_callee(fs, call, k)) && !s.addr && s.var < 0; k++)
-        for (int j = 0; j < call->child_count && j < 64 && !s.addr && s.var < 0; j++)
-            if ((fn->gives >> j) & 1) s = frame_source(fs, call->children[j]);
+    memset(&g, 0, sizeof g);
+    if (!call->qual && is_atomic_rmw(call->name)) g.read[READ_ONE] = 1;
+    for (int k = 0; (fn = frame_callee(fs, call, k)); k++) {
+        g.args |= fn->gives;
+        for (int r = 0; r < FRAME_READS; r++) g.read[r] |= fn->gives_read[r];
+    }
+    return g;
+}
+
+// The bits of FrameRead by which a call gives back what is read through its
+// argument j (g: frame_call_gives).
+static int frame_arg_reads(const FrameGives* g, int j) {
+    int kinds = 0;
+    for (int r = 0; j < 64 && r < FRAME_READS; r++)
+        if ((g->read[r] >> j) & 1) kinds |= 1 << r;
+    return kinds;
+}
+
+// A call whose value frame_call_value makes (0.45.22): it may give back what
+// is read through an argument, or more than one argument.
+static int frame_gives_merge(const FrameGives* g) {
+    unsigned long long read = 0;
+    for (int r = 0; r < FRAME_READS; r++) read |= g->read[r];
+    return read || (g->args & (g->args - 1));
+}
+
+// The argument a call may give back (g: frame_call_gives), when it is the
+// only thing it may give back (else frame_call_value follows it).
+static FrameSource given_arg(FrameScan* fs, AstNode* call, const FrameGives* g) {
+    FrameSource s = { NULL, -1 };
+    if (frame_gives_merge(g)) return s;
+    for (int j = 0; j < call->child_count && j < 64; j++)
+        if ((g->args >> j) & 1) s = frame_source(fs, call->children[j]);
     return s;
+}
+
+// The argument a call may give back (given_arg).
+static FrameSource returned_arg(FrameScan* fs, AstNode* call) {
+    FrameGives g = frame_call_gives(fs, call);
+    return given_arg(fs, call, &g);
 }
 
 static FrameSource frame_held_source(FrameScan* fs, AstNode* e);
@@ -24262,16 +24323,24 @@ static int frame_plain(AstNode* e) {
 
 static FrameSource frame_exit_source(FrameScan* fs, AstNode* e);
 static int frame_pointer_var(FrameScan* fs, AstNode* p);
+static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g);
 
 // Where the value e gives comes from, as frame_source finds it; since
-// 0.45.22 also the pointer e derives from when that is read
-// (frame_exit_source: `&pq.p.a[i]`, `q.next + 8`). It may make variables of
-// no name: one call per use of e.
+// 0.45.22 also a call that gives back what it reads through an argument, or
+// more than one argument (frame_call_value), and the pointer e derives from
+// when that is read (frame_exit_source: `&pq.p.a[i]`, `q.next + 8`). It may
+// make variables of no name: one call per use of e.
 static FrameSource frame_derived_source(FrameScan* fs, AstNode* e) {
     FrameSource s = { NULL, -1 };
     AstNode* d;
     e = strip_casts(e);
     if (!e) return s;
+    if (e->type == AST_CALL) {
+        FrameGives g = frame_call_gives(fs, e);
+        if (!frame_gives_merge(&g)) return given_arg(fs, e, &g);
+        s.var = frame_call_value(fs, e, &g);
+        return s;
+    }
     s.addr = frame_address(fs, e);
     if (s.addr) return s;
     d = frame_derived(fs, e);
@@ -24305,9 +24374,10 @@ static FrameFlow frame_flow(FrameScan* fs, AstNode* e) {
     return f;
 }
 
+// A FrameCopy; a read may be of dst through itself (0.45.22, frame_arg_reads).
 static void add_frame_copy(FrameScan* fs, int dst, int src, FrameCopyKind kind, int how) {
     FrameCopy* c;
-    if (src < 0 || src == dst) return;
+    if (src < 0 || (src == dst && kind != COPY_READ)) return;
     fs->copies = safe_realloc(fs->copies, sizeof(FrameCopy) * (size_t)(fs->ncopies + 1));
     c = &fs->copies[fs->ncopies++];
     memset(c, 0, sizeof *c);
@@ -24437,6 +24507,35 @@ static int frame_expr_value(FrameScan* fs, AstNode* e, FrameStoreKind kind) {
 static int frame_pointer_var(FrameScan* fs, AstNode* p) {
     FrameSource s = frame_exit_source(fs, p);
     return (!s.addr && s.var >= 0) ? s.var : frame_expr_value(fs, p, STORE_WHOLE);
+}
+
+// v gets what a function reads through an argument and gives back (kinds:
+// bits of FrameRead), the variable a holding that argument's pointer: in one
+// step a read through a; in more, a read through a variable of no name that
+// gets all a reaches in one step or more (it reads through itself).
+static void add_frame_arg_reads(FrameScan* fs, int v, int a, int kinds) {
+    int deep;
+    if (kinds & (1 << READ_ONE)) add_frame_read_copy(fs, v, a, COPY_READ, 0);
+    if (kinds & (1 << READ_ONE_INTS)) add_frame_read_copy(fs, v, a, COPY_READ, 1);
+    if (!(kinds & ((1 << READ_DEEP) | (1 << READ_DEEP_INTS)))) return;
+    deep = add_frame_value(fs);
+    add_frame_read_copy(fs, deep, a, COPY_READ, 0);
+    add_frame_read_copy(fs, deep, deep, COPY_READ, 0);
+    if (kinds & (1 << READ_DEEP)) add_frame_read_copy(fs, v, deep, COPY_READ, 0);
+    if (kinds & (1 << READ_DEEP_INTS)) add_frame_read_copy(fs, v, deep, COPY_READ, 1);
+}
+
+// A variable of no name for what call gives back (0.45.22, frame_gives_merge;
+// g: frame_call_gives): each argument it may return, and what it may read
+// through one (frame_arg_reads).
+static int frame_call_value(FrameScan* fs, AstNode* call, const FrameGives* g) {
+    int v = add_frame_value(fs);
+    for (int j = 0; j < call->child_count && j < 64; j++) {
+        int kinds = frame_arg_reads(g, j);
+        if ((g->args >> j) & 1) merge_frame_value(fs, v, call->children[j], STORE_WHOLE);
+        if (kinds) add_frame_arg_reads(fs, v, frame_pointer_var(fs, call->children[j]), kinds);
+    }
+    return v;
 }
 
 // What a store gives (0.45.21), as variables of no name (frame_expr_value):
@@ -24571,17 +24670,33 @@ static int frame_read_target(FrameScan* fs, int t, int ints) {
     return (ints && fs->vars[t].ints >= 0) ? fs->vars[t].ints : t;
 }
 
+// The variable of no name for what a read through a pointer this check does
+// not follow may give (0.45.22), made at the first one, for an integer field
+// (ints) or not: what every variable whose address is taken holds
+// (frame_read_target).
+static int frame_aliased_value(FrameScan* fs, int ints) {
+    int all = fs->aliased[ints != 0];
+    if (all >= 0) return all;
+    all = fs->aliased[ints != 0] = add_frame_value(fs);
+    for (int v = 0; v < all; v++)
+        if (fs->vars[v].aliased) add_frame_copy(fs, all, frame_read_target(fs, v, ints), COPY_VALUE, 0);
+    return all;
+}
+
 // Each value read through a pointer in one step (COPY_READ) gets what is
 // stored where that pointer may point: a copy from each of its targets
-// (frame_read_target); and points where this check does not follow when the
-// pointer may. 1 if one got anything new.
+// (frame_read_target); and when the pointer may point where this check does
+// not follow, it does too, and since 0.45.22 gets what every variable whose
+// address is taken holds (frame_aliased_value). 1 if one got anything new.
 static int apply_frame_reads(FrameScan* fs) {
     int grew = 0;
     for (int i = 0; i < fs->ncopies; i++) {
         int dst = fs->copies[i].dst, src = fs->copies[i].src, ints = fs->copies[i].ints;
         if (fs->copies[i].kind != COPY_READ) continue;
-        if (fs->vars[src].to.unknown && !fs->vars[dst].to.unknown) {
+        if (fs->vars[src].to.unknown && !fs->copies[i].aliased) {
+            fs->copies[i].aliased = 1;
             fs->vars[dst].to.unknown = 1;
+            add_frame_copy(fs, dst, frame_aliased_value(fs, ints), COPY_VALUE, 0);
             grew = 1;
         }
         while (fs->copies[i].read < fs->vars[src].to.n) {
@@ -24626,8 +24741,30 @@ static int frame_last_set(FrameScan* fs, int v, const FramePos* pos) {
 
 static FrameVal frame_value(FrameScan* fs, int v, const FramePos* pos);
 
+// What d gets of what s has read through the parameters (FrameVal.reads,
+// 0.45.22) by a copy of that kind: by a copy, all of it; by a read through s
+// in one step (ints: of an integer field), s's parameters as read once and
+// what s had read as read in more steps; by a read not followed, all of
+// those as read in more steps. 1 if d got anything new.
+static int frame_read_bits(FrameVal* d, const FrameVal* s, FrameCopyKind kind, int ints) {
+    unsigned long long was[FRAME_READS], read = 0;
+    for (int k = 0; k < FRAME_READS; k++) read |= s->reads[k];
+    if (!read && (kind == COPY_VALUE || !s->params)) return 0;
+    memcpy(was, d->reads, sizeof was);
+    if (kind == COPY_VALUE) {
+        for (int k = 0; k < FRAME_READS; k++) d->reads[k] |= s->reads[k];
+    } else if (kind == COPY_READ) {
+        d->reads[ints ? READ_ONE_INTS : READ_ONE] |= s->params;
+        d->reads[ints ? READ_DEEP_INTS : READ_DEEP] |= read;
+    } else {
+        d->reads[READ_DEEP] |= s->params | read;
+    }
+    return memcmp(was, d->reads, sizeof was) != 0;
+}
+
 // val gets what the variable t holds, as a value read through a pointer: its
-// frame address unless val has one (in no order), and its parameters.
+// frame address unless val has one (in no order), its parameters, what it
+// read through them.
 static void frame_take_read(FrameVal* val, const FrameVal* t) {
     if (t->holds && !val->holds) {
         val->holds = t->holds;
@@ -24637,15 +24774,19 @@ static void frame_take_read(FrameVal* val, const FrameVal* t) {
         val->ordered = 0;
     }
     val->params |= t->params;
+    frame_read_bits(val, t, COPY_VALUE, 0);
 }
 
 // What a value read in one step through the pointer variable q may hold
 // (0.45.21), into val: what is stored in each variable q may point to
-// (frame_read_target, since 0.45.22 ints: an integer field). Their order is
-// not followed (they are written through a pointer or by a part).
+// (frame_read_target, ints: an integer field), and since 0.45.22 what a read
+// through a pointer not followed may give (frame_aliased_value). Their order
+// is not followed (they are written through a pointer or by a part).
 static void frame_read_value(FrameScan* fs, int q, int ints, FrameVal* val) {
+    int all = fs->aliased[ints != 0];
     for (int i = 0; i < fs->vars[q].to.n; i++)
         frame_take_read(val, &fs->vars[frame_read_target(fs, fs->vars[q].to.var[i], ints)].any);
+    if (fs->vars[q].to.unknown && all >= 0) frame_take_read(val, &fs->vars[all].any);
 }
 
 // What assignment i gives its variable, found once (FrameSet.val).
@@ -24666,6 +24807,7 @@ static FrameVal frame_set_value(FrameScan* fs, int i) {
         val.from = r.from;
         val.from_kind = r.from_kind;
         val.ordered = r.ordered;
+        frame_read_bits(&val, &r, s->flow.read ? COPY_READ : COPY_REACH, s->flow.ints);
         if (s->flow.read) frame_read_value(fs, s->flow.reach, s->flow.ints, &val);
     } else if (s->flow.from) {
         val.from = s->flow.from;
@@ -25253,7 +25395,8 @@ static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
 
 // What each variable may hold anywhere, of the frame and of the parameters,
 // where it may point, and where it comes from, through every copy of the
-// function (FrameCopyKind), to a fixed point.
+// function (FrameCopyKind), to a fixed point; since 0.45.22 also what it may
+// hold that was read through a parameter (frame_read_bits).
 static void settle_frame_copies(FrameScan* fs) {
     int changed = 1;
     while (changed) {
@@ -25273,6 +25416,7 @@ static void settle_frame_copies(FrameScan* fs) {
                 d->params |= s->params;
                 changed = 1;
             }
+            changed |= frame_read_bits(d, s, c->kind, c->ints);
             if (c->kind == COPY_VALUE) changed |= merge_frame_targets(fs, c->dst, c->src);
             if (c->kind == COPY_REACH && !fs->vars[c->dst].to.unknown) {
                 fs->vars[c->dst].to.unknown = 1;
@@ -25322,7 +25466,7 @@ static int scan_function(FrameScan* fs, Codegen* cg, AstNode* fn, int summary) {
     int params = fn->child_count - 1;
     memset(fs, 0, sizeof *fs);
     if (params < 0) return 0;
-    fs->memory = -1;
+    fs->memory = fs->aliased[0] = fs->aliased[1] = -1;
     fs->cg = cg;
     fs->fn = fn;
     fs->summary = summary;
@@ -25371,26 +25515,32 @@ static int param_index(AstNode* fn, const char* name) {
 // integer field is (FrameVar.ints), and fn->keeps_indirect, those it keeps
 // only by passing them to a call through a function pointer, for the message
 // (read from the last walk, which sees the callees' summaries as they end).
-// 1 if the summary grew.
+// Since 0.45.22 fn->gives_read, what it may return that it read through a
+// parameter (FrameVal.reads). 1 if the summary grew.
 static int frame_summary(Codegen* cg, AstNode* fn) {
     static const unsigned long long none[64];
     const unsigned long long* was = fn->stores ? fn->stores : none;
     const unsigned long long* was_ints = fn->stores_ints ? fn->stores_ints : none;
     FrameScan fs;
     unsigned long long keeps = fn->keeps, gives = fn->gives, stores[64], ints[64], direct = 0, indirect = 0;
+    unsigned long long reads[FRAME_READS];
     if (!scan_function(&fs, cg, fn, 1)) return 0;
     memcpy(stores, was, sizeof stores);
     memcpy(ints, was_ints, sizeof ints);
+    memcpy(reads, fn->gives_read, sizeof reads);
     for (int i = 0; i < fs.nexits; i++) {
         FrameExit* x = &fs.exits[i];
         FrameExitKind kind;
         const char* root;
         const char* via;
+        FrameVal r;
         unsigned long long params;
         int by;
         if (x->var < 0 || !frame_exit_place(&fs, x, &kind, &root, &via)) continue;
-        params = frame_value(&fs, x->var, &x->pos).params;
+        r = frame_value(&fs, x->var, &x->pos);
+        params = r.params;
         by = kind == EXIT_PARAM ? param_index(fn, root) : -1;
+        for (int k = 0; kind == EXIT_RETURN && k < FRAME_READS; k++) reads[k] |= r.reads[k];
         if (kind == EXIT_RETURN) gives |= params;
         else if (kind != EXIT_PARAM) keeps |= params;
         else if (by >= 0) stores[by] |= params & ~(1ULL << by);
@@ -25401,10 +25551,11 @@ static int frame_summary(Codegen* cg, AstNode* fn) {
     free_frame_scan(&fs);
     fn->keeps_indirect = indirect & ~direct;
     if (keeps == fn->keeps && gives == fn->gives && !memcmp(stores, was, sizeof stores) &&
-        !memcmp(ints, was_ints, sizeof ints))
+        !memcmp(ints, was_ints, sizeof ints) && !memcmp(reads, fn->gives_read, sizeof reads))
         return 0;
     fn->keeps = keeps;
     fn->gives = gives;
+    memcpy(fn->gives_read, reads, sizeof reads);
     if (!fn->stores) {
         fn->stores = safe_realloc(NULL, sizeof stores);
         fn->stores_ints = safe_realloc(NULL, sizeof ints);
@@ -25436,7 +25587,8 @@ static void frame_summaries(Codegen* cg) {
 // parameter and the order of a block since 0.45.19; a store through a
 // pointer to a local since 0.45.20; what the parts of a local array or
 // struct hold, and where each pointer may point, since 0.45.21; reads of more
-// than one step since 0.45.22). One walk
+// than one step, what a function gives back that it reads through a
+// parameter, and a read through a pointer not followed, since 0.45.22). One walk
 // over the body, before any code is generated, finds the frame addresses
 // (frame_address) and
 // what comes from them (frame_source: `q + 8`, `&q[i]`, `&q.f`, `s.ptr`, a
