@@ -18140,13 +18140,14 @@ void gen_expr(Codegen* cg, AstNode* n) {
         }
         emit(cg, "    ; array literal\n");
         if (cg->symtab && cg->symtab->count > 0) {
-            Symbol* sym = &cg->symtab->symbols[cg->symtab->count - 1];
+            // The offset, not the symbol: an element may add locals (a match
+            // binds its fields), which can move the table.
+            int base = cg->symtab->symbols[cg->symtab->count - 1].offset;
             for (int i = 0; i < n->child_count; i++) {
                 gen_expr(cg, n->children[i]);
-                int elem_off = sym->offset + (i * 8);
-                emit(cg, "    mov [rbp%d], rax\n", elem_off);
+                emit(cg, "    mov [rbp%d], rax\n", base + i * 8);
             }
-            emit(cg, "    lea rax, [rbp%d]\n", sym->offset);
+            emit(cg, "    lea rax, [rbp%d]\n", base);
         }
     } else if (n->type == AST_INDEX) {
         gen_array_index(cg, n);
@@ -22415,7 +22416,8 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 if (src_ty.kind == VK_INT) src_ty = ty_i64();
                 bind_vty(&cg->symtab->symbols[cg->symtab->count - 1], src_ty);
             }
-            Symbol* sym = &cg->symtab->symbols[cg->symtab->count - 1];
+            int si = cg->symtab->count - 1;
+            Symbol* sym = &cg->symtab->symbols[si];
             const char* rr = local_reg(sym);
             if (!sym_narrow_int(sym) && rr && n->children[0]->type != AST_ARRAY_LITERAL &&
                 o2_hosted() && can_place(cg, n->children[0], rr)) {
@@ -22425,6 +22427,9 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 if (n->children[0]->type == AST_ARRAY_LITERAL) g_lit_let = 1;
                 gen_expr(cg, n->children[0]);
                 g_lit_let = 0;
+                // The value may add locals (a match binds its fields), which can
+                // move the table: take the symbol again.
+                sym = &cg->symtab->symbols[si];
                 if (n->children[0]->type != AST_ARRAY_LITERAL) {
                     if (!sym->is_pointer && !sym->is_array)
                         emit_store_trunc(cg, sym->type_name, n->children[0]);
