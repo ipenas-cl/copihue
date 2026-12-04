@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.24** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.25** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Values that were wrong in silence (0.45.25): a call statement that drops any enum is an error (`look(5);`; before, only an enum with `Ok` and `Err`), and so is a statement that only computes a value (`x == 1;`, which almost always meant `x = 1;`, or a `for` step `i + 1`); `let _ = e;` drops a value on purpose. Every frame slot is whole qwords, so a local after a struct of 17 or 3 bytes stays 8-aligned (an atomic on it is one access), and a local of an `align(16)` type starts 16-aligned. A `syscall fn` clears the registers it does not return before `sysret` (ring 3 got its arguments and the address of a local of the kernel's stack). The address of a function that returns an enum, a struct or a slice is an error (a call through the pointer made it write where its first argument pointed) (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -910,9 +911,9 @@ sorted.lap:2:25: error: the size of 'Node' depends on itself: Node -> sizeof(Sor
 
 Fix: write the length as a number (`pad: [u8; 16]`). Before 0.45.14 the same error came once per field of the template (`1:24` and `1:31`, on `struct Sorted<T> { lo: T, hi: T, }`).
 
-### A statement that is an expression is evaluated (0.45.18)
+### `let _ = e;` evaluates every operand (0.45.18)
 
-A statement that is an operation, a comparison, an index, `*p`, a cast, a field or a literal is evaluated and its value dropped, as in `let _ = e;`: every operand runs, left to right, calls included. The design makes a dropped value an error only for a `Result` (rule R3 of [DESIGN_SECURITY](docs/DESIGN_SECURITY.md)), so the rule is to evaluate. `estmt_ok.lap` prints `3` and `4`, each on its line:
+`let _ = e;` with an operation, a comparison, an index, `*p`, a cast, a field or a literal evaluates it and drops its value: every operand runs, left to right, calls included. From 0.45.18 to 0.45.24 the bare statement `e;` did the same; since 0.45.25 it is an error, and `let _ = e;` is how to write it (below). `estmt_ok.lap` prints `3` and `4`, each on its line:
 
 ```
 fn bump(p: *i64) -> i64 {
@@ -922,9 +923,9 @@ fn bump(p: *i64) -> i64 {
 
 fn main() -> i64 {
     let n: i64 = 0;
-    bump(&n) + 1;
-    -bump(&n);
-    bump(&n) == 1;
+    let _ = bump(&n) + 1;
+    let _ = -bump(&n);
+    let _ = bump(&n) == 1;
     print_int(n);                // 3: every call ran
     println("");
     let _ = bump(&n) * 2;
@@ -934,16 +935,16 @@ fn main() -> i64 {
 }
 ```
 
-Before 0.45.18 the three statements generated nothing, not even the calls, and the first line printed `0`. What is wrong in such a statement is now reported, as anywhere else. `estmt.lap` writes `bump(n) + 1;`:
+Before 0.45.18 the bare statements `bump(&n) + 1;`, `-bump(&n);` and `bump(&n) == 1;` generated nothing, not even the calls, and the first line printed `0`. What is wrong in such an expression is reported, as anywhere else. `estmt.lap` writes `let _ = bump(n) + 1;`:
 
 ```
-estmt.lap:8:10: error: argument 1 of 'bump': expected *i64, found i64
-      8 |     bump(n) + 1;
-        |          ^
+estmt.lap:8:18: error: argument 1 of 'bump': expected *i64, found i64
+      8 |     let _ = bump(n) + 1;
+        |                  ^
 1 error, compilation failed
 ```
 
-Before 0.45.18 it compiled (so did `nope + 1;` with `nope` not declared). Fix: what the message says, here `bump(&n) + 1;`. No program of this repository changed ([REFERENCE](docs/REFERENCE.md), Expression statements).
+Before 0.45.18 the bare statement `bump(n) + 1;` compiled (so did `nope + 1;` with `nope` not declared). Fix: what the message says, here `let _ = bump(&n) + 1;`. No program of this repository changed in 0.45.18 ([REFERENCE](docs/REFERENCE.md), Expression statements).
 
 ### A frame address does not leave through a local pointer, a call or arithmetic (0.45.18)
 
@@ -1866,6 +1867,160 @@ shosted7.lap:2:13: error: syscall() takes at most 6 arguments
 
 Fix: the number and at most six arguments. Of the programs of `tests/`, `examples/` and `bench/`, none stopped compiling in any mode; two `--freestanding` tests built as hosted programs (only in that comparison), `tests/freestanding/insns.lap` and `rax_branch.lap`, gain the `syscall` line of their `syscall()`.
 
+### A call statement that drops any enum is an error (0.45.25)
+
+The rule of 0.45.17 (a dropped `Result`, below) covers every enum now: a call that is the whole statement and returns an enum, with or without `Ok` and `Err`, generic or not, a method or a function, is an error. An enum returned is a decision; `let _ = f(...);` drops it on purpose. `edrop_ok.lap` prints `40`:
+
+```
+enum Look { Hit(i64), Miss }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Hit(n * 10); }
+    return Look::Miss;
+}
+
+fn main() -> i64 {
+    let _ = look(5);
+    let r = look(4);
+    let v = match r { Hit(x) => x, Miss => 0 };
+    print_int(v);                // 40
+    println("");
+    return 0;
+}
+```
+
+With `look(5);` alone (`edrop.lap`):
+
+```
+edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+      9 |     look(5);
+        |     ^
+1 error, compilation failed
+```
+
+0.45.24 compiled it (also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic, `k.get();` of a method, and the same in an `if` or a loop). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for an enum with `Ok` and `Err`. A method is named as the source writes it (`write 'let _ = k.get(...);'`; 0.45.24 named the symbol of the impl, `chk$Chk$i64`, also for a `Result`). Not covered: `let r = look(0);` with `r` never read (another analysis). No program of `tests/`, `examples/` or `bench/` dropped an enum ([REFERENCE](docs/REFERENCE.md), A discarded enum).
+
+### A statement that only computes a value is an error (0.45.25)
+
+A statement that is an operation, a comparison, `&&` or `||`, a unary operator, an index, `*p`, `&x`, a cast, a field, a literal or a name computes a value and drops it. Since 0.45.18 it was evaluated, so `x == 1;` compiled and did nothing, where `x = 1;` was almost always meant, and a `for` step `i + 1` never moved `i`. Now it is an error that says what to write; `let _ = e;` computes it and drops the value on purpose. `dval_ok.lap` prints `32`:
+
+```
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn main() -> i64 {
+    let x: i64 = 0;
+    x = 1;
+    let _ = bump(&x) == 1;
+    for (let i: i64 = 0; i < 3; i = i + 1) { x = x + 10; }
+    print_int(x);                // 32
+    println("");
+    return 0;
+}
+```
+
+`dval.lap` writes `x == 1;`, the step `i + 1` and `x < 5;`:
+
+```
+dval.lap:3:5: error: 'x == 1' compares and drops the result; to assign, write 'x = 1;', or write 'let _ = x == 1;' to drop it on purpose
+      3 |     x == 1;
+        |     ^
+dval.lap:4:33: error: 'i + 1' computes a value and drops it; to update i, write 'i = i + 1;', or write 'let _ = i + 1;' to drop it on purpose
+      4 |     for (let i: i64 = 0; i < 3; i + 1) { x = x + 10; }
+        |                                 ^
+dval.lap:5:5: error: the value of 'x < 5' is computed and dropped; store it or test it, or write 'let _ = x < 5;' to drop it on purpose
+      5 |     x < 5;
+        |     ^
+3 errors, compilation failed
+```
+
+0.45.24 compiled all three. Fix: what the message says; the assignment is offered when the left side is a place (a name, an element, a field, `*p`). A call or an assignment alone is still a statement. Two programs of the suite wrote such statements on purpose, the tests of 0.45.18 that show they are evaluated (`tests/lang/expr_stmt.lap`, `tests/memfix/kernel_expr_stmt.lap`); they write `let _ = e;` now, with the same assembly ([REFERENCE](docs/REFERENCE.md), Expression statements).
+
+### Every frame slot is whole qwords (0.45.25)
+
+A local struct whose size is not a multiple of 8 (a `packed struct` of 17 bytes, a struct of three `u8`) took exactly its size in the frame, so every local after it was misaligned: an `i64` after the packed struct sat at `rbp-25`. An atomic on it (`fetch_add`, a `lock xadd`) could cross a cache line (a split lock: slow, and a `SIGBUS` on Linux with `split_lock_detect=fatal`), and an atomic load (a `mov`) was not one access for another thread. Now every slot (a local, the copy of a struct parameter, a temporary) is whole qwords, and the slot of a type that asks for `align(16)` or more starts 16-aligned from `rbp`, which is 16-aligned when the function is entered as System V calls it (a hosted program, and a kernel whose entry stack follows that rule). `falign_ok.lap` prints `0`, `0` and `9`, each on its line:
+
+```
+packed struct Rec { a: u8, b: u64, c: u64 }
+align(16) struct V { lo: u64, hi: u64 }
+
+fn main() -> i64 {
+    let r: Rec = Rec { a: 1, b: 2, c: 3 };
+    let cnt: u64 = 0;
+    let v: V = V { lo: 4, hi: 5 };
+    fetch_add(&cnt as *volatile u64, 1);
+    print_int((&cnt) as i64 & 7);       // 0
+    println("");
+    print_int((&v) as i64 & 15);        // 0
+    println("");
+    print_int(cnt as i64 + r.c as i64 + v.hi as i64);   // 9
+    println("");
+    return 0;
+}
+```
+
+With 0.45.24 `cnt` was at `rbp-25` and `v` at `rbp-41`: it printed `7` and `7`. There is no error to fix: the layout changes. No struct changes its size, its alignment or the offsets of its fields; only frame offsets move. A slot is aligned to at most 16 (`rbp` is not aligned further): a local of a type that asks for `align(64)` is 16-aligned, and a global keeps 64 (no program of this repository has such a local). Of `tests/`, `examples/` and `bench/`, 20 programs change their assembly (frame offsets only; CHANGELOG lists them), and two flat images move with them (`tests/expected/flat/min_kernel.hex`, `ptr_keep.hex`), as do the QEMU images of `tests/usermode` and `tests/ctx`. Tests: `tests/lang/frame_align.lap`, and `tests/memfix/kernel_frame_align.lap` under QEMU (`FAIL01` with 0.45.24).
+
+### A syscall function clears what it does not return (0.45.25)
+
+The epilogue of a `syscall fn` restored `rcx`, `r11` and `rsp` and wrote `rax` (and `rdx` for `-> (i64, i64)`), and left every other register as the body left it, so ring 3 got kernel data: measured under QEMU with 0.45.24, after a body that called `six(0x1111, ..., 0x6666)` ring 3 read `0x3333` in `rdx`, `0x2222` in `rsi`, `0x1111` in `rdi`, `0x5555` in `r8`, `0x6666` in `r9` and `rbx`, and after one that called `fill(&buf)` it read the address of `buf` on the kernel's syscall stack (`0x5fc8`) in `rdi` and `rbx`. Now the epilogue clears `rbx`, `rsi`, `rdi`, `r8`, `r9`, `r10` and `rdx` (not for a function of two values) before `sysret`; `rbp` and `r12` to `r15` are kept by the body as always. The end of `sclear_ok.lap` (`--freestanding`) is:
+
+```
+.Lret_sys_call:
+    leave
+    xor ebx, ebx
+    xor esi, esi
+    xor edi, edi
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor edx, edx
+    pop r11
+    pop rcx
+    pop rsp
+    o64 sysret
+```
+
+Nothing to fix in a program: those registers held what the kernel left, never what ring 3 put there, so nothing that worked depended on them. Every program with a `syscall fn` changes its assembly by those lines. Not covered: the `xmm` registers. Test: `tests/memfix/kernel_syscall_clear.lap` under QEMU (`FAILA` with 0.45.24).
+
+### The address of a function that returns an enum, a struct or a slice (0.45.25)
+
+Such a function writes its result where its caller points `rdi`. A call through a function pointer does not know that: it passes its first argument in `rdi`, and the function writes through it. 0.45.24 compiled `let f = &look; f(5);`, which wrote the enum at address 5 (also `look` as a value, `label_addr(look)`, a table of addresses, and a function pointer parameter). Now taking that address is an error. `fnaddr_ok.lap` prints `50`:
+
+```
+enum Look { Hit(i64), Miss }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Hit(n * 10); }
+    return Look::Miss;
+}
+
+fn look_n(n: i64) -> i64 {
+    let r = look(n);
+    return match r { Hit(x) => x, Miss => 0 };
+}
+
+fn main() -> i64 {
+    let f = &look_n;
+    print_int(f(5));             // 50
+    println("");
+    return 0;
+}
+```
+
+With `let f = &look; f(5);` (`fnaddr.lap`):
+
+```
+fnaddr.lap:9:14: error: cannot take the address of 'look': it returns the enum Look through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+      9 |     let f = &look;
+        |              ^
+1 error, compilation failed
+```
+
+Fix: call it by name, or wrap it in a function that returns a number (as `look_n`) or fills a pointer it gets. No program of this repository took such an address. Test: `tests/errors/memfix_fn_addr_sret.lap`.
+
 ### A function cannot be named like a built-in (0.45.17)
 
 A call by the name of a built-in (`read`, `write`, `free`, `strcmp`, `push`, `cpuid`, ... 103 names) is always the built-in's, so a function of the program, also of a module, named like one is an error where it is declared. `bname_ok.lap` prints `42`:
@@ -2040,7 +2195,7 @@ rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or 
 1 error, compilation failed
 ```
 
-Before 0.45.17 it compiled, and a second `let _` was `redeclaration of '_' in the same block`. Fix: `match`, `?` or `let _ =`. Another enum dropped by a call (`look(5);` with `enum Look { Hit(i64), Miss }`) still compiles: whether the rule covers every enum is an open question of the design (rule R3 of [DESIGN_SECURITY](docs/DESIGN_SECURITY.md)). No program of this repository changed.
+Before 0.45.17 it compiled, and a second `let _` was `redeclaration of '_' in the same block`. Fix: `match`, `?` or `let _ =`. Since 0.45.25 the rule covers every enum (`look(5);` with `enum Look { Hit(i64), Miss }`, above). No program of this repository changed.
 
 ### An element of an array field is an element (0.45.16)
 
@@ -2555,7 +2710,7 @@ Copihue is slower on recursive code (`fib`), on the matching engine, and on a gr
 - `examples/`: example programs; `examples/lowlat/` has the low-latency cases
 - `bench/`: benchmarks outside `make test`
 - `docs/REFERENCE.md`: language reference; `docs/DESIGN_*.md`: one note per feature
-- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17), and of R3 the discarded `Ok`/`Err` enum and `let _` (0.45.17): [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
+- `docs/DESIGN_SECURITY.md`: security rules proposed after the SSHole bug (errors are not domain values, unused `Result` is an error, constant-time compare); partly implemented: R2 entirely (a struct argument and destination, 0.45.2 and 0.45.4; a struct is not a number and `==` between structs is an error, 0.45.17), and R3, a discarded enum (`Ok`/`Err` in 0.45.17, every enum in 0.45.25) and `let _`: [docs/DESIGN_SECURITY.md](docs/DESIGN_SECURITY.md)
 - `docs/STATUS.md`, `docs/KERNELS.md`: detailed limits, test inventory and kernel modes
 - `compiler/native/x64.c`: x86-64 instruction encoder, the first piece of writing the ELF without `nasm` and `ld`; `make native-test` compares it with `nasm`. Inventory and design: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)
 - `compiler/native/asm.c`: assembler for the NASM text the compiler emits (labels, jump relaxation, `call`, `.data`/`.rodata`/`.bss`, `extern` in `-c` objects); `make native-test` checks the bytes, the `.bss` size and the relocations against `nasm -f elf64` on all the corpus programs. Used by `copihue`: [docs/DESIGN_NATIVE.md](docs/DESIGN_NATIVE.md)

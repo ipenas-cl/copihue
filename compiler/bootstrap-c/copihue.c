@@ -18,7 +18,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.24"
+#define LANG_VERSION  "0.45.25"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -1257,6 +1257,30 @@ static int fn_sret_size(AstNode* fn) {
     return st && st->size > 0 ? st->size : 0;
 }
 
+// The alignment the destination asks for: a struct's own; an enum or a slice is qwords.
+static int fn_sret_align(AstNode* fn) {
+    StructType* st = enum_ret_allowed(fn) ? NULL : fn_ret_struct(fn);
+    return st ? st->align : 8;
+}
+
+// The address of fn taken at `at` (&f, f as a value, label_addr(f)). A function
+// that returns an enum, a struct or a slice writes it where its caller points rdi
+// (fn_sret); a call through a function pointer does not know that, passes its
+// first argument there, and the function writes through it (0.45.25, hallazgo
+// 105: `let f = &look; f(5);` wrote at address 5). Such an address is refused.
+static void check_fn_address(AstNode* at, AstNode* fn) {
+    char what[160];
+    if (!fn_sret(fn)) return;
+    if (enum_ret_allowed(fn)) snprintf(what, sizeof what, "the enum %s", fn->value);
+    else if (fn_ret_slice(fn)) snprintf(what, sizeof what, "a slice");
+    else snprintf(what, sizeof what, "the struct %s", fn->value);
+    diag_error(at->line, at->col,
+               "cannot take the address of '%s': it returns %s through a destination that only a call by name "
+               "passes, and a call through a function pointer would make it write where its first argument "
+               "points; call it by name, or take the address of a function that returns a number or fills a "
+               "pointer it gets", fn->name, what);
+}
+
 // x86 scale is only 1, 2, 4 or 8. A larger power of two is shl at hosted
 // -O2 (emit_scale_reg). Anything else stays imul.
 static int scale_ok(int elem) {
@@ -1423,10 +1447,22 @@ int symtab_add(SymbolTable* st, char* name, int size) {
     return -st->stack_size;
 }
 
-int symtab_add_struct(SymbolTable* st, char* name, char* type_name, int size_bytes) {
+// A new frame slot of size bytes for a value whose type is align-aligned; its
+// offset from rbp. The slot is whole qwords, so every slot after it stays
+// 8-aligned, and it starts 16-aligned from rbp when the type asks for 16 or more
+// (0.45.25, hallazgo 7: after a packed struct of 17 bytes an i64 sat at rbp-25,
+// where a lock xadd can split a cache line). rbp is 16-aligned when the function
+// is entered as System V calls it (rsp + 8 a multiple of 16).
+static int frame_slot(SymbolTable* st, int size, int align) {
+    st->stack_size = align_up(st->stack_size + align_up(size, 8), align >= 16 ? 16 : 8);
+    return -st->stack_size;
+}
+
+// A struct or enum local, or the copy of a parameter, in a frame_slot.
+int symtab_add_struct(SymbolTable* st, char* name, char* type_name, int size_bytes, int align) {
     st->count++;
     st->symbols = safe_realloc(st->symbols, sizeof(Symbol) * st->count);
-    st->stack_size += size_bytes;
+    frame_slot(st, size_bytes, align);
     st->symbols[st->count - 1].name = strdup(name);
     st->symbols[st->count - 1].offset = -st->stack_size;
     st->symbols[st->count - 1].size = size_bytes;
@@ -3701,10 +3737,11 @@ AstNode* parse_primary(Parser* p) {
                 if (qual && !cd->pub && !same_mod(cd->mod, g_file_mod))
                     diag_error(t.line, t.col, "constant '%s::%.*s' is private to its module", qual,
                                (int)(t.len - strlen(qual) - 2), t.s + strlen(qual) + 2);
-                if ((!g_no_eq && check_tok(p, T_EQ)) || check_tok(p, T_PLUSEQ) ||
-                    check_tok(p, T_MINUSEQ) || check_tok(p, T_STAREQ) || check_tok(p, T_SLASHEQ) ||
-                    check_tok(p, T_MODEQ) || check_tok(p, T_PLUSPLUS) || check_tok(p, T_MINUSMINUS))
-                {
+                AstNode* use;
+                int assigned = (!g_no_eq && check_tok(p, T_EQ)) || check_tok(p, T_PLUSEQ) ||
+                               check_tok(p, T_MINUSEQ) || check_tok(p, T_STAREQ) || check_tok(p, T_SLASHEQ) ||
+                               check_tok(p, T_MODEQ) || check_tok(p, T_PLUSPLUS) || check_tok(p, T_MINUSMINUS);
+                if (assigned) {
                     // Report it and read the rest of the statement, so one mistake is one error.
                     int incdec = check_tok(p, T_PLUSPLUS) || check_tok(p, T_MINUSMINUS);
                     diag_error(t.line, t.col, "cannot assign to a constant");
@@ -3712,7 +3749,9 @@ AstNode* parse_primary(Parser* p) {
                     if (!incdec) parse_expr(p);
                 }
                 free(qual);
-                return const_use(cd, t);
+                use = const_use(cd, t);
+                if (assigned) use->flags |= AF_BAD;
+                return use;
             }
         }
         // `<...>` is a type-argument list only when a real `>` closes it and
@@ -3813,11 +3852,13 @@ AstNode* parse_primary(Parser* p) {
             // `x = v` assigns x only where an expression begins. After an operator
             // (`-x = v`, `a + b = v`, `&x = v`) the target would be the operator's
             // result, and x would be assigned in silence.
-            if (start_pos != g_expr_start)
+            int after_op = start_pos != g_expr_start;
+            if (after_op)
                 diag_error(t.line, t.col,
                            "the assignment target is not assignable: the result of an operator expression");
             advance_tok(p);
             AstNode* assign = ast_new(AST_ASSIGN);
+            if (after_op) assign->flags |= AF_BAD;
             assign->name = strndup(t.s, t.len);
             assign->qual = qual;
             ast_add(assign, parse_expr(p));
@@ -8775,7 +8816,7 @@ static int arith_can_wrap(Codegen* cg, AstNode* e) {
 
 static void append_place(AstNode* n, char* buf, int len);
 
-// The source text of an arithmetic expression, for a message: `(a + b) / 2`. A
+// The source text of an expression, for a message: `(a + b) / 2`, `x == 1`. A
 // nested operator is in parentheses unless it is the left operand of one of the
 // same kind. With to_i64, the first operand that is not a number gets ` as i64`.
 static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n, int* cap);
@@ -8786,21 +8827,29 @@ static AstNode* as_written(AstNode* e) {
     return e;
 }
 
+// An operator with two operands that a message spells between them: arithmetic,
+// a comparison, && and ||.
+static int is_binary_text(AstNode* e) {
+    return e && e->op && e->child_count == 2 &&
+           (e->type == AST_BINOP || e->type == AST_COMPARE || e->type == AST_LOGICAL);
+}
+
 static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
     e = as_written(e);
-    if (is_arith_node(e)) {
+    if (e && e->type == AST_UNARY && e->op && e->child_count == 1) {
         AstNode* l = as_written(e->children[0]);
-        AstNode* r = e->type == AST_UNARY ? NULL : as_written(e->children[1]);
-        if (e->type == AST_UNARY) {
-            buf_add(s, n, cap, e->op);
-            append_operand(l, l && l->type == AST_BINOP, to_i64, s, n, cap);
-            return;
-        }
-        append_operand(l, l && l->type == AST_BINOP && l->op && strcmp(l->op, e->op), to_i64, s, n, cap);
+        buf_add(s, n, cap, e->op);
+        append_operand(l, is_binary_text(l), to_i64, s, n, cap);
+        return;
+    }
+    if (is_binary_text(e)) {
+        AstNode* l = as_written(e->children[0]);
+        AstNode* r = as_written(e->children[1]);
+        append_operand(l, is_binary_text(l) && strcmp(l->op, e->op), to_i64, s, n, cap);
         buf_add(s, n, cap, " ");
         buf_add(s, n, cap, e->op);
         buf_add(s, n, cap, " ");
-        append_operand(r, r && r->type == AST_BINOP, to_i64, s, n, cap);
+        append_operand(r, is_binary_text(r), to_i64, s, n, cap);
         return;
     }
     if (e && e->type == AST_CAST && e->child_count == 1 && e->value) {
@@ -9244,9 +9293,9 @@ static void emit_sret_rax(Codegen* cg, int kind, int off, int extra, const char*
 
 // rdi is the caller's slot. The first five real arguments use rsi..r9.
 // The sixth is the first stack slot. Nested calls allocate their own slot:
-// the destination is cleared before arguments run. `size` is the bytes of the
-// enum, struct, or slice; a temporary is rounded up to whole slots.
-static void gen_sret_call(Codegen* cg, AstNode* n, int size) {
+// the destination is cleared before arguments run. fn returns the enum, struct
+// or slice; a temporary for it is a frame_slot.
+static void gen_sret_call(Codegen* cg, AstNode* n, AstNode* fn) {
     static const char* sregs[] = {"rsi", "rdx", "rcx", "r8", "r9"};
     int argc = n ? n->child_count : 0;
     int kind = g_enum_dst_kind;
@@ -9259,13 +9308,12 @@ static void gen_sret_call(Codegen* cg, AstNode* n, int size) {
     g_enum_dst_name[0] = 0;
     if (argc > 16) argc = 16;
     if (kind == 0) {
-        int sz = size > 0 ? (size + 7) & ~7 : 8;
+        int size = fn_sret_size(fn);
         if (!cg || !cg->symtab) {
             emit(cg, "    xor rax, rax\n");
             return;
         }
-        cg->symtab->stack_size += sz;
-        off = -cg->symtab->stack_size;
+        off = frame_slot(cg->symtab, size > 0 ? size : 8, fn_sret_align(fn));
         kind = 1;
     }
     if (argc <= 5) {
@@ -10669,6 +10717,21 @@ static void refuse_syscall_fn_call(AstNode* n, AstNode* fn) {
                                               : "its value with syscall(nr, ...)");
 }
 
+static void place_text(AstNode* n, char* buf, int len);
+
+// A call that is the whole statement and returns an enum drops a decision (R3:
+// every enum since 0.45.25, an Ok/Err one since 0.45.17). The call is named as
+// the source writes it (k.get, not the impl's symbol); `?` is offered only for
+// the shape it takes.
+static void refuse_dropped_enum(AstNode* n, AstNode* fn) {
+    char call[160];
+    int name_len = (int)strcspn(n->name, "$");
+    place_text(n, call, sizeof call);
+    diag_error(n->line, n->col,
+               "the result of '%.*s' is discarded; match it%s, or write 'let _ = %s;' to drop it on purpose",
+               name_len, n->name, result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "", call);
+}
+
 static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     if (!monomorphize_call(cg, n)) {
         emit(cg, "    xor rax, rax\n");
@@ -10756,10 +10819,8 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
             }
             if (fn && (fn->flags & AF_OWN) && g_stmt_expr == n)
                 diag_error(n->line, n->col, "an owning pointer must be moved into 'own *T'");
-            if (g_stmt_expr == n && g_let_discard != n && !(fn->is_pointer & 1) && fn->value &&
-                result_shaped(enum_lookup(fn->value)))
-                diag_error(n->line, n->col, "the result of '%s' is discarded; match it, use '?', "
-                           "or write 'let _ = %s(...);' to drop it on purpose", n->name, n->name);
+            if (g_stmt_expr == n && g_let_discard != n && enum_ret_allowed(fn))
+                refuse_dropped_enum(n, fn);
         }
     }
     if (call_is_ms64(cg, n, indirect)) {
@@ -10769,7 +10830,7 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     if (!indirect) {
         AstNode* fnr = find_func(cg, n->name);
         if (fnr && fn_sret(fnr)) {
-            gen_sret_call(cg, n, fn_sret_size(fnr));
+            gen_sret_call(cg, n, fnr);
             return;
         }
     } else if (g_enum_dst_kind) {
@@ -11039,8 +11100,10 @@ static int gen_label_addr(Codegen* cg, AstNode* n) {
         return 1;
     }
     const char* name = n->children[0]->name;
-    if (!is_code_label(cg, name) && !find_func(cg, name) && !is_data_name(cg, name))
+    AstNode* fn = is_code_label(cg, name) ? NULL : find_func(cg, name);
+    if (!is_code_label(cg, name) && !fn && !is_data_name(cg, name))
         diag_error(n->line, n->col, "unknown label '%s'", name);
+    if (fn) check_fn_address(n->children[0], fn);
     emit(cg, "    lea rax, [%s]\n", target_nasm(cg, n->children[0]));
     return 1;
 }
@@ -12343,8 +12406,6 @@ static void emit_index_check(Codegen* cg, const char* reg, AstNode* ix, int coun
     else emit_bounds_check(cg, reg, count);
 }
 
-static void place_text(AstNode* n, char* buf, int len);
-
 // A constant index of arr, a [elem; n] array field (0.45.4), global array
 // (0.45.6) or local array (a store, 0.45.7; a read and &a[k], 0.45.8), is in
 // [0, n); an error that gives the valid range if not, also in unsafe and
@@ -13538,6 +13599,7 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
 
     if (var->type == AST_IDENT) {
         Symbol* hw = var->name ? symtab_lookup_symbol(cg->symtab, var->name) : NULL;
+        AstNode* fn;
         if (hw && (hw->is_vec || hw->drop_kind)) {
             diag_error(var->line, var->col, hw->is_vec
                        ? "a vec has no address" : "an owning pointer has no address");
@@ -13567,8 +13629,9 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, var->name);
             if (gvar) {
                 emit(cg, "    lea rax, [%s]\n", gvar->name);
-            } else if (find_func(cg, var->name)) {
+            } else if ((fn = find_func(cg, var->name))) {
                 // Address of a function, for an IDT gate or a syscall table.
+                check_fn_address(var, fn);
                 emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
             } else if (is_data_name(cg, var->name)) {
                 // `data gdtr` is a label, not a `let`. bits 16/32 cannot `lea rax`.
@@ -14128,17 +14191,10 @@ static void gen_struct_literal_at(Codegen* cg, AstNode* n, int base) {
     store_literal_fields(cg, n, base);
 }
 
-// A new slot of `size` bytes in this frame, rounded to whole qwords.
-static int frame_temp(Codegen* cg, int size) {
-    int sz = size > 0 ? (size + 7) & ~7 : 8;
-    cg->symtab->stack_size += sz;
-    return -cg->symtab->stack_size;
-}
-
-// A struct literal built in a new temporary of this frame, its address in rax:
-// an argument, a returned value, a literal anywhere else.
-static void gen_struct_literal_temp(Codegen* cg, AstNode* n, int size) {
-    int off = frame_temp(cg, size);
+// A struct literal of type st built in a new temporary of this frame, its
+// address in rax: an argument, a returned value, a literal anywhere else.
+static void gen_struct_literal_temp(Codegen* cg, AstNode* n, StructType* st) {
+    int off = frame_slot(cg->symtab, st->size > 0 ? st->size : 8, st->align);
     gen_struct_literal_at(cg, n, off);
     emit(cg, "    lea rax, [rbp%+d]\n", off);
 }
@@ -14170,7 +14226,7 @@ static void gen_struct_literal_addr(Codegen* cg, AstNode* addr) {
         return;
     }
     emit(cg, "    ; &struct literal %s\n", name);
-    gen_struct_literal_temp(cg, lit, st->size);
+    gen_struct_literal_temp(cg, lit, st);
 }
 
 // The fields a struct literal names, stored over bytes already zeroed. A
@@ -14641,7 +14697,7 @@ static int gen_struct_value_addr(Codegen* cg, AstNode* n) {
         StructType* st = literal_temp_type(cg, n);
         if (!st) return 0;
         emit(cg, "    ; struct literal %s\n", n->struct_type);
-        gen_struct_literal_temp(cg, n, st->size);
+        gen_struct_literal_temp(cg, n, st);
         return 1;
     }
     if (n && n->type == AST_DEREF && n->child_count == 1) {
@@ -14689,10 +14745,12 @@ static void append_place(AstNode* n, char* buf, int len) {
     if ((n->type == AST_IDENT && n->name) || (n->type == AST_NUMBER && n->value)) {
         append_text(buf, len, n->type == AST_IDENT ? n->name : n->value);
     } else if (n->type == AST_INDEX && n->child_count >= 2) {
+        char* index = expr_text(n->children[1], 0);
         append_place(n->children[0], buf, len);
         append_text(buf, len, "[");
-        append_place(n->children[1], buf, len);
+        append_text(buf, len, index);
         append_text(buf, len, "]");
+        free(index);
     } else if (n->type == AST_FIELD_ACCESS && n->child_count == 1) {
         append_receiver(n->children[0], buf, len);
         append_text(buf, len, n->name);
@@ -14709,6 +14767,8 @@ static void append_place(AstNode* n, char* buf, int len) {
     } else if (n->type == AST_STRUCT_LITERAL && n->struct_type) {
         append_text(buf, len, n->struct_type);
         append_text(buf, len, " { ... }");
+    } else if (n->type == AST_STRING || n->type == AST_ARRAY_LITERAL) {
+        append_text(buf, len, n->type == AST_STRING ? "\"...\"" : "[...]");
     } else {
         append_text(buf, len, "this expression");
     }
@@ -15068,7 +15128,7 @@ static int refuse_untyped_struct_let(Codegen* cg, AstNode* n) {
     short_place_text(n->children[0], shown, sizeof shown);
     diag_error(n->line, n->col, "'%s' needs a type: the value is a struct %s; write 'let %s: %s = %s;'",
                n->name, st->name, n->name, st->name, shown);
-    symtab_add_struct(cg->symtab, n->name, st->name, st->size);
+    symtab_add_struct(cg->symtab, n->name, st->name, st->size, st->align);
     n->flags |= AF_BAD;
     return 1;
 }
@@ -16759,8 +16819,7 @@ static void fill_then_copy(Codegen* cg, EnumType* e, Variant* v, AstNode* src, E
     }
     sz = e->size > 0 ? e->size : 8;
     if (!cg->symtab) return;
-    cg->symtab->stack_size += sz;
-    off = -cg->symtab->stack_size;
+    off = frame_slot(cg->symtab, sz, 8);
     fill_variant(cg, e, v, src, off);
     enum_loc_rbp(&tmp, off);
     copy_enum_loc(cg, dst, &tmp, sz);
@@ -16902,7 +16961,7 @@ static void gen_struct_return(Codegen* cg, AstNode* src, StructType* st) {
             return;
         }
         if (!cg->symtab) return;
-        gen_struct_literal_temp(cg, src, sz);
+        gen_struct_literal_temp(cg, src, st);
     } else if (src->type == AST_DEREF && src->child_count == 1) {
         VTy p = expr_ty(cg, src->children[0]);
         if (p.kind != VK_PTR || strcmp(after_star(p.disp), st->name)) {
@@ -17147,8 +17206,7 @@ static int gen_enum_arg(Codegen* cg, AstNode* a) {
         emit(cg, "    xor rax, rax\n");
         return 1;
     }
-    cg->symtab->stack_size += e->size > 0 ? e->size : 8;
-    off = -cg->symtab->stack_size;
+    off = frame_slot(cg->symtab, e->size > 0 ? e->size : 8, 8);
     fill_variant(cg, e, v, a, off);
     emit(cg, "    lea rax, [rbp%+d]\n", off);
     return 1;
@@ -17196,7 +17254,7 @@ static int try_enum_let(Codegen* cg, AstNode* n) {
         diag_error(n->line, n->col, "an enum local needs a value");
         return 1;
     }
-    symtab_add_struct(cg->symtab, n->name, e->name, e->size > 0 ? e->size : 8);
+    symtab_add_struct(cg->symtab, n->name, e->name, e->size > 0 ? e->size : 8, 8);
     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
     gen_enum_store(cg, &cg->symtab->symbols[cg->symtab->count - 1], n->children[0]);
     return 1;
@@ -17679,6 +17737,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     else emit(cg, "    xor rax, rax\n");
                 } else if (is_data_name(cg, n->name) || find_func(cg, n->name)) {
                     const char* sym = target_nasm(cg, n);
+                    AstNode* named_fn = find_func(cg, n->name);
+                    if (named_fn) check_fn_address(n, named_fn);
                     if (legacy_bits()) emit(cg, "    mov eax, %s\n", sym);
                     else emit_sym_addr(cg, "rax", sym);
                 } else if (n->qual && enum_lookup(n->qual)) {
@@ -18034,7 +18094,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 return;
             }
             emit(cg, "    ; struct literal %s\n", n->struct_type);
-            gen_struct_literal_temp(cg, n, lst->size);
+            gen_struct_literal_temp(cg, n, lst);
             return;
         }
         emit(cg, "    ; struct literal %s\n", n->struct_type);
@@ -21757,9 +21817,10 @@ static void gen_discard(Codegen* cg, AstNode* e) {
 }
 
 // An expression other than a call or an assignment standing as a statement
-// (`bump(&x) + 1;`, `-f();`, `a[f()];`, `x;`). Its value is dropped and its
-// operands are evaluated, as in `let _ = e;` (hallazgo 84: before 0.45.18
-// nothing of it was generated, not even its calls).
+// (`bump(&x) + 1;`, `-f();`, `a[f()];`, `x;`). Its value would be dropped: an
+// error since 0.45.25 (refuse_dropped_value). It is still generated as
+// `let _ = e;`, so what else is wrong in it is reported too (hallazgo 84: before
+// 0.45.18 nothing of it was generated, not even its calls).
 static int drops_value(const AstNode* n) {
     switch (n->type) {
     case AST_IDENT: case AST_NUMBER: case AST_STRING: case AST_BINOP: case AST_COMPARE:
@@ -21769,6 +21830,52 @@ static int drops_value(const AstNode* n) {
     default:
         return 0;
     }
+}
+
+// 1 if a node of e carries AF_BAD: its error is already reported.
+static int holds_bad(const AstNode* e) {
+    if (!e) return 0;
+    if (e->flags & AF_BAD) return 1;
+    for (int i = 0; i < e->child_count; i++)
+        if (holds_bad(e->children[i])) return 1;
+    return 0;
+}
+
+// A statement that drops_value only computes a value, and almost always meant
+// something else: `x == 1;` for `x = 1;`, a for step `i + 1` for `i = i + 1`
+// (hallazgo 86; an error since 0.45.25). With a place on the left the message
+// offers that assignment; `let _ = e;` always drops the value on purpose. Not
+// reported over an error the parser gave in it (`-a = 5;`, `A = 6;` for a const).
+static void refuse_dropped_value(AstNode* n) {
+    AstNode* at = expr_start(n);
+    AstNode* lhs = n->child_count == 2 ? n->children[0] : NULL;
+    int place = lhs && (lhs->type == AST_IDENT || lhs->type == AST_INDEX ||
+                        lhs->type == AST_FIELD_ACCESS || lhs->type == AST_DEREF);
+    int compares = n->type == AST_COMPARE && !strcmp(n->op, "==");
+    char *text, *l;
+    if (holds_bad(n)) return;
+    text = expr_text(n, 0);
+    if (!place || (!compares && n->type != AST_BINOP)) {
+        diag_error(at->line, at->col,
+                   "the value of '%s' is computed and dropped; store it or test it, or write 'let _ = %s;' "
+                   "to drop it on purpose", text, text);
+        free(text);
+        return;
+    }
+    l = expr_text(lhs, 0);
+    if (compares) {
+        char* r = expr_text(n->children[1], 0);
+        diag_error(at->line, at->col,
+                   "'%s' compares and drops the result; to assign, write '%s = %s;', or write 'let _ = %s;' "
+                   "to drop it on purpose", text, l, r, text);
+        free(r);
+    } else {
+        diag_error(at->line, at->col,
+                   "'%s' computes a value and drops it; to update %s, write '%s = %s;', or write 'let _ = %s;' "
+                   "to drop it on purpose", text, l, l, text, text);
+    }
+    free(l);
+    free(text);
 }
 
 // `return (a, b)` and `-> (i64, i64)` go together (0.45.24): a function that
@@ -22069,7 +22176,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                     return;
                 }
                 emit(cg, "    ; Struct local: %s: %s (%d bytes)\n", n->name, n->struct_type, st->size);
-                symtab_add_struct(cg->symtab, n->name, n->struct_type, st->size);
+                symtab_add_struct(cg->symtab, n->name, n->struct_type, st->size, st->align);
 
                 if (n->child_count > 0) {
                     // A call or a literal of this struct is built in the local
@@ -22099,7 +22206,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 type_name = n->children[0]->struct_type;
                 StructType* st = typetab_lookup(cg->types, type_name);
                 if (st) {
-                    symtab_add_struct(cg->symtab, n->name, type_name, st->size);
+                    symtab_add_struct(cg->symtab, n->name, type_name, st->size, st->align);
                     g_lit_let = 1;
                     gen_expr(cg, n->children[0]);
                     g_lit_let = 0;
@@ -22111,7 +22218,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
                 StructType* cs = call_return_struct(cg, n->children[0]);
                 if (cs) {
                     emit(cg, "    ; Struct local: %s: %s (%d bytes)\n", n->name, cs->name, cs->size);
-                    symtab_add_struct(cg->symtab, n->name, cs->name, cs->size);
+                    symtab_add_struct(cg->symtab, n->name, cs->name, cs->size, cs->align);
                     cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
                     gen_struct_call_into(cg, n->children[0],
                                          cg->symtab->symbols[cg->symtab->count - 1].offset);
@@ -22438,6 +22545,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         gen_expr(cg, n);
         g_stmt_expr = prev_stmt;
     } else if (drops_value(n)) {
+        refuse_dropped_value(n);
         gen_discard(cg, n);
     }
 }
@@ -22507,7 +22615,7 @@ static void bind_param(Codegen* cg, AstNode* par, const char* src_reg, int stack
             diag_error(par->line, par->col, "an enum is a 64-bit value");
             return;
         }
-        off = symtab_add_struct(cg->symtab, par->name, par->value, sz);
+        off = symtab_add_struct(cg->symtab, par->name, par->value, sz, 8);
         cg->symtab->symbols[cg->symtab->count - 1].reg = -1;
         if (from_stack) {
             emit(cg, "    mov rbx, [rbp+%d]\n", stack_disp);
@@ -22519,7 +22627,7 @@ static void bind_param(Codegen* cg, AstNode* par, const char* src_reg, int stack
     } else if (par->value && typetab_lookup(cg->types, par->value)) {
         StructType* stt = typetab_lookup(cg->types, par->value);
         int sz = stt->size > 0 ? stt->size : 8;
-        off = symtab_add_struct(cg->symtab, par->name, par->value, sz);
+        off = symtab_add_struct(cg->symtab, par->name, par->value, sz, stt->align);
         if (from_stack) {
             emit(cg, "    mov rbx, [rbp+%d]\n", stack_disp);
             emit_copy_param(cg, "rbx", off, sz);
@@ -26571,6 +26679,13 @@ void gen_func(Codegen* cg, AstNode* n) {
         emit(cg, "    xor rax, rax\n");
         emit(cg, ".Lret_%s:\n", g_fn_name);
         emit(cg, "    leave\n");
+        // Ring 3 gets rax (and rdx from -> (i64, i64)); rcx, r11 and rsp are its own,
+        // and the body keeps rbp and r12-r15. The other registers held what the body
+        // left (its arguments, the address of a local of the syscall stack): cleared
+        // (0.45.25, hallazgo 104).
+        emit(cg, "    xor ebx, ebx\n    xor esi, esi\n    xor edi, edi\n");
+        emit(cg, "    xor r8d, r8d\n    xor r9d, r9d\n    xor r10d, r10d\n");
+        if (!(n->flags & AF_PAIR)) emit(cg, "    xor edx, edx\n");
         if (param_count >= 7) {
             // Spacer and a6 sit above the saved r11. Drop them without
             // popping into rax: rax is the value sysret returns to ring 3.

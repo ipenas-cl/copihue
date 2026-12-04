@@ -1,0 +1,22 @@
+tests/errors/memfix_fn_addr_sret.lap:23:14: error: cannot take the address of 'look': it returns the enum Color through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+     23 |     let f = &look;
+        |              ^
+tests/errors/memfix_fn_addr_sret.lap:25:14: error: cannot take the address of 'mkp': it returns the struct P through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+     25 |     let g = &mkp;
+        |              ^
+tests/errors/memfix_fn_addr_sret.lap:26:14: error: cannot take the address of 'name': it returns a slice through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+     26 |     let h = &name;
+        |              ^
+tests/errors/memfix_fn_addr_sret.lap:27:20: error: cannot take the address of 'look': it returns the enum Color through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+     27 |     let r = apply(&look, 5);
+        |                    ^
+tests/errors/memfix_fn_addr_sret.lap:29:13: error: cannot take the address of 'mkp': it returns the struct P through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+     29 |     t[0] = &mkp;
+        |             ^
+tests/errors/memfix_fn_addr_sret.lap:30:13: error: cannot take the address of 'look': it returns the enum Color through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+     30 |     let b = look;
+        |             ^
+tests/errors/memfix_fn_addr_sret.lap:31:24: error: cannot take the address of 'name': it returns a slice through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+     31 |     let l = label_addr(name);
+        |                        ^
+7 errors, compilation failed

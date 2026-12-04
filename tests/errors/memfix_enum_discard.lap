@@ -1,0 +1,49 @@
+// A call that is the whole statement and returns any enum is an error (0.45.25, DESIGN_SECURITY R3,
+// option (b)): an enum result is a decision, and dropping it is written `let _ = f(...);`. Before,
+// only an enum with Ok(T) and Err(E) was refused; 0.45.24 compiled every call below but the last
+// two, and named those two by their symbols (chk$Chk$i64, gen<i64>). Each message names the call as
+// it is written and offers '?' only for the Ok/Err shape.
+enum Color { Red, Green, Blue }
+enum Shape { Dot(i64), Box(i64, i64) }
+enum Option<T> { None, Some(T) }
+enum Result<T, E> { Ok(T), Err(E) }
+
+fn look(n: i64) -> Color {
+    if (n > 3) { return Color::Red; }
+    return Color::Blue;
+}
+
+fn mk(n: i64) -> Shape { return Shape::Dot(n); }
+
+fn find(n: i64) -> Option<i64> {
+    if (n > 0) { return Option<i64>::Some(n); }
+    return Option<i64>::None;
+}
+
+fn wrap<T>(v: T) -> Option<T> { return Option<T>::Some(v); }
+
+fn gen<T>(v: T) -> Result<T, i64> { return Result<T, i64>::Ok(v); }
+
+trait Get { fn get(a: Self) -> Color }
+impl Get for i64 { fn get(a: Self) -> Color { return Color::Green; } }
+
+trait Chk { fn chk(a: Self) -> Result<i64, i64> }
+impl Chk for i64 { fn chk(a: Self) -> Result<i64, i64> { return Result<i64, i64>::Ok(a); } }
+
+fn run(n: i64) -> i64 {
+    look(n);
+    mk(n);
+    find(n);
+    wrap(n);
+    n.get();
+    (look(n));
+    if (n > 1) { look(n); }
+    for (let i: i64 = 0; i < n; i = i + 1) { mk(i); }
+    n.chk();
+    gen(n);
+    return n;
+}
+
+fn main() -> i32 {
+    return 0;
+}

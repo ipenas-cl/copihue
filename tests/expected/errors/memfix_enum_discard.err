@@ -1,0 +1,31 @@
+tests/errors/memfix_enum_discard.lap:34:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+     34 |     look(n);
+        |     ^
+tests/errors/memfix_enum_discard.lap:35:5: error: the result of 'mk' is discarded; match it, or write 'let _ = mk(...);' to drop it on purpose
+     35 |     mk(n);
+        |     ^
+tests/errors/memfix_enum_discard.lap:36:5: error: the result of 'find' is discarded; match it, or write 'let _ = find(...);' to drop it on purpose
+     36 |     find(n);
+        |     ^
+tests/errors/memfix_enum_discard.lap:37:5: error: the result of 'wrap' is discarded; match it, or write 'let _ = wrap(...);' to drop it on purpose
+     37 |     wrap(n);
+        |     ^
+tests/errors/memfix_enum_discard.lap:38:7: error: the result of 'get' is discarded; match it, or write 'let _ = n.get(...);' to drop it on purpose
+     38 |     n.get();
+        |       ^
+tests/errors/memfix_enum_discard.lap:39:6: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+     39 |     (look(n));
+        |      ^
+tests/errors/memfix_enum_discard.lap:40:18: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+     40 |     if (n > 1) { look(n); }
+        |                  ^
+tests/errors/memfix_enum_discard.lap:41:46: error: the result of 'mk' is discarded; match it, or write 'let _ = mk(...);' to drop it on purpose
+     41 |     for (let i: i64 = 0; i < n; i = i + 1) { mk(i); }
+        |                                              ^
+tests/errors/memfix_enum_discard.lap:42:7: error: the result of 'chk' is discarded; match it, use '?', or write 'let _ = n.chk(...);' to drop it on purpose
+     42 |     n.chk();
+        |       ^
+tests/errors/memfix_enum_discard.lap:43:5: error: the result of 'gen' is discarded; match it, use '?', or write 'let _ = gen(...);' to drop it on purpose
+     43 |     gen(n);
+        |     ^
+10 errors, compilation failed

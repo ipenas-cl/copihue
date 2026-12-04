@@ -1,9 +1,9 @@
-// Flat kernel at 0x8000 for QEMU (0.45.18), with and without --checked: a statement that is an
-// expression other than a call or an assignment evaluates its operands, its calls included, as
-// `let _ = e;` does. Each statement below calls bump(&n), which adds 1 to n, or step(k), which
-// appends k to the digits of trail, so the order of the calls shows. With 0.45.17 none of these
-// calls was generated (FAIL01). COM1 says MEMOK, or FAIL and the number of the first check that
-// failed.
+// Flat kernel at 0x8000 for QEMU (0.45.18), with and without --checked: `let _ = e;` evaluates the
+// operands of e, its calls included. Each statement below calls bump(&n), which adds 1 to n, or
+// step(k), which appends k to the digits of trail, so the order of the calls shows. Until 0.45.24
+// each was the bare statement `e;`, evaluated the same way; since 0.45.25 that is an error
+// (hallazgo 86). With 0.45.17 none of these calls was generated (FAIL01). COM1 says MEMOK, or FAIL
+// and the number of the first check that failed.
 
 struct P { x: i64, y: i64 }
 
@@ -65,37 +65,37 @@ fn forms() -> i64 {
     let n: i64 = 0;
     let a: [i64; 4];
     let s: P = P { x: 1, y: 2 };
-    bump(&n) + 1;
+    let _ = bump(&n) + 1;
     check(1, n == 1);
-    -bump(&n);
+    let _ = -bump(&n);
     check(2, n == 2);
-    !bump(&n);
+    let _ = !bump(&n);
     check(3, n == 3);
-    ~bump(&n);
-    bump(&n) == 1;
+    let _ = ~bump(&n);
+    let _ = bump(&n) == 1;
     check(4, n == 5);
-    bump(&n) > 0 && bump(&n) > 0;
+    let _ = bump(&n) > 0 && bump(&n) > 0;
     check(5, n == 7);
-    a[bump(&n) - 8];
-    ga[bump(&n) - 8];
+    let _ = a[bump(&n) - 8];
+    let _ = ga[bump(&n) - 8];
     check(6, n == 9);
-    *bump_ptr(&n);
-    &a[bump(&n) - 10];
+    let _ = *bump_ptr(&n);
+    let _ = &a[bump(&n) - 10];
     check(7, n == 11);
-    bump(&n) as u8;
-    bump_p(&n).x;
+    let _ = bump(&n) as u8;
+    let _ = bump_p(&n).x;
     check(8, n == 13);
-    P { x: bump(&n), y: s.y };
+    let _ = P { x: bump(&n), y: s.y };
     check(9, n == 14);
-    bump(&n) * (bump(&n) + 2);
+    let _ = bump(&n) * (bump(&n) + 2);
     check(10, n == 16);
-    step(1) + step(2) * step(3);
+    let _ = step(1) + step(2) * step(3);
     check(11, trail == 123);
-    0 - step(4) - step(5);
+    let _ = 0 - step(4) - step(5);
     check(12, trail == 12345);
-    n;
-    s.x;
-    5;
+    let _ = n;
+    let _ = s.x;
+    let _ = 5;
     check(13, n == 16 && s.x == 1);
     return 0;
 }

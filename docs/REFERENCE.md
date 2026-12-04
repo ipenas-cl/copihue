@@ -234,7 +234,7 @@ The tag is an `i64` at offset 0. Tags are the source order, starting at 0; a dup
 
 A parameter `o: Option` is passed by address and copied, the same way a struct is. The callee's assignment does not change the caller. Passing the same enum twice is another copy, not a move. `take(Option::Some(7))` fills a temporary of that size and passes its address. A global, a field, and a call that returns the enum do the same: the call writes a temporary, then that address is the argument. Using the enum as a scalar is `an enum is not a scalar; match it`. Indexing it is `cannot index 'o'; match it`.
 
-`fn make(n: i64) -> Option` returns the enum through a hidden caller pointer in `rdi`, not through `rax:rdx`. `Color` is 8 bytes, `Option` is 16, and `Pair` is 24, so one ABI covers every size. The callee stores `rdi` in an anonymous frame slot and writes the bytes through that pointer. After the drops, `rax` holds the address. The caller reads the slot. Real parameters shift: the first five use `rsi`, `rdx`, `rcx`, `r8`, and `r9`, and the sixth is at `[rbp+16]`. `make(4)` therefore sees `4` in `rsi`. `let x = give()` sets the destination to `x`. `return give()` forwards the caller's hidden pointer. A discarded `give();` allocates a temporary; since 0.45.17 a discarded enum with variants `Ok(T)` and `Err(E)` is an error, and `let _ = give();` drops one on purpose (see A discarded Result). A different enum is `expected Option, found Color`. `return o` from `-> i64` is still `an enum cannot be returned`, and the caret is on `return`. An indirect call is `an indirect call cannot return an enum`. `bits 16`, `bits 32`, `naked`, `interrupt fn`, and `syscall fn` cannot return an enum. Hosted, `--freestanding`, and `--flat` 64-bit functions can.
+`fn make(n: i64) -> Option` returns the enum through a hidden caller pointer in `rdi`, not through `rax:rdx`. `Color` is 8 bytes, `Option` is 16, and `Pair` is 24, so one ABI covers every size. The callee stores `rdi` in an anonymous frame slot and writes the bytes through that pointer. After the drops, `rax` holds the address. The caller reads the slot. Real parameters shift: the first five use `rsi`, `rdx`, `rcx`, `r8`, and `r9`, and the sixth is at `[rbp+16]`. `make(4)` therefore sees `4` in `rsi`. `let x = give()` sets the destination to `x`. `return give()` forwards the caller's hidden pointer. A discarded `give();` is an error (an enum with variants `Ok(T)` and `Err(E)` since 0.45.17, any enum since 0.45.25), and `let _ = give();` drops one on purpose, in a temporary (see A discarded enum). A different enum is `expected Option, found Color`. `return o` from `-> i64` is still `an enum cannot be returned`, and the caret is on `return`. An indirect call is `an indirect call cannot return an enum`, and since 0.45.25 the address of a function that returns an enum is an error (see Function pointers). `bits 16`, `bits 32`, `naked`, `interrupt fn`, and `syscall fn` cannot return an enum. Hosted, `--freestanding`, and `--flat` 64-bit functions can.
 
 `match e { Arm => expr, ... }` is an expression. The arm is an expression, or a block whose last statement is an expression. `e` is a local, a parameter, a global, or a field of enum type, including `p->field` when `p` points at a struct. `match Option::Some(1)`, `match give()`, and `match *p` of a pointer to the enum are `match needs a local enum`. `&o` is the address of the bytes; matching through that pointer is not supported. Each variant appears once (`variant 'Some' is already matched`). A variant of another enum is `variant 'Color::Red' is not in 'Option'`. One diagnostic names every missing variant, and the caret is on `match`: `match does not cover 'None', 'Other'`. The pattern's field count must match the variant (`variant 'Some' takes 1 field, not 0`). Bindings are new locals of that arm and may hide an outer name. Two bindings of the same name in one arm are `redeclaration of '...' in the same block`.
 
@@ -687,7 +687,7 @@ What `return` copies from: a local, a parameter, a global, a field (`b.p`), an e
 
 `return p` of a struct from a function that does not return that struct (`-> i64`, `-> *Point`) is `return value: expected i64, found Point; a struct is returned by value only from '-> Point'`: its address would be the frame that the return ends. A naked, `interrupt`, `syscall`, or `bits 16`/`bits 32` function cannot return a struct (`a struct cannot be returned from a naked, interrupt, syscall, or bits 16/32 function`), and an `ms64 fn` returns in `rax` (`an ms64 function returns an integer or a pointer, not a struct`). Hosted, `--freestanding` and `--flat` 64-bit code, `-c` objects and `--nasm` take the same text. Hosted `-O2` builds an `rbp` frame for such a function (it keeps `rdi`), as for an enum, and does not put the local that receives the value in a register.
 
-Not checked: a call through a function pointer to a function that returns a struct has no destination in `rdi` (the type of a function pointer does not say what it returns; the same holds for an enum). `let x: i64 = make()` is an error since 0.45.6 and `make() == make()` since 0.45.17 (see A struct is not a number).
+A call through a function pointer has no destination in `rdi` (the type of a function pointer does not say what it returns), so since 0.45.25 the address of a function that returns a struct, an enum or a slice is an error (see Function pointers; before, the call made the function write where its first argument pointed). `let x: i64 = make()` is an error since 0.45.6 and `make() == make()` since 0.45.17 (see A struct is not a number).
 
 ### Passing a struct
 
@@ -2252,7 +2252,30 @@ Not part of this: a global of an `enum` type cannot be initialized (it "starts a
 
 A field's `align(N)` replaces its natural alignment, including inside `packed struct`. The struct's alignment becomes the strictest of its fields and of `align(N)` on the struct itself. The size is rounded up to that alignment, so `sizeof` and `offsetof` count the padding. `struct Lines { align(64) a: u64, align(64) b: u64 }` is 128 bytes, with `b` at 64. `align(64) struct One { x: u64 }` is 64 bytes. A packed struct with no `align` stays contiguous.
 
-A global is placed with NASM `align` when it says `align(N)` or when its type's alignment is stricter than 8. In `.bss` the pad is `resb`. Two `align(64)` globals do not share a 64-byte line: their addresses differ by at least 64 and each is 0 mod 64. A local stays an 8-byte slot. `tests/lang/align64.lap` prints the offsets, the sizes, the gap, and the low 6 bits of the addresses.
+A global is placed with NASM `align` when it says `align(N)` or when its type's alignment is stricter than 8. In `.bss` the pad is `resb`. Two `align(64)` globals do not share a 64-byte line: their addresses differ by at least 64 and each is 0 mod 64. `tests/lang/align64.lap` prints the offsets, the sizes, the gap, and the low 6 bits of the addresses.
+
+A local is a frame slot below `rbp`. Since 0.45.25 every slot (a local, the copy of a struct parameter, a temporary for a struct literal or a call's result) is whole qwords, so every local is 8-aligned whatever comes before it, and the slot of a type that asks for `align(16)` or more starts 16-aligned from `rbp` (hallazgo 7 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7). Before, a struct took exactly its size: after a `packed struct` of 17 bytes the next `i64` was at `rbp-25`, where an atomic (`lock xadd`) could cross a cache line, a split lock, and an atomic load was not one access for another thread. `rbp` is 16-aligned when the function is entered as System V calls it (`rsp + 8` a multiple of 16): always in a hosted program, and in a kernel whose entry stack follows that rule (`tests/memfix/kernel_frame_align.lap` leaves `rsp` at `0x5FF8` before it jumps to `kmain`). A slot is not aligned beyond 16: a local of a type that asks for `align(64)` is 16-aligned (a global keeps 64). The size, the alignment and the field offsets of a struct do not change. `falign_ok.lap` prints `0`, `0` and `9`, each on its line (0.45.24 printed `7` and `7`: `cnt` was at `rbp-25`, `v` at `rbp-41`):
+
+```
+packed struct Rec { a: u8, b: u64, c: u64 }
+align(16) struct V { lo: u64, hi: u64 }
+
+fn main() -> i64 {
+    let r: Rec = Rec { a: 1, b: 2, c: 3 };
+    let cnt: u64 = 0;
+    let v: V = V { lo: 4, hi: 5 };
+    fetch_add(&cnt as *volatile u64, 1);
+    print_int((&cnt) as i64 & 7);       // 0
+    println("");
+    print_int((&v) as i64 & 15);        // 0
+    println("");
+    print_int(cnt as i64 + r.c as i64 + v.hi as i64);   // 9
+    println("");
+    return 0;
+}
+```
+
+There is no message: only frame offsets move. Tests: `tests/lang/frame_align.lap` and `tests/memfix/kernel_frame_align.lap` under QEMU (`FAIL01` with 0.45.24).
 
 In a `--flat` image (and so `--axe1` and `--axe2`) nasm counts `align N` from the start of the section, so before 0.44.3 an `align(4096) let` was aligned only relative to its section, and the section started wherever the previous one ended (4 bytes granularity for `.data`, right after the data for `.bss`): the let was on a multiple of 4096 in memory only when its section happened to start on one. Now, when a `--flat` program has an `align(N)` global (or a type stricter than 8) in `.data` or in `.bss`, the compiler starts that section on an `N` boundary too (`section .data align=N`, `section .bss align=N`), counted from the load address. The first aligned global of a section is therefore on a multiple of `N`, and so is every later one that asks for it. No hand padding is needed to get the `.bss` on a page of its own: make an `align(4096) let` the first uninitialized global.
 
@@ -2328,6 +2351,40 @@ set_gate(32, &timer);
 ```
 
 The address can be stored in an integer, a global, or an array element and called later. An indirect call does not check the argument count. Its arguments have no parameter type, so their arithmetic keeps the operands' width (a direct call takes the parameter's width since 0.45.13; see Type checking). `f((a + b) as i64)` still adds at the operands' width, because the cast comes after the sum; `f(a as i64 + b)` is the exact sum. Since 0.45.20 an indirect call does not take a frame address outside `main`, `_start` and a function that never returns: the function it runs is not known there (see Storing a pointer into the frame, A call through a function pointer).
+
+**The address of a function that returns an enum, a struct or a slice (0.45.25).** Such a function writes its result where its caller points `rdi` (see Enums, Returning a struct). An indirect call does not know that: it passes its first argument in `rdi`, and the function writes through it. 0.45.24 compiled `let f = &look; f(5);`, which wrote the enum at address 5; also `let f = look;`, `label_addr(look)`, `t[0] = &mkp;` and `apply(&look, 5)` with `fn apply(f: i64, n: i64) -> i64 { return f(n); }` (of 11 forms measured, with an enum, a struct and a slice, 10 compiled; the other was refused for another reason). Taking that address is an error now, by `&f`, by the name as a value and by `label_addr`. `fnaddr_ok.lap` prints `50`:
+
+```
+enum Look { Hit(i64), Miss }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Hit(n * 10); }
+    return Look::Miss;
+}
+
+fn look_n(n: i64) -> i64 {
+    let r = look(n);
+    return match r { Hit(x) => x, Miss => 0 };
+}
+
+fn main() -> i64 {
+    let f = &look_n;
+    print_int(f(5));             // 50
+    println("");
+    return 0;
+}
+```
+
+With `let f = &look; f(5);` (`fnaddr.lap`):
+
+```
+fnaddr.lap:9:14: error: cannot take the address of 'look': it returns the enum Look through a destination that only a call by name passes, and a call through a function pointer would make it write where its first argument points; call it by name, or take the address of a function that returns a number or fills a pointer it gets
+      9 |     let f = &look;
+        |              ^
+1 error, compilation failed
+```
+
+For a struct it says `the struct P`, for `str` or `[]T` `a slice`. Fix: call it by name, or wrap it in a function that returns a number (as `look_n`) or fills a pointer it gets. No program of this repository took such an address. Test: `tests/errors/memfix_fn_addr_sret.lap`.
 
 ### Microsoft x64 convention (`ms64`)
 
@@ -2423,7 +2480,7 @@ This is safe because the compiler, not the user, names `rsp` and `rbp`. In a fun
 
 `tests/lang/context.lap` runs this under Linux, at `-O0` and `-O2`: one resume lands on a label, then two tasks switch until both have continued, and a local kept across the switch is still 42. `tests/ctx` boots under QEMU. A `#PF` handler rewrites `rip` and `rsp`, an `int 0x80` handler switches to another stack, and `restore_context` comes back. COM1 shows `COPIHUE`.
 
-`syscall fn` is a `syscall` entry. Arguments arrive in the Linux convention and are presented to the body as ordinary parameters: `nr` from `rax`, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`. At most seven parameters. The prologue switches to the stack last stored by `set_syscall_stack(top)` (the top must be 16-byte aligned; the kernel sets this before any entry) and the epilogue returns with `o64 sysret`. NASM has no `sysretq` mnemonic; `o64 sysret` is REX.W SYSRET (encoding `48 0F 07`). It loads RIP from `rcx` and RFLAGS from `r11`, forces ring 3, and takes `CS`/`SS` from `STAR`. The value in `rax` is the return value. With seven parameters the epilogue drops the spacer and the seventh argument with `add rsp, 16` so that drop does not overwrite `rax`. The `syscall` instruction does not consult the TSS; `set_syscall_stack` is the stack switch. The compiler does not write `STAR`, `LSTAR`, `SFMASK`, or `EFER`; do that with `wrmsr`.
+`syscall fn` is a `syscall` entry. Arguments arrive in the Linux convention and are presented to the body as ordinary parameters: `nr` from `rax`, then `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`. At most seven parameters. The prologue switches to the stack last stored by `set_syscall_stack(top)` (the top must be 16-byte aligned; the kernel sets this before any entry) and the epilogue returns with `o64 sysret`. NASM has no `sysretq` mnemonic; `o64 sysret` is REX.W SYSRET (encoding `48 0F 07`). It loads RIP from `rcx` and RFLAGS from `r11`, forces ring 3, and takes `CS`/`SS` from `STAR`. The value in `rax` is the return value. With seven parameters the epilogue drops the spacer and the seventh argument with `add rsp, 16` so that drop does not overwrite `rax`. Since 0.45.25 the epilogue clears `rbx`, `rsi`, `rdi`, `r8`, `r9`, `r10` and `rdx` (not for a function of two values) before `sysret` (hallazgo 104): before, ring 3 got what the body left there, its arguments and the address of a local of the syscall stack (measured under QEMU with 0.45.24: `0x3333` in `rdx`, `0x2222` in `rsi`, `0x1111` in `rdi`, `0x5555` in `r8`, `0x6666` in `r9` and `rbx` after a body that called `six(0x1111, ..., 0x6666)`; `0x5fc8`, a stack address, in `rdi` and `rbx` after one that called `fill(&buf)`). Ring 3 gets `rax` (and `rdx`), its own `rcx`, `r11` and `rsp`, and `rbp` and `r12`–`r15` as it left them (the body keeps them); the `xmm` registers are not cleared. `tests/memfix/kernel_syscall_clear.lap` checks it under QEMU (`FAILA` with 0.45.24). The `syscall` instruction does not consult the TSS; `set_syscall_stack` is the stack switch. The compiler does not write `STAR`, `LSTAR`, `SFMASK`, or `EFER`; do that with `wrmsr`.
 
 **Two values (0.45.24).** `syscall fn name(nr: i64, ...) -> (i64, i64)` returns two values, `rax` and `rdx`, which ring 3 reads with `let (a, b) = syscall2(nr, ...)` (Loose instructions, below). Every `return` gives both, `return (a, b);`: `a` is computed and pushed, then `b`, then the drops, then `pop rdx` / `pop rax` and the jump to the `sysret` epilogue, which writes neither register. Off the end the function gives `(0, 0)` (`xor rdx, rdx` before the `xor rax, rax` that a function of one value has). `skernel_ok.lap` compiles with `--freestanding`:
 
@@ -2596,14 +2653,50 @@ data banner { db "Copihue", 13, 10, 0; }
 ## Statements
 
 `let`, assignment (`x = e`, `a[i] = e`, `s.f = e`, `p->f = e`), compound assignment (`+= -= *= /= %=`), `x++`, `x--`,
-a block `{ ... }`, `if (c) { } else if (d) { } else { }`, `if carry { } else { }`, `while (c) { }`, `for (init; cond; step) { }`, `for x in e { }`, `for i in start..end { }`, `unsafe { ... }`, `match e { ... }`, `break;`, `continue;`, `return e;`, and expression statements (a call, or any other expression: see Expression statements below). `match` is an expression; see Enums.
+a block `{ ... }`, `if (c) { } else if (d) { } else { }`, `if carry { } else { }`, `while (c) { }`, `for (init; cond; step) { }`, `for x in e { }`, `for i in start..end { }`, `unsafe { ... }`, `match e { ... }`, `break;`, `continue;`, `return e;`, and expression statements (a call or an assignment; an expression that only computes a value is an error since 0.45.25, written `let _ = e;` on purpose: see Expression statements below). `match` is an expression; see Enums.
 `if carry` has no parentheses. It branches on CF (`jnc` skips the body). `if (carry)` is still a call. CF must still be set: `println` and most arithmetic clear it before a later `int_carry()`.
 An `if` or `while` whose condition is a comparison, `&&`, `||`, or `!` jumps on the flags. The same is true of the `while` a `for` becomes. The branch does not write 0 or 1 into the accumulator, so `while (rax == 0)` still holds the compared value when it ends, and the body of `if (rax == 0 - 1)` still sees that value in `rax`. A comparison, `&&`, `||`, or `!` used as a value (`let x = rax == 0`) still writes 0 or 1. On the fall-through path the flags are the flags of that `cmp`. `if carry` as the next statement reads those flags.
 In a `for (init; cond; step)` loop, `step` can be any simple statement (`i++`, `i += 2`, `i = i * 2`). `continue` jumps to `step`. `for x in e` and `for i in start..end` lower to that same `while`, so `break` and `continue` still apply. The slice and range forms are described under Slices.
 
-### Expression statements (0.45.18)
+### Expression statements (0.45.18, 0.45.25)
 
-A statement that is an expression other than a call or an assignment (an operation, a comparison, `&&` or `||`, a unary operator, an index, `*p`, `&x`, a cast, a field, a struct literal, a name or a literal) is evaluated and its value dropped, as in `let _ = e;`: every operand runs, left to right, calls included, with the same checks as anywhere else (an index of a local array is checked; `*p` reads memory). A dropped value is not an error: rule R3 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md) makes that an error only for a call that drops a `Result` (see A discarded Result). `estmt_ok.lap` prints `3` and `4`, each on its line:
+A statement is a call, an assignment, or a declaration. An expression that only computes a value (an operation, a comparison, `&&` or `||`, a unary operator, an index, `*p`, `&x`, a cast, a field, a struct literal, a string or array literal, a name or a number) standing as a statement is an error since 0.45.25 (hallazgo 86 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7): its value would be dropped, and almost always something else was meant, `x = 1;` for `x == 1;` or `i = i + 1` for a `for` step `i + 1`. The message says what to write. With a place on the left (a name, an element, a field, `*p`), `==` offers the assignment and an arithmetic operator the update; every message offers `let _ = e;`, which computes `e` and drops its value on purpose. `dval_ok.lap` prints `32`:
+
+```
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn main() -> i64 {
+    let x: i64 = 0;
+    x = 1;
+    let _ = bump(&x) == 1;
+    for (let i: i64 = 0; i < 3; i = i + 1) { x = x + 10; }
+    print_int(x);                // 32
+    println("");
+    return 0;
+}
+```
+
+`dval.lap` writes `x == 1;`, the step `i + 1` and `x < 5;`:
+
+```
+dval.lap:3:5: error: 'x == 1' compares and drops the result; to assign, write 'x = 1;', or write 'let _ = x == 1;' to drop it on purpose
+      3 |     x == 1;
+        |     ^
+dval.lap:4:33: error: 'i + 1' computes a value and drops it; to update i, write 'i = i + 1;', or write 'let _ = i + 1;' to drop it on purpose
+      4 |     for (let i: i64 = 0; i < 3; i + 1) { x = x + 10; }
+        |                                 ^
+dval.lap:5:5: error: the value of 'x < 5' is computed and dropped; store it or test it, or write 'let _ = x < 5;' to drop it on purpose
+      5 |     x < 5;
+        |     ^
+3 errors, compilation failed
+```
+
+0.45.24 compiled the three (26 forms measured, all compiled). Fix: what the message says. The message is not given over an error the parser already reported in the statement (`-a = 5;`, `A = 6;` with `A` a constant). The bare statement is still generated as `let _ = e;`, so what else is wrong in it is reported too.
+
+`let _ = e;` evaluates every operand of `e`, left to right, calls included, with the same checks as anywhere else (an index of a local array is checked; `*p` reads memory). `estmt_ok.lap` prints `3` and `4`, each on its line:
 
 ```
 fn bump(p: *i64) -> i64 {
@@ -2613,9 +2706,9 @@ fn bump(p: *i64) -> i64 {
 
 fn main() -> i64 {
     let n: i64 = 0;
-    bump(&n) + 1;
-    -bump(&n);
-    bump(&n) == 1;
+    let _ = bump(&n) + 1;
+    let _ = -bump(&n);
+    let _ = bump(&n) == 1;
     print_int(n);                // 3: every call ran
     println("");
     let _ = bump(&n) * 2;
@@ -2625,16 +2718,16 @@ fn main() -> i64 {
 }
 ```
 
-Before 0.45.18 only a call or an assignment standing as a statement was generated: `bump(&n) + 1;`, `-bump(&n);`, `bump(&n) == 1;`, `a[bump(&n)];`, `*f();`, `f() as u8;`, `f().x;` and `P { x: f() };` emitted nothing, not even the call, and `n` stayed 0 (measured with 0.45.17: of 28 forms, the 18 with a call inside one emitted no `call`, at `-O0` and `-O2`). Since nothing was generated, what is checked while code is generated was not checked there either (the struct-as-number rule, which reads every statement first, was). `estmt.lap` writes `bump(n) + 1;`:
+From 0.45.18 to 0.45.24 the bare statement `e;` was evaluated the same way. Before 0.45.18 only a call or an assignment standing as a statement was generated: `bump(&n) + 1;`, `-bump(&n);`, `bump(&n) == 1;`, `a[bump(&n)];`, `*f();`, `f() as u8;`, `f().x;` and `P { x: f() };` emitted nothing, not even the call, and `n` stayed 0 (measured with 0.45.17: of 28 forms, the 18 with a call inside one emitted no `call`, at `-O0` and `-O2`). What is wrong in `e` is reported; `estmt.lap` writes `let _ = bump(n) + 1;`:
 
 ```
-estmt.lap:8:10: error: argument 1 of 'bump': expected *i64, found i64
-      8 |     bump(n) + 1;
-        |          ^
+estmt.lap:8:18: error: argument 1 of 'bump': expected *i64, found i64
+      8 |     let _ = bump(n) + 1;
+        |                  ^
 1 error, compilation failed
 ```
 
-It compiled with 0.45.17, and so did `nope + 1;` with `nope` not declared (now `use of undeclared variable 'nope'`) and `[f(), 2];` (now `an array literal is a value only in 'let a: [T; N] = [...]'; declare the array first`). Fix: what the message says, here `bump(&n) + 1;`. No program of `tests/`, `examples/` or `bench/` had such a statement: their `-S` is the same in every mode. Tests: `tests/lang/expr_stmt.lap`, `tests/errors/memfix_expr_stmt.lap`, and `tests/memfix/kernel_expr_stmt.lap` under QEMU (FAIL01 with 0.45.17).
+Fix: what the message says, here `let _ = bump(&n) + 1;`. In 0.45.18 no program of `tests/`, `examples/` or `bench/` had such a statement; in 0.45.25 the two tests of 0.45.18 that wrote them on purpose write `let _ = e;` instead, with the same assembly in every mode. Tests: `tests/errors/memfix_dropped_value.lap`, `tests/lang/expr_stmt.lap`, `tests/errors/memfix_expr_stmt.lap`, and `tests/memfix/kernel_expr_stmt.lap` under QEMU (FAIL01 with 0.45.17).
 
 ## Operators (highest precedence first)
 
@@ -2840,9 +2933,9 @@ sscalar.lap:7:14: error: cannot compare structs with '=='; compare the fields (a
 
 `*q` is spelled `q.x` and `q` in the message. Before 0.45.17 both compiled: `n` held the address of `a` (a global struct gave its first 8 bytes), and `a == b` compared the two addresses, so two locals were never equal whatever their fields held (rule R2 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md)). Fix: a field, `&a` where the address is meant, or a function that compares the fields (`same` above). `&a == &b` compares addresses on purpose. A destination struct given `a + b` keeps its own message (`... with a + b on struct P; a struct has no '+'; ...`). A use of `u` after a refused `let u = s` (no type) does not report again. Measured with 0.45.16: 27 of 29 forms compiled (`return p` from a function of another type was already an error). No program of this repository used a struct as a number. Tests: `tests/errors/memfix_struct_scalar.lap`, `memfix_struct_eq.lap`, `tests/lang/struct_value_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
 
-### A discarded Result (0.45.17)
+### A discarded enum (0.45.17, 0.45.25)
 
-A call whose result is an enum with the variants `Ok(T)` and `Err(E)` (one field each: the shape `?` takes, whatever the enum is called) cannot be a statement on its own: the error it may carry would be lost (rule R3 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md)). `let _ = f(...);` drops it on purpose. `let _ = e;` with no type evaluates `e` and declares no name: it can be repeated in a block, and `_` is not a variable after it (before 0.45.17 `let _` was a local named `_`, and a second one was `redeclaration of '_' in the same block`). A call there is generated as the call on its own. `rdisc_ok.lap` prints `20`:
+A call whose result is an enum cannot be a statement on its own (rule R3 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md)): an enum returned is a decision, and the error it may carry would be lost. Since 0.45.17 this held for an enum with the variants `Ok(T)` and `Err(E)` (one field each: the shape `?` takes, whatever the enum is called); since 0.45.25 it holds for every enum, with or without fields, generic or not, returned by a function, a generic function or a method (option (b) of R3). `let _ = f(...);` drops it on purpose. `let _ = e;` with no type evaluates `e` and declares no name: it can be repeated in a block, and `_` is not a variable after it (before 0.45.17 `let _` was a local named `_`, and a second one was `redeclaration of '_' in the same block`). A call there is generated as the call on its own. `rdisc_ok.lap` prints `20`:
 
 ```
 enum Result<T, E> { Ok(T), Err(E) }
@@ -2872,7 +2965,36 @@ rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or 
 1 error, compilation failed
 ```
 
-Before 0.45.17 it compiled. Fix: `match`, `?`, or `let _ = check(5);`. Not under this rule (open question 3 of DESIGN_SECURITY: every enum, or only these): a discarded enum without `Ok` and `Err` (`look(5);` with `enum Look { Hit(i64), Miss }` still compiles), and `let r = check(0);` with `r` never read. No program of this repository discarded a Result or used `let _`. Tests: `tests/errors/memfix_result_discard.lap`, `tests/lang/let_discard.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
+Before 0.45.17 it compiled. Fix: `match`, `?`, or `let _ = check(5);`. Another enum (0.45.25): `edrop_ok.lap` prints `40`:
+
+```
+enum Look { Hit(i64), Miss }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Hit(n * 10); }
+    return Look::Miss;
+}
+
+fn main() -> i64 {
+    let _ = look(5);
+    let r = look(4);
+    let v = match r { Hit(x) => x, Miss => 0 };
+    print_int(v);                // 40
+    println("");
+    return 0;
+}
+```
+
+With `look(5);` alone (`edrop.lap`):
+
+```
+edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+      9 |     look(5);
+        |     ^
+1 error, compilation failed
+```
+
+0.45.24 compiled it, and also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic `-> Option<T>`, `k.get();` of a method, `(look(5));`, and each inside an `if`, a `while` or a `for` (9 forms measured). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for the `Ok`/`Err` shape. A method or a generic is named as the source writes it (`'get'`, `write 'let _ = k.get(...);'`); 0.45.24 named their symbols (`chk$Chk$i64`, `gen<i64>`), also for a `Result`. Not under this rule: `let r = look(0);` with `r` never read (another analysis, still open), and a call through a function pointer, which does not know what it calls (and since 0.45.25 cannot reach a function that returns an enum: see Function pointers). No program of this repository discarded an enum. Tests: `tests/errors/memfix_result_discard.lap`, `tests/errors/memfix_enum_discard.lap`, `tests/lang/let_discard.lap`, `tests/lang/enum_drop_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
 
 ## Built-ins (hosted mode)
 
@@ -3275,7 +3397,7 @@ The regression suite compares the hexdump at `-O0` and `-O2`. When `qemu-system-
 - An `enum` is a tag `i64` and a payload of integers and pointers. It can be returned (hidden pointer in `rdi`), passed by value, stored in a global or a struct field, and matched with `_` or a block arm. It is not an element of a slice, an array, or a `vec`. `match` of a call, a constructor, or `*p` of the enum still needs a local. There is no `|` pattern, no guard, and no named field. `bits 16`, `bits 32`, `naked`, and a `module` reject the value. A literal arm is `i64`. Without `_`, the corrupt-tag path is `ud2`. Hosted `-O2` compares the tag once from `rbx`. A generic enum whose substituted field stays an integer or a pointer is `enum Option<T>` (see Traits). A field that becomes a struct is rejected. `enum Result<T, E> { Ok(T), Err(E) }` is that enum, written by the program. `expr?` is the match that returns `Err` early (see Errors). An arm block may `return` instead of yielding a value. See Enums.
 - A generic function or struct is one monomorphized copy per used combination of integer, pointer, or struct arguments. The copy is an ordinary function or struct. A trait bound (`T: Ord`) is checked on that copy and the call is the impl symbol. There is no vtable (see Traits). An operation with no trait is still `cannot apply '+' to 'Point' in 'add<Point>'`. A type argument cannot be an enum, a slice, an array, a `vec`, or `own *T`. Two `-c` objects that emit the same copy still collide at `ld`. `vec` is not a generic type. `enum Option<T>` is one test, not a rewrite of every `Option`. `Result<T, E>` is a user enum on the same copy, and `?` does not convert `E`. See Generics, Traits, and Errors.
 - Direct calls check the function name, the argument count, and argument types. Assignments and integer or pointer returns are checked. Indirect calls are not. `*i8` and `*u8` match. An integer literal converts to any pointer; a variable does not, without `as`.
-- `&P { ... }` and the locals of a function live until it returns: `return` of a pointer into the frame, directly or through a local that holds one there, is an error (0.45.5; see Returning a pointer into the frame), and so is `&P { ... }` in a loop (0.45.3) and a store of one in a global or through a pointer a parameter or a global gives (0.45.17, outside `main`, `_start` and a function that never returns; see Storing a pointer into the frame). Since 0.45.18 it also follows a local pointer that comes from a parameter or a global, a call to a function that keeps or returns its argument, and arithmetic (`q + 8`, `&q[i]`, `&q.f`, `s.ptr`); since 0.45.19 a method, a generic, a function that stores one parameter through another, and the order of a block (`q = &t; q = &g; return q` compiles; a loop or a branch is still judged by every assignment). An indirect call and the other forms listed under Storing a pointer into the frame are still not followed. A statement that is an expression is evaluated, operands and calls, since 0.45.18 (see Expression statements). A struct is not a number and two structs are not compared with `==` (0.45.17), and a call that drops a Result is an error (0.45.17; see Type checking). The index of a local array (the store `a[i] = v` of an integer or a pointer since 0.45.7), of a `[T; N]` field (0.45.4) and of a global array (0.45.6) is checked against `N`. A constant index out of range is a compile error in a store, a read and `&` of any of them, also in `unsafe` and without `--checked` (a read or `&a[3]` of a local array since 0.45.8; before, it was checked when the program ran); a constant in range has no check at run time. An array of length 0 (`[T; 0]`, local, global or field) is a compile error (0.45.8). `a[i] += v` and `a[i]++` are refused (compound assignment applies to a variable only); write `a[i] = a[i] + v`. An array literal with more values than `N` is an error, global (since 0.45.16) or local; with fewer, the rest is 0 in both (a local since 0.45.17). An untyped `let u = e` of a struct other than a call or a literal is an error that asks for the type (0.45.5); a literal or a call given to a `let` or a variable of another type is an error since 0.45.6 (see Struct values).
+- `&P { ... }` and the locals of a function live until it returns: `return` of a pointer into the frame, directly or through a local that holds one there, is an error (0.45.5; see Returning a pointer into the frame), and so is `&P { ... }` in a loop (0.45.3) and a store of one in a global or through a pointer a parameter or a global gives (0.45.17, outside `main`, `_start` and a function that never returns; see Storing a pointer into the frame). Since 0.45.18 it also follows a local pointer that comes from a parameter or a global, a call to a function that keeps or returns its argument, and arithmetic (`q + 8`, `&q[i]`, `&q.f`, `s.ptr`); since 0.45.19 a method, a generic, a function that stores one parameter through another, and the order of a block (`q = &t; q = &g; return q` compiles; a loop or a branch is still judged by every assignment). An indirect call and the other forms listed under Storing a pointer into the frame are still not followed. A statement that is an expression is evaluated, operands and calls, since 0.45.18, and is an error since 0.45.25 unless it is written `let _ = e;` (see Expression statements). A struct is not a number and two structs are not compared with `==` (0.45.17), and a call that drops an enum is an error (a Result since 0.45.17, any enum since 0.45.25; see A discarded enum). The index of a local array (the store `a[i] = v` of an integer or a pointer since 0.45.7), of a `[T; N]` field (0.45.4) and of a global array (0.45.6) is checked against `N`. A constant index out of range is a compile error in a store, a read and `&` of any of them, also in `unsafe` and without `--checked` (a read or `&a[3]` of a local array since 0.45.8; before, it was checked when the program ran); a constant in range has no check at run time. An array of length 0 (`[T; 0]`, local, global or field) is a compile error (0.45.8). `a[i] += v` and `a[i]++` are refused (compound assignment applies to a variable only); write `a[i] = a[i] + v`. An array literal with more values than `N` is an error, global (since 0.45.16) or local; with fewer, the rest is 0 in both (a local since 0.45.17). An untyped `let u = e` of a struct other than a call or a literal is an error that asks for the type (0.45.5); a literal or a call given to a `let` or a variable of another type is an error since 0.45.6 (see Struct values).
 - Struct fields use their real width. Ordinary structs add natural alignment; `packed struct` does not, unless `align(N)` says so. `align(N)` is a power of two from 1 to 4096 on a struct, a field, or a global. Locals are not aligned that way. An array field is `N * sizeof(T)` or a compile error. `sizeof` and `offsetof` are compile-time integers. A narrow integer operator truncates to that type; `i64` and `u64` stay 64-bit. Scalar locals and globals still occupy 8-byte slots. Struct assignment copies the whole value; it does not assign field by field in the source. Nested fields (`r.b.x`) use the real offset.
 - `str` is `[]u8`: a pointer and a length, 16 bytes. A literal is that slice only in a `str` or `[]u8` destination. `a == b` compares the bytes. `s[i..j]` is a local slice. `print(s)` is `write` of the pointer and the length, with no libc. There is no UTF-8, no heap string, and no returning a `str`. An enum field cannot be a `str`. See Strings.
 - Indexing a local array in hosted mode inserts a bounds check that exits the process; `&a[i]` of a local array is checked the same way, against the declared length (0.45.1). Since 0.45.2 that length is also the bound of an array of structs (it was the count of 8-byte slots), and a store to a field of an element (`a[i].x = v`) is checked like the read; since 0.45.7 so is the store `a[i] = v` of an integer or a pointer, which before was not checked in any mode. A constant index has no check at run time: in range it is not needed, out of range it is a compile error (0.45.8). Every check shares one copy of its text, `Array bounds error`, per program or `-c` object (0.45.8; before, one copy per check). The time the checks cost is not measured yet; the method and the sizes are in [BENCH_BOUNDS.md](BENCH_BOUNDS.md). `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { a[i] }` omits it. `for i in 0..N` omits it when the array has at least `N` elements, including under `--checked`. `bits 16` and `bits 32` do not insert it. Pointer indexing is never checked. A slice `s[i]` is checked in hosted code and writes `index out of range` before exiting with code 1. `--freestanding`, `--flat`, and `--boot` omit that check unless `--checked`. `unsafe { s[i] }` and `s.ptr[i]` omit it in every mode. `for x in s` and `for i in 0..s.len` omit it when the bound is the loop itself.

@@ -202,6 +202,13 @@ big_sys:
     xor rax, rax
 .Lret_big_sys:
     leave
+    xor ebx, ebx
+    xor esi, esi
+    xor edi, edi
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor edx, edx
     pop r11
     pop rcx
     pop rsp

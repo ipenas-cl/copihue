@@ -1,0 +1,64 @@
+// Since 0.45.25 a call statement may not drop any enum (DESIGN_SECURITY R3, option (b)); what stays
+// allowed: `let _ = f(...);` for a plain enum, an enum with fields, a generic enum, a generic
+// function and a method (each call runs), an enum result that is matched, and a call statement
+// that returns a number. tests/errors/memfix_enum_discard.lap has the refused forms. Each value on
+// its line.
+enum Color { Red, Green, Blue }
+enum Shape { Dot(i64), Box(i64, i64) }
+enum Option<T> { None, Some(T) }
+
+let calls: i64 = 0;
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn look(n: i64) -> Color {
+    calls = calls + 1;
+    if (n > 3) { return Color::Red; }
+    return Color::Blue;
+}
+
+fn mk(n: i64) -> Shape {
+    calls = calls + 1;
+    return Shape::Box(n, n + 1);
+}
+
+fn find(n: i64) -> Option<i64> {
+    calls = calls + 1;
+    if (n > 0) { return Option<i64>::Some(n); }
+    return Option<i64>::None;
+}
+
+fn wrap<T>(v: T) -> Option<T> {
+    calls = calls + 1;
+    return Option<T>::Some(v);
+}
+
+trait Get { fn get(a: Self) -> Color }
+impl Get for i64 {
+    fn get(a: Self) -> Color {
+        calls = calls + 1;
+        return Color::Green;
+    }
+}
+
+fn main() -> i32 {
+    let _ = look(5);
+    let _ = mk(2);
+    let _ = find(1);
+    let _ = wrap(7);
+    let k: i64 = 3;
+    let _ = k.get();
+    show(calls);                                        // 5: every dropped call ran
+    let c = look(9);
+    show(match c { Red => 1, Green => 2, Blue => 3 });  // 1
+    let s = mk(4);
+    show(match s { Dot(a) => a, Box(a, b) => a * 10 + b });  // 45
+    let o = find(0);
+    show(match o { Some(v) => v, None => 0 - 1 });      // -1
+    show(calls);                                        // 8
+    return 0;
+}

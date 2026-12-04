@@ -1,0 +1,189 @@
+// What a syscall function leaves for ring 3 (0.45.25, hallazgo 104). Set up as
+// tests/memfix/kernel_syscall_pair.lap: kmain iretq's to user_main in ring 3. Before each call ring 3
+// zeroes rdx, rsi, rdi, r8, r9, r10 and rbx and puts 0x1212 in r12 and 0x1515 in r15; right after the
+// syscall instruction it copies them to globals. The body of sys_one leaves kernel data there:
+//   5: it called six(0x1111, ..., 0x6666), so the argument registers held those values;
+//   6: it called fill(&buf), so rdi and rbx held the address of a local of the syscall stack;
+//   7: it only returns.
+// Ring 3 must get rax and nothing else from the kernel: the seven registers 0, r12 and r15 as it set
+// them. With 0.45.24 call 5 gave back 0x3333 in rdx and 0x2222 in rsi (FAILA). It writes MEMOK, or
+// FAIL and the letter of the first check that failed, through call 1.
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0xF2;
+    db 0xCF;
+    db 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0xFA;
+    db 0x20;
+    db 0;
+}
+
+data gdtr {
+    dw 39;
+    dd gdt;
+}
+
+let r_dx: i64 = 0;
+let r_si: i64 = 0;
+let r_di: i64 = 0;
+let r_8: i64 = 0;
+let r_9: i64 = 0;
+let r_10: i64 = 0;
+let r_bx: i64 = 0;
+let r_12: i64 = 0;
+let r_15: i64 = 0;
+let r_ax: i64 = 0;
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 { return a + f; }
+
+fn fill(p: *i64) -> i64 {
+    *p = 7;
+    return 0;
+}
+
+syscall fn sys_one(nr: i64, a1: i64) -> i64 {
+    if (nr == 1) {
+        serial_putc(a1);
+        return 0;
+    }
+    if (nr == 5) {
+        let _ = six(0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666);
+        return 50;
+    }
+    if (nr == 6) {
+        let buf: i64 = 0;
+        let _ = fill(&buf);
+        return buf;
+    }
+}
+
+// The call nr with the registers set as above; 1 if ring 3 got only rax (want) back.
+fn clean(nr: i64, want: i64) -> i64 {
+    asm("xor edx, edx");
+    asm("xor esi, esi");
+    asm("xor edi, edi");
+    asm("xor r8d, r8d");
+    asm("xor r9d, r9d");
+    asm("xor r10d, r10d");
+    asm("xor ebx, ebx");
+    asm("push r12");
+    asm("push r15");
+    asm("mov r12, 0x1212");
+    asm("mov r15, 0x1515");
+    asm("mov rax, [rbp-8]");
+    asm("syscall");
+    asm("mov [r_ax], rax");
+    asm("mov [r_dx], rdx");
+    asm("mov [r_si], rsi");
+    asm("mov [r_di], rdi");
+    asm("mov [r_8], r8");
+    asm("mov [r_9], r9");
+    asm("mov [r_10], r10");
+    asm("mov [r_bx], rbx");
+    asm("mov [r_12], r12");
+    asm("mov [r_15], r15");
+    asm("pop r15");
+    asm("pop r12");
+    let zero = (r_dx | r_si | r_di | r_8 | r_9 | r_10 | r_bx) == 0;
+    return r_ax == want && zero && r_12 == 0x1212 && r_15 == 0x1515;
+}
+
+fn user_say(s: i64) -> i64 {
+    if (s == 0) {
+        syscall(1, 77);
+        syscall(1, 69);
+        syscall(1, 77);
+        syscall(1, 79);
+        syscall(1, 75);
+        return 0;
+    }
+    syscall(1, 70);
+    syscall(1, 65);
+    syscall(1, 73);
+    syscall(1, 76);
+    syscall(1, 64 + s);
+    return 0;
+}
+
+fn user_main() -> i64 {
+    let bad = 0;
+    if (bad == 0 && clean(5, 50) == 0) { bad = 1; }
+    if (bad == 0 && clean(6, 7) == 0) { bad = 2; }
+    if (bad == 0 && clean(7, 0) == 0) { bad = 3; }
+    user_say(bad);
+    while (1) { }
+    return 0;
+}
+
+fn kmain() -> i64 {
+    set_syscall_stack(0x6000);
+    let efer = rdmsr(0xC0000080);
+    wrmsr(0xC0000080, efer | 1);
+    wrmsr(0xC0000081, 0x0010000800000000);
+    wrmsr(0xC0000082, &sys_one);
+    wrmsr(0xC0000084, 0x200);
+    asm("push 0x1B");
+    asm("push 0x5000");
+    asm("push 0x2");
+    asm("push 0x23");
+    asm("push user_main");
+    iretq();
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
