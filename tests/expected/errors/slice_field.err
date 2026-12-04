@@ -7,9 +7,9 @@ tests/errors/slice_field.lap:6:31: error: a slice element cannot be an enum
 tests/errors/slice_field.lap:11:15: error: a slice is not a scalar; read .ptr or .len
      11 |     let n = t.text + 1;
         |               ^
-tests/errors/slice_field.lap:12:9: error: a slice must be declared as []u8
+tests/errors/slice_field.lap:12:20: error: expected i64, found []u8; to keep the slice declare 'let x: []u8', or read .ptr or .len
      12 |     let x: i64 = t.text;
-        |         ^
+        |                    ^
 tests/errors/slice_field.lap:13:16: error: slice field 'len' is read-only
      13 |     t.text.len = 3;
         |                ^

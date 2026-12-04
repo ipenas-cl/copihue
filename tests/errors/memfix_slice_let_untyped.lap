@@ -1,0 +1,19 @@
+// A let without a type takes a slice only from a call that returns one (0.45.27,
+// tests/lang/slice_let_call.lap). From a slice local or a slice field, a slice
+// local is declared with its type; a let of another type does not take a slice.
+// 0.45.26 said 'a slice must be declared as []u8' on every line, also for the
+// one declared i64.
+struct Tok { kind: i64, text: str }
+
+fn word() -> str {
+    return "abc";
+}
+
+fn main() -> i32 {
+    let s: str = word();
+    let t: Tok;
+    let a = s;
+    let b = t.text;
+    let n: i64 = word();
+    return 0;
+}

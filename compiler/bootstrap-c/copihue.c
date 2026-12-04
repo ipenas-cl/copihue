@@ -6408,6 +6408,11 @@ static ImplEnt g_impls[MAX_IMPLS];
 static int g_nimpls = 0;
 static int g_impl_seq = 0;
 
+// Impl i is a method by that name, with a type and a function.
+static int impl_of(int i, const char* method) {
+    return g_impls[i].method && g_impls[i].ty && g_impls[i].fn && !strcmp(g_impls[i].method, method);
+}
+
 static int trait_index(const char* name) {
     int i;
     if (!name) return -1;
@@ -13262,6 +13267,31 @@ static void fill_substr(Codegen* cg, AstNode* idx, int off, const char* want, Sy
     emit(cg, "    mov [rbp%d], rax\n", off + 8);
 }
 
+// `let s = f()` without a type, where f is a function, a method or a generic
+// that returns a slice (0.45.27): s is that slice, as `let p = make()` is the
+// struct the call returns. Before, it was 'a slice must be declared as []u8',
+// and for a method more errors on each use of s. Without a call, a slice
+// local is still declared with its type.
+static int untyped_slice_let(Codegen* cg, AstNode* n) {
+    return !n->value && !n->is_pointer && !n->struct_type && n->child_count > 0 && n->children[0] &&
+           n->children[0]->type == AST_CALL && call_return_slice(cg, n->children[0]);
+}
+
+// `let x: T = e` with T not a slice, or `let x = e` that is not
+// untyped_slice_let, where e is a slice (src). Since 0.45.27 each says what to
+// write; before, both were 'a slice must be declared as []u8'.
+static void refuse_slice_let(Codegen* cg, AstNode* n, VTy src) {
+    AstNode* e = n->children[0];
+    if (n->value) {
+        VTy want = ty_decl(cg, 0, n->is_pointer, n->value);
+        diag_error(e->line, e->col, "expected %s, found %s; to keep the slice declare 'let %s: %s', or read .ptr "
+                   "or .len", want.disp, src.disp, n->name, src.disp);
+        return;
+    }
+    diag_error(n->line, n->col, "a slice local is declared with its type: write 'let %s: %s = ...;' (a let without "
+               "a type takes a slice only from a call that returns one)", n->name, src.disp);
+}
+
 static void gen_slice_let(Codegen* cg, AstNode* n) {
     AstNode* init;
     Symbol* dst;
@@ -18954,6 +18984,20 @@ static void reg_note_use(const char* name) {
     if (c) c->uses++;
 }
 
+// A call that may fill a struct or a slice through the hidden pointer, so the
+// `let` it initializes is not a register: the function it names, or, since
+// 0.45.27, for a method (its receiver's type is resolved later), any impl by
+// that name.
+static int call_may_fill(Codegen* cg, AstNode* call) {
+    AstNode* cf;
+    if (!call || call->type != AST_CALL || !call->name) return 0;
+    cf = find_func(cg, call->name);
+    if (cf) return fn_ret_struct(cf) || fn_ret_slice(cf);
+    for (int i = 0; call->child_count > 0 && i < g_nimpls; i++)
+        if (impl_of(i, call->name) && (fn_ret_struct(g_impls[i].fn) || fn_ret_slice(g_impls[i].fn))) return 1;
+    return 0;
+}
+
 static void reg_walk(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_FUNCTION) return;
     if (n->type == AST_CALL && n->name && !strcmp(n->name, "asm")) g_reg_asm = 1;
@@ -18969,11 +19013,7 @@ static void reg_walk(Codegen* cg, AstNode* n) {
             (n->children[0]->type == AST_ARRAY_LITERAL ||
              n->children[0]->type == AST_STRUCT_LITERAL))
             bad = 1;
-        if (n->child_count > 0 && n->children[0] && n->children[0]->type == AST_CALL &&
-            n->children[0]->name) {
-            AstNode* cf = find_func(cg, n->children[0]->name);
-            if (cf && (fn_ret_struct(cf) || fn_ret_slice(cf))) bad = 1;
-        }
+        if (n->child_count > 0 && call_may_fill(cg, n->children[0])) bad = 1;
         reg_note_decl(n->name, bad);
         reg_touch(n->name);
         return;
@@ -22139,7 +22179,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         int size = 1;
         char* type_name = NULL;
 
-        if (n->struct_type && !strcmp(n->struct_type, "__slice__")) {
+        if ((n->struct_type && !strcmp(n->struct_type, "__slice__")) || untyped_slice_let(cg, n)) {
             gen_slice_let(cg, n);
             return;
         }
@@ -22354,7 +22394,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         if (n->child_count > 0) {
             VTy src_ty = expr_ty(cg, n->children[0]);
             if (src_ty.kind == VK_SLICE) {
-                diag_error(n->line, n->col, "a slice must be declared as %s", src_ty.disp);
+                refuse_slice_let(cg, n, src_ty);
                 return;
             }
             if (n->value)
@@ -24547,11 +24587,6 @@ static char* frame_decl_type(FrameScan* fs, AstNode* d) {
     if (t && mangled_ptr_prefix(t, &pre)) return t;
     free(t);
     return NULL;
-}
-
-// Impl i is a method by that name, with a type and a function.
-static int impl_of(int i, const char* method) {
-    return g_impls[i].method && g_impls[i].ty && g_impls[i].fn && !strcmp(g_impls[i].method, method);
 }
 
 // The k-th function a call may run, as the caller's module sees it; NULL past

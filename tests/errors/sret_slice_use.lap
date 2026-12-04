@@ -1,5 +1,6 @@
-// What a returned slice is not: an untyped let, an integer, a scalar operand,
-// or a slice of another element. `==` compares str and []u8 only.
+// What a returned slice is not: an integer, a scalar operand, or a slice of
+// another element. `==` compares str and []u8 only. Since 0.45.27 an untyped
+// let of the call is the slice (tests/lang/slice_let_call.lap).
 fn palabra() -> str {
     return "abc";
 }
@@ -9,7 +10,6 @@ fn nums() -> []i64 {
 }
 
 fn main() -> i32 {
-    let a = palabra();
     let n: i64 = palabra();
     let s: str = palabra();
     let same = nums() == nums();
