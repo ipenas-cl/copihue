@@ -1,0 +1,16 @@
+tests/errors/memfix_frame_lit_read.lap:19:12: error: cannot store q.p in the global 'gp', which outlives the function: it comes from &t (line 18), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     19 |     gp = q.p;
+        |            ^
+tests/errors/memfix_frame_lit_read.lap:25:14: error: cannot return q.p: it comes from &t (line 24), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn returned(out: *i64)) and fill it
+     25 |     return q.p;
+        |              ^
+tests/errors/memfix_frame_lit_read.lap:32:12: error: cannot store q.p in the global 'gp', which outlives the function: it comes from &t (line 31, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     32 |     gp = q.p;
+        |            ^
+tests/errors/memfix_frame_lit_read.lap:40:12: error: cannot store q.p in the global 'gp', which outlives the function: it comes from &t (line 39, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     40 |     gp = q.p;
+        |            ^
+tests/errors/memfix_frame_lit_read.lap:46:12: error: cannot store q.v in the global 'gx', which outlives the function: it comes from &t (line 45), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     46 |     gx = q.v;
+        |            ^
+5 errors, compilation failed

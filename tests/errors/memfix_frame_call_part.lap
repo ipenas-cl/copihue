@@ -1,0 +1,101 @@
+// A frame address in a part of the struct a call returns by value (0.45.23): `idb(s).p` with
+// `fn idb(s: S) -> S { return s; }` and s.p = &t is &t, stored in a global or returned; so is
+// `mk(&t).p` with mk putting its parameter in the field, also through a `let`, passed to a function
+// that keeps it, stored through a parameter, a field of a struct field, an element of an array
+// field, and a pointer field as an integer. An integer field of a call given a frame address too,
+// directly or through a `let`: the summary does not say which field the function puts it in, and
+// mki puts it in v (`v: x as i64`). Each compiled with 0.45.22. An integer field of a call given
+// a global's address stays allowed (frame_keeps_ok.lap).
+struct S { p: *i64, v: i64 }
+struct W { s: S, a: [*i64; 2] }
+
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+fn idb(s: S) -> S {
+    return s;
+}
+
+fn mk(x: *i64) -> S {
+    return S { p: x, v: 0 };
+}
+
+fn mki(x: *i64) -> S {
+    return S { p: 0, v: x as i64 };
+}
+
+fn mkw(x: *i64) -> W {
+    let w: W;
+    w.a[0] = x;
+    w.s.p = x;
+    return w;
+}
+
+fn keep(p: *i64) {
+    gp = p;
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn given_back() {
+    let t: i64 = 1;
+    let s: S;
+    s.p = &t;
+    gp = idb(s).p;
+}
+
+fn returned() -> *i64 {
+    let t: i64 = 1;
+    let s: S;
+    s.p = &t;
+    return idb(s).p;
+}
+
+fn made() {
+    let t: i64 = 1;
+    gp = mk(&t).p;
+}
+
+fn by_let() {
+    let t: i64 = 1;
+    let x: *i64 = mk(&t).p;
+    gp = x;
+}
+
+fn passed() {
+    let t: i64 = 1;
+    keep(mk(&t).p);
+}
+
+fn through_parameter(out: **i64) {
+    let t: i64 = 1;
+    *out = mk(&t).p;
+}
+
+fn struct_field() {
+    let t: i64 = 1;
+    gp = mkw(&t).s.p;
+}
+
+fn array_field() {
+    let t: i64 = 1;
+    gp = mkw(&t).a[0];
+}
+
+fn as_integer() {
+    let t: i64 = 1;
+    gx = mk(&t).p as i64;
+}
+
+fn integer_field() {
+    let t: i64 = 1;
+    gx = mki(&t).v;
+}
+
+fn integer_field_by_let() {
+    let t: i64 = 1;
+    let r: S = mki(&t);
+    gx = r.v;
+}

@@ -1,0 +1,40 @@
+tests/errors/memfix_frame_keeps_read.lap:84:10: error: cannot pass &q to 'leak', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 83), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'leak' copy the value it reads instead of the pointer
+     84 |     leak(&q);
+        |          ^
+tests/errors/memfix_frame_keeps_read.lap:90:14: error: cannot pass &q to 'leak_let', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 89), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'leak_let' copy the value it reads instead of the pointer
+     90 |     leak_let(&q);
+        |              ^
+tests/errors/memfix_frame_keeps_read.lap:96:14: error: cannot pass &q to 'leak_via', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 95), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'leak_via' copy the value it reads instead of the pointer
+     96 |     leak_via(&q);
+        |              ^
+tests/errors/memfix_frame_keeps_read.lap:103:11: error: cannot pass &pq to 'leak2', which keeps what it reads through its parameter 'ppp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 101), and 't' lives in this function's frame, which is gone after the return; store in what &pq points to the address of a global or of heap memory, or make 'leak2' copy the value it reads instead of the pointer
+    103 |     leak2(&pq);
+        |           ^
+tests/errors/memfix_frame_keeps_read.lap:110:16: error: cannot pass &s to 'leak_field', which keeps what it reads through its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 109, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store in what &s points to the address of a global or of heap memory, or make 'leak_field' copy the value it reads instead of the pointer
+    110 |     leak_field(&s);
+        |                ^
+tests/errors/memfix_frame_keeps_read.lap:119:15: error: cannot pass &a to 'leak_next', which keeps what it reads through its parameter 'n' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 117, stored in an element or a field of 'b'), and 't' lives in this function's frame, which is gone after the return; store in what &a points to the address of a global or of heap memory, or make 'leak_next' copy the value it reads instead of the pointer
+    119 |     leak_next(&a);
+        |               ^
+tests/errors/memfix_frame_keeps_read.lap:126:14: error: cannot pass &s to 'leak_int', which keeps what it reads through its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 125, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store in what &s points to the address of a global or of heap memory, or make 'leak_int' copy the value it reads instead of the pointer
+    126 |     leak_int(&s);
+        |              ^
+tests/errors/memfix_frame_keeps_read.lap:132:23: error: cannot pass &q to 'leak_global_field', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 131), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'leak_global_field' copy the value it reads instead of the pointer
+    132 |     leak_global_field(&q);
+        |                       ^
+tests/errors/memfix_frame_keeps_read.lap:140:10: error: cannot pass a to 'leak', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 138, stored in an element or a field of 'a'), and 't' lives in this function's frame, which is gone after the return; store in what a points to the address of a global or of heap memory, or make 'leak' copy the value it reads instead of the pointer
+    140 |     leak(a);
+        |          ^
+tests/errors/memfix_frame_keeps_read.lap:148:5: error: cannot pass ps to 'lk', which keeps what it reads through its parameter 'a' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 146, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store in what ps points to the address of a global or of heap memory, or make 'lk' copy the value it reads instead of the pointer
+    148 |     ps.lk();
+        |     ^
+tests/errors/memfix_frame_keeps_read.lap:155:11: error: cannot pass &s to 'leakg', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 154, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store in what &s points to the address of a global or of heap memory, or make 'leakg' copy the value it reads instead of the pointer
+    155 |     leakg(&s);
+        |           ^
+tests/errors/memfix_frame_keeps_read.lap:161:21: error: cannot pass &q to 'call_ptr', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 160), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'call_ptr' copy the value it reads instead of the pointer
+    161 |     call_ptr(&keep, &q);
+        |                     ^
+tests/errors/memfix_frame_keeps_read.lap:167:15: error: cannot pass &q to 'leak_loop', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 166), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'leak_loop' copy the value it reads instead of the pointer
+    167 |     leak_loop(&q, 2);
+        |               ^
+13 errors, compilation failed

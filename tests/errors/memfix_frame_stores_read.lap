@@ -1,0 +1,96 @@
+// A frame address that a function stores through another parameter, read through its parameter
+// (0.45.23): `fn put(o: **i64, pp: **i64) { *o = *pp; }` stores what pp points to through o, so
+// `put(out, &q)` with q = &t stores &t through out. Also into a global, a field, through another
+// function and a `let`, an integer, by an atomic store, and into a local that is then stored or
+// returned. Each compiled with 0.45.22. frame_keeps_ok.lap has what stays allowed.
+struct Box { p: *i64, v: i64 }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+
+fn put(o: **i64, pp: **i64) {
+    *o = *pp;
+}
+
+fn put_field(o: *Box, pp: **i64) {
+    o.p = *pp;
+}
+
+fn put_via(o: **i64, pp: **i64) {
+    put(o, pp);
+}
+
+fn put_let(o: **i64, pp: **i64) {
+    let r: *i64 = *pp;
+    *o = r;
+}
+
+fn copyv(o: *i64, p: *i64) {
+    *o = *p;
+}
+
+fn put_atomic(o: *volatile i64, p: *i64) {
+    atomic_store_release(o, *p);
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn through_parameter(out: **i64) {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    put(out, &q);
+}
+
+fn into_global() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    put(&gp, &q);
+}
+
+fn into_field(out: *Box) {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    put_field(out, &q);
+}
+
+fn by_another(out: **i64) {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    put_via(out, &q);
+}
+
+fn by_let(out: **i64) {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    put_let(out, &q);
+}
+
+fn integer(out: *i64) {
+    let t: i64 = 1;
+    let n: i64 = &t as i64;
+    copyv(out, &n);
+}
+
+fn atomic(out: *volatile i64) {
+    let t: i64 = 1;
+    let n: i64 = &t as i64;
+    put_atomic(out, &n);
+}
+
+fn local_then_global() {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let r: *i64 = &g;
+    put(&r, &q);
+    gp = r;
+}
+
+fn local_then_return() -> *i64 {
+    let t: i64 = 1;
+    let q: *i64 = &t;
+    let r: *i64 = &g;
+    put(&r, &q);
+    return r;
+}

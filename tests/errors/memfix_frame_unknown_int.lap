@@ -1,0 +1,38 @@
+// An integer, or an element of an integer array, whose address is taken and that gets a frame
+// address through a pointer whose origin the check does not follow (0.45.23): `*pn = &t as i64`
+// with pn = opaque(&n) may set n, so `gx = n` and `return n` store or return &t. 0.45.22 sent such a
+// store only to the locals that may hold a pointer, and all three compiled. A plain number stored
+// that way stays allowed (frame_keeps_ok.lap).
+let gx: i64 = 0;
+
+fn opaque(p: *i64) -> *i64 {
+    return (p as i64 * 1) as *i64;
+}
+
+fn main() -> i64 {
+    return 0;
+}
+
+fn stored() {
+    let t: i64 = 1;
+    let n: i64 = 0;
+    let pn: *i64 = opaque(&n);
+    *pn = &t as i64;
+    gx = n;
+}
+
+fn returned() -> i64 {
+    let t: i64 = 1;
+    let n: i64 = 0;
+    let pn: *i64 = opaque(&n);
+    *pn = &t as i64;
+    return n;
+}
+
+fn element() {
+    let t: i64 = 1;
+    let a: [i64; 2];
+    let pa: *i64 = opaque(&a[0]);
+    *pa = &t as i64;
+    gx = a[0];
+}

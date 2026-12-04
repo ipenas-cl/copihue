@@ -101,6 +101,7 @@ tests/lang/field_ptr_chain.lap
 tests/lang/fn_pointer.lap
 tests/lang/frame_escape_ok.lap
 tests/lang/frame_indirect_ok.lap
+tests/lang/frame_keeps_ok.lap
 tests/lang/frame_method_ok.lap
 tests/lang/frame_ok.lap
 tests/lang/frame_order_ok.lap

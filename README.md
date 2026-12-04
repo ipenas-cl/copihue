@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.22** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.23** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -65,6 +65,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Position-independent flat images (0.44.7), for a UEFI stub that the firmware loads at an address unknown at build time: `copihue --flat 0x1000 --pic` reaches globals, strings, `data` blocks and function addresses (`&f`, `ms64 fn` included) relative to RIP (`lea reg, [rel label]`, `default rel`), so the same bytes run at any address. `&block`, `&global` and `&local` (an output parameter) work in it. What would need a relocation (a global that holds the address of a string or of another global, `dd label` in a `data` block, a `bits 16/32` function, `section ... @ addr`, a label used as an immediate in `asm()`) is an error with its line and column. `--pic` needs `--flat` and cannot be combined with `--boot`, `--elf`, `--axe1` or `--axe2`. See the [reference](docs/REFERENCE.md#position-independent-images---pic).
 - UEFI applications (0.44.8): `copihue --pe-efi -o BOOTX64.EFI app.lap` writes a PE32+ file (x86-64, subsystem 10 EFI application, `.text`, `.data`, `.bss` and `.reloc` on their own pages) that the firmware loads and runs; it replaces the hand-written PE header around a `--flat 0x1000` stub. It is `--flat 0x1000 --pic` plus the header, so the `--pic` rules apply, and the entry is `ms64 fn _start(image: i64, st: *u64) -> i64` (`rcx` the image handle, `rdx` the system table; the result is the EFI_STATUS). Refused with `--flat`, `--boot`, `--elf`, `--axe1`, `--axe2`, `-c`, `--sizes` and `--native`; `-S` writes the assembly. Checked by a C reader of the headers, by 17 broken-on-purpose headers, and by QEMU with OVMF. See the [reference](docs/REFERENCE.md#uefi-applications---pe-efi).
 - Assignment targets: a store is never dropped in silence. `mem(8)[0] = 5;` with `fn mem(off: i64) -> *volatile u32` stores four bytes, volatile, through the pointer the call returns, as it would through a pointer variable; `f(x) = 5`, `3 = x`, `-x = 5` and the like are compile errors with the line. A store into a wider field or element computes `a + b` at the destination's width ([REFERENCE](docs/REFERENCE.md), Assignment targets).
+- Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
 - Values that were wrong in silence (0.45.21): a frame address kept in an element or a field of a local array or struct (`a[0] = &t; gp = a[0];`, also through a pointer to it, by a function, and by a literal), read back through a pointer (`gp = *pq`), set in a local integer through a pointer (`*pn = &t as i64`), or taken as `&q.a[i]` below a pointer to the frame is an error; a store through a pointer kept in a field of a local (`h.next = out; h.next.p = &t;`) is one through that pointer; and a store through a local pointer sets only the locals that pointer may point to, so a pointer that never pointed to the one written is no longer refused (below).
 - Values that were wrong in silence (0.45.20): a frame address stored in a local pointer through a pointer to it (`*pq = &t` with `pq = &q`, `set(&q, &t)`, an atomic store on `&q`) counts as an assignment of that local, so `gp = q` after it is an error; an atomic store of a frame address in a global or through a parameter is an error; a frame address passed to a function pointer is an error outside `main`, `_start` and a function that never returns; and a method call on a `let` without a type reads only the impl for the type the compiler gives it (below).
@@ -1137,7 +1138,7 @@ forder.lap:27:10: error: cannot store &t in the global 'gp', which outlives the 
 
 ### A store through a pointer to a local pointer is an assignment of it (0.45.20)
 
-`let pq: **i64 = &q; *pq = &t;` sets `q`: after it, `q` holds `&t`. The frame check now counts such a store as one more assignment of every local whose address is taken (`&q`) and that can hold a pointer (declared as a pointer, or a `let` without a type that is not an integer): a store through a local pointer (`*pq = e`, `pq[0] = e`, `*b.p = e`, `**ppq = e`), through a global, a frame address given to a function that stores through that parameter (`set(&q, &t)` with `fn set(pp: **i64, v: *i64) { *pp = v; }`), and `atomic_store_release`, `atomic_store_seq_cst`, `swap` and `compare_exchange` on `&q`. Since the address of `q` is taken, which assignment runs last is not followed. An atomic store of `&t` in a global or through a parameter is an error like `gp = &t`. `fwritten_ok.lap` prints `40` and `6`, each on its line:
+`let pq: **i64 = &q; *pq = &t;` sets `q`: after it, `q` holds `&t`. The frame check now counts such a store as one more assignment of every local whose address is taken (`&q`) and that can hold a pointer (declared as a pointer, or a `let` without a type that is not an integer; since 0.45.23 a store through a pointer whose origin is not followed reaches an integer too): a store through a local pointer (`*pq = e`, `pq[0] = e`, `*b.p = e`, `**ppq = e`), through a global, a frame address given to a function that stores through that parameter (`set(&q, &t)` with `fn set(pp: **i64, v: *i64) { *pp = v; }`), and `atomic_store_release`, `atomic_store_seq_cst`, `swap` and `compare_exchange` on `&q`. Since the address of `q` is taken, which assignment runs last is not followed. An atomic store of `&t` in a global or through a parameter is an error like `gp = &t`. `fwritten_ok.lap` prints `40` and `6`, each on its line:
 
 ```
 let g: i64 = 40;
@@ -1384,7 +1385,7 @@ Fix: as for any store through `out`, store the value or the address of a global 
 
 ### A store through a pointer sets only what the pointer may point to (0.45.21)
 
-In 0.45.20 a store through a local pointer counted as an assignment of every local whose address is taken. The frame check now keeps, for each pointer, the locals it may point into: those of the frame addresses it gets (`&q`, `&a[i]`, `&s.f`, an array), also through a copy of another pointer, a call that gives back its argument, and a pointer read through another one in one step (`*pp`, `ps.next`; since 0.45.22 in any number of steps). A store through it counts only for those. A pointer whose origin it does not follow (a call that does not give back its argument, arithmetic it does not follow, `&P { ... }`) still counts for every local whose address is taken. `ftargets_ok.lap` prints `7`:
+In 0.45.20 a store through a local pointer counted as an assignment of every local whose address is taken. The frame check now keeps, for each pointer, the locals it may point into: those of the frame addresses it gets (`&q`, `&a[i]`, `&s.f`, an array), also through a copy of another pointer, a call that gives back its argument, and a pointer read through another one in one step (`*pp`, `ps.next`; since 0.45.22 in any number of steps). A store through it counts only for those. A pointer whose origin it does not follow (a call that does not give back its argument, arithmetic it does not follow; `&P { ... }` until 0.45.23, which points to its literal since) still counts for every local whose address is taken. `ftargets_ok.lap` prints `7`:
 
 ```
 let g: i64 = 40;
@@ -1502,7 +1503,7 @@ freads.lap:24:10: error: cannot store *pp in the global 'gp', which outlives the
 3 errors, compilation failed
 ```
 
-With 0.45.21 all three compiled, and so did the 26 forms measured (the three above, `return b.p`, `return a[i]`, `return n.next.p`, `return **ppp`, an integer read back, through another function, a generic, a method, an atomic load, `swap`, a call that gives back either argument, in a loop, a field of what the call gives, `first(&q) + 8`, kept by a function, stored through a parameter). Fix: keep in what the parameter points to the address of a global or of heap memory, or use what the function gives back only inside the frame. Refused although safe: a read through a pointer whose origin is not followed gives what any local whose address is taken holds, also when the pointer cannot point there. Not followed: a function that keeps (in a global) or stores through another parameter what it reads through a parameter (`fn leak(pp: **i64) { gp = *pp; }`), and a field of a struct a call returns by value (`gp = idb(s).p`).
+With 0.45.21 all three compiled, and so did the 26 forms measured (the three above, `return b.p`, `return a[i]`, `return n.next.p`, `return **ppp`, an integer read back, through another function, a generic, a method, an atomic load, `swap`, a call that gives back either argument, in a loop, a field of what the call gives, `first(&q) + 8`, kept by a function, stored through a parameter). Fix: keep in what the parameter points to the address of a global or of heap memory, or use what the function gives back only inside the frame. Refused although safe: a read through a pointer whose origin is not followed gives what any local whose address is taken holds, also when the pointer cannot point there. Not followed: a function that keeps (in a global) or stores through another parameter what it reads through a parameter (`fn leak(pp: **i64) { gp = *pp; }`), and a field of a struct a call returns by value (`gp = idb(s).p`); both are followed since 0.45.23 (below).
 
 ### A read of more than one step (0.45.22)
 
@@ -1586,6 +1587,185 @@ fentry.lap:4:12: error: cannot return n: it holds &t (line 3), and 't' lives in 
 ```
 
 Fix: return the value. No program of `tests/`, `examples/` or `bench/` changed its assembly or stopped compiling in any mode for these four rules; one `.err` has the shorter hint of `main` (CHANGELOG, 0.45.22). [REFERENCE](docs/REFERENCE.md), Storing a pointer into the frame, lists what is still not followed.
+
+### What a function keeps or stores that it reads through its parameter (0.45.23)
+
+`fn leak(pp: **i64) { gp = *pp; }` keeps in a global what `pp` points to, not `pp`; `fn put(o: **i64, pp: **i64) { *o = *pp; }` stores it through `o`. 0.45.22 said in a function's summary what it gives back that it reads through a parameter, not what it keeps or stores, so `leak(&q)` and `put(out, &q)` with `q = &t` compiled. The summary now also says what a function keeps after it returns (in a global, through one, or by passing it to a function that does) and what it stores through each other parameter, of what it reads through a parameter, in the same four ways as what it gives back (one step or more, an integer field apart). The caller reads that through its argument: kept or stored where it outlives the frame, a frame address there is an error; stored through a pointer to a local, the local gets it. Also through a `let`, another function, a generic, a method, a function pointer the function calls with it, a loop, and an atomic store. `fkeeps_ok.lap` prints `40`, `6` and `3`, each on its line:
+
+```
+struct Box { p: *i64, v: i64 }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+fn leak(pp: **i64) {
+    gp = *pp;
+}
+
+fn leak_int(b: *Box) {
+    gx = b.v;
+}
+
+fn put(o: **i64, pp: **i64) {
+    *o = *pp;
+}
+
+fn keep_global() -> i64 {
+    let q: *i64 = &g;
+    leak(&q);                    // keeps &g
+    return *gp;
+}
+
+fn put_into_local() -> i64 {
+    let t: i64 = 6;
+    let q: *i64 = &t;
+    let r: *i64 = &g;
+    put(&r, &q);                 // r gets &t, used only here
+    return *r;
+}
+
+fn keep_int_field() -> i64 {
+    let t: i64 = 1;
+    let b: Box;
+    b.p = &t;
+    b.v = 3;
+    leak_int(&b);                // keeps the integer field, apart from p
+    return gx;
+}
+
+fn main() -> i64 {
+    print_int(keep_global());    // 40
+    println("");
+    print_int(put_into_local()); // 6
+    println("");
+    print_int(keep_int_field()); // 3
+    println("");
+    return 0;
+}
+```
+
+`fkeeps.lap` has the same `leak` and `put`, and calls them with `let q: *i64 = &t;`:
+
+```
+fkeeps.lap:14:10: error: cannot pass &q to 'leak', which keeps what it reads through its parameter 'pp' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 13), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'leak' copy the value it reads instead of the pointer
+     14 |     leak(&q);
+        |          ^
+fkeeps.lap:20:14: error: cannot pass &q to 'put', which stores what it reads through its parameter 'pp' through its parameter 'o', so it would be stored through the parameter 'out', whose memory the caller keeps: what is read through it holds &t (line 19), and 't' lives in this function's frame, which is gone after the return; store in what &q points to the address of a global or of heap memory, or make 'put' copy the value it reads instead of the pointer
+     20 |     put(out, &q);
+        |              ^
+2 errors, compilation failed
+```
+
+With 0.45.22 both compiled, and so did the 29 forms measured (also `let r = *pp; gp = r;`, through another function, two steps, a field, a field of what a field points to, an integer field that holds `&t as i64`, a field of a global, an array, a method, a generic, a function pointer, a loop, a store into a global, a field or a local that is then stored or returned, and `atomic_store_release(o, *p)`). Fix: keep in what the argument points to the address of a global or of heap memory, or make the function copy the value it reads (`gx = **pp`) rather than the pointer. Refused although safe: a variable whose address is taken has no order (as before), so `let q: *i64 = &t; q = &g; leak(&q);` is refused, as `gp = first(&q)` already was in 0.45.22.
+
+### A part of the struct a call returns by value (0.45.23)
+
+`gp = idb(s).p`, with `fn idb(s: S) -> S { return s; }` and `s.p = &t`, stores `&t`; 0.45.22 followed `let r = idb(s); gp = r.p;` but not the field of the call itself. A part of a struct a call returns by value (`f(x).p`, `f(x).s.p`, `f(x).a[i]`) now comes from where the call's value does. And since a function's summary says which arguments it may give back but not in which field, a struct that gets a frame address from a call has it in its integer fields too: `fn mki(x: *i64) -> S { return S { p: 0, v: x as i64 }; }` puts it in `v`, and `let r: S = mki(&t); gx = r.v;` compiled in 0.45.22. `fpart_ok.lap` prints `43` and `7`, each on its line:
+
+```
+struct S { p: *i64, v: i64 }
+
+let g: i64 = 40;
+let gp: *i64 = 0;
+let gx: i64 = 0;
+
+fn mk(x: *i64, v: i64) -> S {
+    return S { p: x, v: v };
+}
+
+fn global_field() -> i64 {
+    gp = mk(&g, 0).p;            // &g may be kept
+    return *gp + 3;
+}
+
+fn int_field() -> i64 {
+    gx = mk(&g, 7).v;
+    return gx;
+}
+
+fn main() -> i64 {
+    print_int(global_field());   // 43
+    println("");
+    print_int(int_field());      // 7
+    println("");
+    return 0;
+}
+```
+
+`fpart.lap` has `idb` and `mki` as above:
+
+```
+fpart.lap:18:17: error: cannot store idb(...).p in the global 'gp', which outlives the function: it comes from &t (line 17, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     18 |     gp = idb(s).p;
+        |                 ^
+fpart.lap:24:12: error: cannot store r.v in the global 'gx', which outlives the function: it comes from &t (line 23), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     24 |     gx = r.v;
+        |            ^
+2 errors, compilation failed
+```
+
+With 0.45.22 both compiled, and so did the 11 forms measured (also `return idb(s).p`, `mk(&t).p` stored, through a `let`, passed to a function that keeps it, stored through a parameter, `mkw(&t).s.p`, `mkw(&t).a[0]`, `mk(&t).p as i64`, and `mki(&t).v`). Fix: as for any store of a frame address. Refused although safe: an integer field of a struct a call returns when the call gets a frame address and puts it in another field (`gx = mk(&t, 0).v`); use that field inside the frame, or give the call the address of a global.
+
+### A value read through `&P { ... }`, and an integer set through a pointer not followed (0.45.23)
+
+`&P { ... }` is storage of the frame. 0.45.22 treated a pointer to it as one whose origin is not followed, which reads what the locals whose address is taken hold, not what the literal's fields hold: `let q: *P = &P { p: &t, v: 0 }; gp = q.p;` compiled. A pointer to the literal now reads, and stores into, what its fields hold, its integer fields apart. And a store through a pointer whose origin is not followed now reaches every local whose address is taken, also an integer or an array of integers (0.45.22 left those out, so `*pn = &t as i64` with `pn = opaque(&n)` and then `gx = n` compiled). `flit_ok.lap` prints `6` and `9`, each on its line:
+
+```
+struct S { p: *i64, v: i64 }
+
+fn opaque(p: *i64) -> *i64 {
+    return (p as i64 * 1) as *i64;
+}
+
+fn literal_in_frame() -> i64 {
+    let t: i64 = 2;
+    let q: *S = &S { p: &t, v: 4 };
+    return q.v + *q.p;           // read only here
+}
+
+fn number_not_followed() -> i64 {
+    let n: i64 = 0;
+    let pn: *i64 = opaque(&n);
+    *pn = 9;                     // a number, not an address
+    return n;
+}
+
+fn main() -> i64 {
+    print_int(literal_in_frame());    // 6
+    println("");
+    print_int(number_not_followed()); // 9
+    println("");
+    return 0;
+}
+```
+
+`flit.lap` has the same `opaque`:
+
+```
+flit.lap:13:12: error: cannot store q.p in the global 'gp', which outlives the function: it comes from &t (line 12), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     13 |     gp = q.p;
+        |            ^
+flit.lap:21:10: error: cannot store n in the global 'gx', which outlives the function: it holds &t (line 20, stored through a pointer to it), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+     21 |     gx = n;
+        |          ^
+2 errors, compilation failed
+```
+
+With 0.45.22 both compiled, and so did the 8 forms measured (also `return q.p`, `q.p = &t` and a copy of `q` before the read, an integer field of the literal that holds `&t as i64`, `return n`, and an element of an integer array). Fix: as for any store of a frame address. Refused although safe: an integer whose address is taken, when a store through a pointer whose origin is not followed writes a frame address (as a pointer was already).
+
+### The message of a value read through a pointer (0.45.23)
+
+A value that got a frame address by a read through a pointer holds what any assignment stored where the pointer may point; the message said `(this check does not follow which assignment runs last)`, which is about the assignments of the variable itself. It now says that the value was read through a pointer. `fmsg.lap` has `let q: *i64 = &g; let pq: **i64 = &q; *pq = &t; let r: *i64 = *pq; gp = r;`:
+
+```
+fmsg.lap:10:10: error: cannot store r in the global 'gp', which outlives the function: it holds &t (line 8, stored through a pointer to it and read back through a pointer), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     10 |     gp = r;
+        |          ^
+1 error, compilation failed
+```
+
+(0.45.22 wrote `(line 8, stored through a pointer to it)` and the sentence of the order.) Without the store through `pq` it says `(line N, read through a pointer)`. Fix: as before. No program of `tests/`, `examples/` or `bench/` changed its assembly or stopped compiling in any mode for these rules; one `.err` has the new message (`memfix_frame_chain.err`, CHANGELOG, 0.45.23).
 
 ### A function cannot be named like a built-in (0.45.17)
 
