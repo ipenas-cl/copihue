@@ -1,0 +1,10 @@
+// --flat 0x400000 --axe2 of a program with a .bss and no .data: the image in the file is its
+// text page whole, and the bss (no bytes in the file) starts on the page after it.
+// tests/memfix/kernel_axe2_load.lap loads it in QEMU, zero-fills the bss and calls _start,
+// which gives 42 when y starts at zero.
+let y: i64;
+
+fn _start() -> i64 {
+    y = y + 42;
+    return y;
+}

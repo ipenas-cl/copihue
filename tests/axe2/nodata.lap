@@ -1,0 +1,6 @@
+// --flat 0x400000 --axe2 of a program with no .data and no .bss: the image in the file is its
+// text page whole (4096 bytes, zeros after the code), the size the header gives the text.
+// tests/memfix/kernel_axe2_load.lap loads it in QEMU and calls _start, which gives 42.
+fn _start() -> i64 {
+    return 42;
+}

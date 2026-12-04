@@ -143,6 +143,11 @@
 #    field of the struct a call returns when the call got &t for another field, subtracts two
 #    addresses, runs an asm that moves no data next to &t and one that moves data in a function
 #    that gets only values, and reads rsp in an asm of kmain, which never returns.
+#    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
+#    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
+#    kernel checks the header as a loader does (the text in whole pages, at least the text in the
+#    file, the memory size, the entry), copies the image to 0x400000, zero-fills the rest and calls
+#    _start, which gives 42. 0.45.27 wrote only the bytes of the code of a program with no .data.
 #    Every disk is made by tests/lib/kernel_image.sh, which refuses an image larger than the sectors
 #    the boot sector reads (8192 bytes) with its size.
 # 2b. (0.45.9) Two files on one command, the first using the constants of the second
@@ -249,7 +254,8 @@ for K in tests/memfix/kernel.lap tests/memfix/kernel_addr.lap tests/memfix/kerne
          tests/memfix/kernel_syscall_pair.lap tests/memfix/kernel_frame_align.lap \
          tests/memfix/kernel_syscall_clear.lap tests/memfix/kernel_frame_align_wide.lap \
          tests/memfix/kernel_syscall_xmm.lap tests/memfix/kernel_enum_method.lap \
-         tests/memfix/kernel_entry_address_ok.lap tests/memfix/kernel_frame_parts_ok.lap; do
+         tests/memfix/kernel_entry_address_ok.lap tests/memfix/kernel_frame_parts_ok.lap \
+         tests/memfix/kernel_axe2_load.lap; do
 for opt in -O0 -O2; do
   "$CC" --freestanding $opt -o "$WORK/f.asm" "$K" 2>"$WORK/err.txt" || bad "$K --freestanding $opt: $(head -3 "$WORK/err.txt")"
   ( cd "$WORK" && "$CC" --flat 0x8000 -S $opt -o fl.asm "$ROOT/$K" ) 2>"$WORK/err.txt" || bad "$K --flat -S $opt: $(head -3 "$WORK/err.txt")"
@@ -300,6 +306,19 @@ for mode in -O0 -O2 "-c -O0" "-c -O2"; do
 done
 
 # 3. QEMU
+# $WORK/disk.img for 8 seconds, COM1 in $WORK/serial.txt; the arguments are more QEMU options.
+qemu_serial() {
+  rm -f "$WORK/serial.txt"
+  perl -e 'my $p = fork(); if (!$p) { exec @ARGV; exit 127 } $SIG{ALRM} = sub { kill "KILL", $p }; alarm 8; waitpid($p, 0);' \
+    qemu-system-x86_64 -display none -boot a -drive file="$WORK/disk.img",format=raw,if=floppy,index=0 \
+    -serial file:"$WORK/serial.txt" "$@" </dev/null >/dev/null 2>&1 || true
+}
+# $1 = what ran, $2 = what COM1 must say; LEAK or FAIL is a failure too.
+serial_check() {
+  grep -q "$2" "$WORK/serial.txt" 2>/dev/null || bad "$1: COM1 should be $2, got '$(cat "$WORK/serial.txt" 2>/dev/null)'"
+  grep -q -e LEAK -e FAIL "$WORK/serial.txt" 2>/dev/null && bad "$1: COM1 says '$(cat "$WORK/serial.txt")'"
+  ok
+}
 if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
   if ! ( cd "$WORK" && "$CC" --boot -o boot.bin "$ROOT/tests/usermode/boot.lap" 2>err.txt ); then
     bad "boot sector: $(cat "$WORK/err.txt")"
@@ -382,15 +401,25 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
       fi
       kernel_disk "$K $build" tests/usermode/boot.lap "$WORK/boot.bin" "$WORK/kern.bin" "$WORK/disk.img" \
         || { bad "$KERNEL_IMAGE_ERROR"; continue; }
-      rm -f "$WORK/serial.txt"
-      perl -e 'my $p = fork(); if (!$p) { exec @ARGV; exit 127 } $SIG{ALRM} = sub { kill "KILL", $p }; alarm 8; waitpid($p, 0);' \
-        qemu-system-x86_64 -display none -boot a -drive file="$WORK/disk.img",format=raw,if=floppy,index=0 \
-        -serial file:"$WORK/serial.txt" </dev/null >/dev/null 2>&1 || true
+      qemu_serial
       want=MEMOK
       case $K in tests/memfix/kernel_ud.lap|tests/memfix/kernel_arr2.lap) want=UD6OK ;; esac
-      grep -q "$want" "$WORK/serial.txt" 2>/dev/null || bad "$K $build: COM1 should be $want, got '$(cat "$WORK/serial.txt" 2>/dev/null)'"
-      grep -q -e LEAK -e FAIL "$WORK/serial.txt" 2>/dev/null && bad "$K $build: COM1 says '$(cat "$WORK/serial.txt")'"
-      ok
+      serial_check "$K $build" "$want"
+    done
+    # The AXE2 loader: the program's file goes to 0x100000, where the kernel reads it.
+    K=tests/memfix/kernel_axe2_load.lap
+    for prog in nodata bss_only; do
+      for build in -O0 -O2 "-O0 --checked" "-O2 --checked"; do
+        # shellcheck disable=SC2086
+        if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt &&
+               "$CC" $build --flat 0x400000 --axe2 -o prog.axe "$ROOT/tests/axe2/$prog.lap" 2>>err.txt ); then
+          bad "$K $prog $build: $(cat "$WORK/err.txt")"; continue
+        fi
+        kernel_disk "$K $build" tests/usermode/boot.lap "$WORK/boot.bin" "$WORK/kern.bin" "$WORK/disk.img" \
+          || { bad "$KERNEL_IMAGE_ERROR"; continue; }
+        qemu_serial -device loader,file="$WORK/prog.axe",addr=0x100000,force-raw=on
+        serial_check "$K with tests/axe2/$prog.lap $build" MEMOK
+      done
     done
   fi
 elif [ "${CMP_REQUIRE:-0}" = 1 ]; then

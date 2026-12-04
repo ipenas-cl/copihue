@@ -3585,15 +3585,15 @@ entry=0x400000
 | offset | size | field |
 |---|---|---|
 | 0 | 4 | magic `AXE2` (`41 58 45 32`) |
-| 4 | 4 | bytes of image in the file (the bytes after the header) |
+| 4 | 4 | bytes of image in the file (the bytes after the header), never less than the bytes of text |
 | 8 | 8 | entry point: the virtual address of `_start` (`0x400000` for a plain program) |
 | 16 | 4 | bytes of text: the text rounded up to whole 4096-byte pages |
 | 20 | 4 | size in memory: from the load address to the end of the bss, never less than the image bytes |
 | 24 | 8 | reserved, zero |
 
-The layout in memory is the text first, the data starting at the page after the text (the compiler emits `section .data align=4096`), and the bss right after the data, with no bytes in the file: the loader zero-fills from the end of the file bytes to the memory size. A program with no data has no bytes after the text in the file, and its bss starts on the page after the text too. `align(4096) fn` is how code gets into a second text page. A function whose frame is 4096 bytes or more probes the stack page by page in its prologue (see Stack probing under Declarations), so a guard page under the stack of an AXE2 process is reached by a large frame instead of being stepped over. The header describes only `.text`, `.data` and `.bss`: any other named section, or an `@` load address, is `--axe2: section '.extra' is not allowed; an AXE2 image is .text, .data and .bss` (a section named `.text`, `.data` or `.bss` with no address is fine).
+The layout in memory is the text first, the data starting at the page after the text (the compiler emits `section .data align=4096`), and the bss right after the data, with no bytes in the file: the loader zero-fills from the end of the file bytes to the memory size. The image in the file holds the text pages whole: in a program with data the bytes between the code and the data page are nasm's zero padding, and a program with no data (with or without a bss) has its code and then zeros up to the bytes of text, which is its whole image; its bss starts on the page after the text too. 0.45.27 and earlier wrote only the code of a program with no data, so the header said, for example, text 4096 with an image of 14 bytes, which the loader refuses (`image >= text` fails); since 0.45.28 that image is 4096. `align(4096) fn` is how code gets into a second text page. A function whose frame is 4096 bytes or more probes the stack page by page in its prologue (see Stack probing under Declarations), so a guard page under the stack of an AXE2 process is reached by a large frame instead of being stepped over. The header describes only `.text`, `.data` and `.bss`: any other named section, or an `@` load address, is `--axe2: section '.extra' is not allowed; an AXE2 image is .text, .data and .bss` (a section named `.text`, `.data` or `.bss` with no address is fine).
 
-Limits (the loader's: 1 to 16 pages of 4096): the image in the file at most 65536 bytes, and the memory size at most 65536. Over either is an error (`--axe2: the image is 65556 bytes (17 pages); the limit is 65536 bytes (16 pages)`, or `the image with its bss is ... bytes`). The entry point `_start` must be inside the text (`--axe2: the entry point _start (0x401000) is outside the text (0x400000 to 0x400014)`; it happens when `_start` is placed in another section such as `.data`), and the text cannot be empty. On any error no output file is written. With `--sizes` the AXE2 build also prints `text_bytes=`, `image=`, `memsize=` and `entry=0x...`:
+Limits (the loader's: 1 to 16 pages of 4096): the image in the file at most 65536 bytes, and the memory size at most 65536. Over either is an error (`--axe2: the image is 69632 bytes (17 pages); the limit is 65536 bytes (16 pages)` for 16 pages and 20 bytes of text with no data, the text padded to its pages; 0.45.27 said `65556 bytes`; or `the image with its bss is ... bytes`). To fix it keep the code and data in 16 pages: drop an `align(4096)` from a function that does not need a page of its own, or split the program. The entry point `_start` must be inside the text (`--axe2: the entry point _start (0x401000) is outside the text (0x400000 to 0x400014)`; it happens when `_start` is placed in another section such as `.data`), and the text cannot be empty. On any error no output file is written. With `--sizes` the AXE2 build also prints `text_bytes=`, `image=`, `memsize=` and `entry=0x...`:
 
 ```
 text=4116
@@ -3610,6 +3610,22 @@ bss_at=0x40200c
 `data_at` and `bss_at` are the addresses where the `.data` and `.bss` sections start (the lines were added in 0.44.3; the first seven are unchanged). With them an `align(4096) let` can be checked without running the image (see Alignment).
 
 `tests/axe2/layout.lap` is that program: `_start` at byte 0, `second()` aligned to the second page, a `let` array and scalar in the data, and a bss. The suite checks each header field, the page positions, and the full file against `tests/expected/axe2/layout.hex`, and the four error cases (`err_pages`, `err_bss`, `err_entry`, `err_section`).
+
+A program with no data, `tests/axe2/nodata.lap` (`fn _start() -> i64 { return 42; }`), prints with `--sizes`:
+
+```
+text=20
+data=0
+bss=0
+text_bytes=4096
+image=4096
+memsize=4096
+entry=0x400000
+data_at=0x401000
+bss_at=0x401000
+```
+
+The suite checks those lines, the header (image 4096, text 4096), the file of 4128 bytes and that every byte after the 20 of code is zero; `tests/axe2/bss_only.lap` is the same with a bss (`memsize=4104`), and `tests/axe2/max_pages.lap` (sixteen text pages, no data) has an image of exactly 65536. `tests/memfix/kernel_axe2_load.lap` is a loader that QEMU runs with the file of each of the two at `0x100000` (`-device loader,force-raw=on`): it checks the header (magic, text in whole pages, image at least the text, memory size between the image and 16 pages, entry inside the text, reserved zero), copies the image to `0x400000`, zero-fills to the memory size and calls `_start`, which must give 42. With the files of 0.45.27 it stops at "image at least the text" (`FAIL03`). The `mkaxe.sh -a` of the system that loads these files is not in this repository and was not run.
 
 
 ## Boot sectors
