@@ -1,0 +1,50 @@
+// A statement that only computes a value drops it, and almost always meant something else: `x == 1;`
+// for `x = 1;`, a for step `i + 1` for `i = i + 1` (0.45.25, hallazgo 86). Each form is an error that
+// says how to drop the value on purpose (`let _ = e;`); `==` on a place also offers the assignment.
+// 0.45.24 compiled every line and evaluated it (since 0.45.18). A call or an assignment alone is
+// still a statement, and `let _ = e;` still drops e (tests/lang/expr_stmt.lap).
+struct P { x: i64, y: i64 }
+
+let g: i64 = 0;
+
+fn bump(p: *i64) -> i64 {
+    *p = *p + 1;
+    return *p;
+}
+
+fn ptr(p: *i64) -> *i64 { return p; }
+
+fn main() -> i64 {
+    let x: i64 = 3;
+    let a: [i64; 2] = [1, 2];
+    let q: *i64 = &x;
+    let s: P = P { x: 1, y: 2 };
+    x == 1;
+    a[0] == x;
+    s.x == 2;
+    *q == 4;
+    bump(&x) == 1;
+    x != 1;
+    x < 1;
+    x >= 1;
+    x + 1;
+    x * 2;
+    -x;
+    !x;
+    x && g;
+    x > 0 && bump(&x) > 0;
+    x;
+    g;
+    5;
+    "hi";
+    *q;
+    *ptr(&x);
+    &x;
+    a[1];
+    a[bump(&x) - 4];
+    s.x;
+    x as u8;
+    P { x: 1, y: 2 };
+    for (let i: i64 = 0; i < 3; i + 1) { bump(&x); }
+    return x;
+}

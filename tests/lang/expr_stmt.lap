@@ -1,7 +1,8 @@
-// A statement that is an expression other than a call or an assignment evaluates its operands,
-// calls included, and drops the value, as `let _ = e;` does (0.45.18, hallazgo 84). bump(&n) adds 1
-// to n; step(k) appends the digit k to trail, so the order of the calls shows. With 0.45.17 none of
-// these statements generated anything: n stayed 0 and trail 0. Each value on its line.
+// `let _ = e;` evaluates the operands of e, calls included, and drops the value (0.45.18, hallazgo
+// 84). bump(&n) adds 1 to n; step(k) appends the digit k to trail, so the order of the calls shows.
+// Until 0.45.24 each line was the bare statement `e;`, evaluated the same way; since 0.45.25 that is
+// an error (hallazgo 86) and `let _ = e;` is how to write it. With 0.45.17 none of these statements
+// generated anything: n stayed 0 and trail 0. Each value on its line.
 struct P { x: i64, y: i64 }
 
 let trail: i64 = 0;
@@ -35,23 +36,23 @@ fn step(k: i64) -> i64 {
 fn main() -> i32 {
     let n: i64 = 0;
     let a: [i64; 4];
-    bump(&n) + 1;
-    -bump(&n);
+    let _ = bump(&n) + 1;
+    let _ = -bump(&n);
     show(n);                        // 2
-    bump(&n) == 1;
-    bump(&n) > 0 && bump(&n) > 0;
+    let _ = bump(&n) == 1;
+    let _ = bump(&n) > 0 && bump(&n) > 0;
     show(n);                        // 5
-    a[bump(&n) - 6];
-    *bump_ptr(&n);
-    bump(&n) as u8;
-    bump_p(&n).x;
+    let _ = a[bump(&n) - 6];
+    let _ = *bump_ptr(&n);
+    let _ = bump(&n) as u8;
+    let _ = bump_p(&n).x;
     show(n);                        // 9
-    bump(&n) * (bump(&n) + 2);
+    let _ = bump(&n) * (bump(&n) + 2);
     show(n);                        // 11
-    step(1) + step(2) * step(3);
+    let _ = step(1) + step(2) * step(3);
     show(trail);                    // 123
-    n;
-    5;
+    let _ = n;
+    let _ = 5;
     show(n);                        // 11
     return 0;
 }

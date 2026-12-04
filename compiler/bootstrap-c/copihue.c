@@ -3701,10 +3701,11 @@ AstNode* parse_primary(Parser* p) {
                 if (qual && !cd->pub && !same_mod(cd->mod, g_file_mod))
                     diag_error(t.line, t.col, "constant '%s::%.*s' is private to its module", qual,
                                (int)(t.len - strlen(qual) - 2), t.s + strlen(qual) + 2);
-                if ((!g_no_eq && check_tok(p, T_EQ)) || check_tok(p, T_PLUSEQ) ||
-                    check_tok(p, T_MINUSEQ) || check_tok(p, T_STAREQ) || check_tok(p, T_SLASHEQ) ||
-                    check_tok(p, T_MODEQ) || check_tok(p, T_PLUSPLUS) || check_tok(p, T_MINUSMINUS))
-                {
+                AstNode* use;
+                int assigned = (!g_no_eq && check_tok(p, T_EQ)) || check_tok(p, T_PLUSEQ) ||
+                               check_tok(p, T_MINUSEQ) || check_tok(p, T_STAREQ) || check_tok(p, T_SLASHEQ) ||
+                               check_tok(p, T_MODEQ) || check_tok(p, T_PLUSPLUS) || check_tok(p, T_MINUSMINUS);
+                if (assigned) {
                     // Report it and read the rest of the statement, so one mistake is one error.
                     int incdec = check_tok(p, T_PLUSPLUS) || check_tok(p, T_MINUSMINUS);
                     diag_error(t.line, t.col, "cannot assign to a constant");
@@ -3712,7 +3713,9 @@ AstNode* parse_primary(Parser* p) {
                     if (!incdec) parse_expr(p);
                 }
                 free(qual);
-                return const_use(cd, t);
+                use = const_use(cd, t);
+                if (assigned) use->flags |= AF_BAD;
+                return use;
             }
         }
         // `<...>` is a type-argument list only when a real `>` closes it and
@@ -3813,11 +3816,13 @@ AstNode* parse_primary(Parser* p) {
             // `x = v` assigns x only where an expression begins. After an operator
             // (`-x = v`, `a + b = v`, `&x = v`) the target would be the operator's
             // result, and x would be assigned in silence.
-            if (start_pos != g_expr_start)
+            int after_op = start_pos != g_expr_start;
+            if (after_op)
                 diag_error(t.line, t.col,
                            "the assignment target is not assignable: the result of an operator expression");
             advance_tok(p);
             AstNode* assign = ast_new(AST_ASSIGN);
+            if (after_op) assign->flags |= AF_BAD;
             assign->name = strndup(t.s, t.len);
             assign->qual = qual;
             ast_add(assign, parse_expr(p));
@@ -8775,7 +8780,7 @@ static int arith_can_wrap(Codegen* cg, AstNode* e) {
 
 static void append_place(AstNode* n, char* buf, int len);
 
-// The source text of an arithmetic expression, for a message: `(a + b) / 2`. A
+// The source text of an expression, for a message: `(a + b) / 2`, `x == 1`. A
 // nested operator is in parentheses unless it is the left operand of one of the
 // same kind. With to_i64, the first operand that is not a number gets ` as i64`.
 static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n, int* cap);
@@ -8786,21 +8791,29 @@ static AstNode* as_written(AstNode* e) {
     return e;
 }
 
+// An operator with two operands that a message spells between them: arithmetic,
+// a comparison, && and ||.
+static int is_binary_text(AstNode* e) {
+    return e && e->op && e->child_count == 2 &&
+           (e->type == AST_BINOP || e->type == AST_COMPARE || e->type == AST_LOGICAL);
+}
+
 static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
     e = as_written(e);
-    if (is_arith_node(e)) {
+    if (e && e->type == AST_UNARY && e->op && e->child_count == 1) {
         AstNode* l = as_written(e->children[0]);
-        AstNode* r = e->type == AST_UNARY ? NULL : as_written(e->children[1]);
-        if (e->type == AST_UNARY) {
-            buf_add(s, n, cap, e->op);
-            append_operand(l, l && l->type == AST_BINOP, to_i64, s, n, cap);
-            return;
-        }
-        append_operand(l, l && l->type == AST_BINOP && l->op && strcmp(l->op, e->op), to_i64, s, n, cap);
+        buf_add(s, n, cap, e->op);
+        append_operand(l, is_binary_text(l), to_i64, s, n, cap);
+        return;
+    }
+    if (is_binary_text(e)) {
+        AstNode* l = as_written(e->children[0]);
+        AstNode* r = as_written(e->children[1]);
+        append_operand(l, is_binary_text(l) && strcmp(l->op, e->op), to_i64, s, n, cap);
         buf_add(s, n, cap, " ");
         buf_add(s, n, cap, e->op);
         buf_add(s, n, cap, " ");
-        append_operand(r, r && r->type == AST_BINOP, to_i64, s, n, cap);
+        append_operand(r, is_binary_text(r), to_i64, s, n, cap);
         return;
     }
     if (e && e->type == AST_CAST && e->child_count == 1 && e->value) {
@@ -14700,10 +14713,12 @@ static void append_place(AstNode* n, char* buf, int len) {
     if ((n->type == AST_IDENT && n->name) || (n->type == AST_NUMBER && n->value)) {
         append_text(buf, len, n->type == AST_IDENT ? n->name : n->value);
     } else if (n->type == AST_INDEX && n->child_count >= 2) {
+        char* index = expr_text(n->children[1], 0);
         append_place(n->children[0], buf, len);
         append_text(buf, len, "[");
-        append_place(n->children[1], buf, len);
+        append_text(buf, len, index);
         append_text(buf, len, "]");
+        free(index);
     } else if (n->type == AST_FIELD_ACCESS && n->child_count == 1) {
         append_receiver(n->children[0], buf, len);
         append_text(buf, len, n->name);
@@ -14720,6 +14735,8 @@ static void append_place(AstNode* n, char* buf, int len) {
     } else if (n->type == AST_STRUCT_LITERAL && n->struct_type) {
         append_text(buf, len, n->struct_type);
         append_text(buf, len, " { ... }");
+    } else if (n->type == AST_STRING || n->type == AST_ARRAY_LITERAL) {
+        append_text(buf, len, n->type == AST_STRING ? "\"...\"" : "[...]");
     } else {
         append_text(buf, len, "this expression");
     }
@@ -21768,9 +21785,10 @@ static void gen_discard(Codegen* cg, AstNode* e) {
 }
 
 // An expression other than a call or an assignment standing as a statement
-// (`bump(&x) + 1;`, `-f();`, `a[f()];`, `x;`). Its value is dropped and its
-// operands are evaluated, as in `let _ = e;` (hallazgo 84: before 0.45.18
-// nothing of it was generated, not even its calls).
+// (`bump(&x) + 1;`, `-f();`, `a[f()];`, `x;`). Its value would be dropped: an
+// error since 0.45.25 (refuse_dropped_value). It is still generated as
+// `let _ = e;`, so what else is wrong in it is reported too (hallazgo 84: before
+// 0.45.18 nothing of it was generated, not even its calls).
 static int drops_value(const AstNode* n) {
     switch (n->type) {
     case AST_IDENT: case AST_NUMBER: case AST_STRING: case AST_BINOP: case AST_COMPARE:
@@ -21780,6 +21798,52 @@ static int drops_value(const AstNode* n) {
     default:
         return 0;
     }
+}
+
+// 1 if a node of e carries AF_BAD: its error is already reported.
+static int holds_bad(const AstNode* e) {
+    if (!e) return 0;
+    if (e->flags & AF_BAD) return 1;
+    for (int i = 0; i < e->child_count; i++)
+        if (holds_bad(e->children[i])) return 1;
+    return 0;
+}
+
+// A statement that drops_value only computes a value, and almost always meant
+// something else: `x == 1;` for `x = 1;`, a for step `i + 1` for `i = i + 1`
+// (hallazgo 86; an error since 0.45.25). With a place on the left the message
+// offers that assignment; `let _ = e;` always drops the value on purpose. Not
+// reported over an error the parser gave in it (`-a = 5;`, `A = 6;` for a const).
+static void refuse_dropped_value(AstNode* n) {
+    AstNode* at = expr_start(n);
+    AstNode* lhs = n->child_count == 2 ? n->children[0] : NULL;
+    int place = lhs && (lhs->type == AST_IDENT || lhs->type == AST_INDEX ||
+                        lhs->type == AST_FIELD_ACCESS || lhs->type == AST_DEREF);
+    int compares = n->type == AST_COMPARE && !strcmp(n->op, "==");
+    char *text, *l;
+    if (holds_bad(n)) return;
+    text = expr_text(n, 0);
+    if (!place || (!compares && n->type != AST_BINOP)) {
+        diag_error(at->line, at->col,
+                   "the value of '%s' is computed and dropped; store it or test it, or write 'let _ = %s;' "
+                   "to drop it on purpose", text, text);
+        free(text);
+        return;
+    }
+    l = expr_text(lhs, 0);
+    if (compares) {
+        char* r = expr_text(n->children[1], 0);
+        diag_error(at->line, at->col,
+                   "'%s' compares and drops the result; to assign, write '%s = %s;', or write 'let _ = %s;' "
+                   "to drop it on purpose", text, l, r, text);
+        free(r);
+    } else {
+        diag_error(at->line, at->col,
+                   "'%s' computes a value and drops it; to update %s, write '%s = %s;', or write 'let _ = %s;' "
+                   "to drop it on purpose", text, l, l, text, text);
+    }
+    free(l);
+    free(text);
 }
 
 // `return (a, b)` and `-> (i64, i64)` go together (0.45.24): a function that
@@ -22449,6 +22513,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         gen_expr(cg, n);
         g_stmt_expr = prev_stmt;
     } else if (drops_value(n)) {
+        refuse_dropped_value(n);
         gen_discard(cg, n);
     }
 }
