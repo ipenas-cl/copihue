@@ -1,0 +1,19 @@
+tests/errors/memfix_frame_through_call.lap:34:20: error: cannot pass &t to 'set', which stores its parameter 'v' through its parameter 'pp', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'set' copy the value instead of the pointer
+     34 |     set(next(out), &t);
+        |                    ^
+tests/errors/memfix_frame_through_call.lap:39:20: error: cannot pass &t to 'set', which stores its parameter 'v' through its parameter 'pp', so it would be stored in the global 'gq', which outlives the function: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'set' copy the value instead of the pointer
+     39 |     set(next(&gq), &t);
+        |                    ^
+tests/errors/memfix_frame_through_call.lap:45:26: error: cannot pass &t to 'set', which stores its parameter 'v' through its parameter 'pp', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'set' copy the value instead of the pointer
+     45 |     set(either(&q, out), &t);
+        |                          ^
+tests/errors/memfix_frame_through_call.lap:50:18: error: cannot store &t through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     50 |     *next(out) = &t;
+        |                  ^
+tests/errors/memfix_frame_through_call.lap:55:21: error: cannot pass &t to 'set', which stores its parameter 'v' through its parameter 'pp', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'set' copy the value instead of the pointer
+     55 |     set(first(out), &t);
+        |                     ^
+tests/errors/memfix_frame_through_call.lap:64:20: error: cannot pass &t to 'passed_on', which stores its parameter 'v' through its parameter 'out', so it would be stored through the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'passed_on' copy the value instead of the pointer
+     64 |     passed_on(out, &t);
+        |                    ^
+6 errors, compilation failed

@@ -25165,7 +25165,11 @@ static int frame_global_cleared(FrameScan* fs, AstNode* n) {
 // allowed when g is set again before anything can read it
 // (frame_global_cleared). 1 if refused. A store into an element or a field
 // of a local array or struct (0.45.21), or through a pointer that may point
-// into the frame, is also one into the frame (FrameWrite).
+// into the frame, is also one into the frame (FrameWrite). Since 0.45.22
+// `*f(out) = e` is a store through what the call gives back
+// (check_frame_through).
+static int check_frame_through(FrameScan* fs, AstNode* p, AstNode* e, const FrameCall* call, FrameStoreKind sets);
+
 static int check_frame_store(FrameScan* fs, AstNode* n) {
     const char* rec;
     const char* elem;
@@ -25200,6 +25204,8 @@ static int check_frame_store(FrameScan* fs, AstNode* n) {
         note_pointer_write(fs, n->children[0]->children[0], e, 1, sets);  // `*(p) = e`: the parser keeps the `*`
     else if (n->type != AST_ASSIGN && kind != EXIT_PARAM)
         note_pointer_write(fs, n->children[0], e, 0, sets);
+    if (n->type == AST_MEM_STORE && kind == EXIT_RETURN)
+        return check_frame_through(fs, n->children[0]->children[0], e, NULL, sets);
     if (kind == EXIT_RETURN) return 0;
     return check_frame_exit(fs, e, kind, root, through, NULL, sets);
 }
@@ -25234,20 +25240,47 @@ static int check_frame_kept(FrameScan* fs, AstNode* n, AstNode* fn, unsigned lon
     return refused;
 }
 
+// e is stored through the pointer p, into the part of a struct sets says, by
+// the function of call (NULL: by the function itself or an atomic builtin):
+// where p points outlives the frame (frame_arg_place, 0.45.19), it is a store
+// there (check_frame_exit). Since 0.45.22 p may be a call: each argument it
+// may give back is such a pointer in turn, and a pointer it reads through an
+// argument and gives back points where a store through that argument goes
+// (store_place: `set(next(out), &t)`, `*first(out) = &t`). 1 if refused.
+static int check_frame_through(FrameScan* fs, AstNode* p, AstNode* e, const FrameCall* call, FrameStoreKind sets) {
+    const char* root = NULL;
+    int through = -1, refused = 0;
+    AstNode* c = strip_casts(p);
+    FrameExitKind kind;
+    if (c && c->type == AST_CALL && !frame_indirect(fs, c)) {
+        FrameGives g = frame_call_gives(fs, c);
+        for (int j = 0; j < c->child_count && j < 64; j++) {
+            if ((g.args >> j) & 1) refused |= check_frame_through(fs, c->children[j], e, call, sets);
+            if (!frame_arg_reads(&g, j)) continue;
+            root = NULL;
+            through = -1;
+            kind = store_place(fs, c->children[j], 0, &root, &through);
+            if (kind != EXIT_RETURN) refused |= check_frame_exit(fs, e, kind, root, through, call, sets);
+        }
+        return refused;
+    }
+    kind = frame_arg_place(fs, p, &root, &through);
+    return kind == EXIT_RETURN ? 0 : check_frame_exit(fs, e, kind, root, through, call, sets);
+}
+
 // Argument j of call n is stored through argument i, into the part of a
 // struct sets says, by the function of the call (call) or by an atomic
-// builtin (call NULL): where that outlives the frame (frame_arg_place,
-// 0.45.19) it is a store there (check_frame_exit); through a frame address
-// (`&q`, 0.45.20), a local pointer or a global it may be a store into the
-// frame (note_pointer_write). 1 if refused.
+// builtin (call NULL): where that outlives the frame, a store there
+// (check_frame_through); through a frame address (`&q`, 0.45.20), a local
+// pointer or a global it may be a store into the frame (note_pointer_write).
+// 1 if refused.
 static int check_frame_arg_store(FrameScan* fs, AstNode* n, int i, int j, const FrameCall* call,
                                  FrameStoreKind sets) {
     const char* root = NULL;
     int through = -1;
     FrameExitKind kind = frame_arg_place(fs, n->children[i], &root, &through);
     if (kind != EXIT_PARAM && kind != EXIT_GLOBAL) note_pointer_write(fs, n->children[i], n->children[j], 1, sets);
-    if (kind == EXIT_RETURN) return 0;
-    return check_frame_exit(fs, n->children[j], kind, root, through, call, sets);
+    return check_frame_through(fs, n->children[i], n->children[j], call, sets);
 }
 
 // The arguments j of call n that fn stores through its parameter i
@@ -25588,7 +25621,8 @@ static void frame_summaries(Codegen* cg) {
 // pointer to a local since 0.45.20; what the parts of a local array or
 // struct hold, and where each pointer may point, since 0.45.21; reads of more
 // than one step, what a function gives back that it reads through a
-// parameter, and a read through a pointer not followed, since 0.45.22). One walk
+// parameter, a read through a pointer not followed, and a store through what
+// a call gives back, since 0.45.22). One walk
 // over the body, before any code is generated, finds the frame addresses
 // (frame_address) and
 // what comes from them (frame_source: `q + 8`, `&q[i]`, `&q.f`, `s.ptr`, a
