@@ -29563,17 +29563,25 @@ static void check_traits(AstNode* prog, TypeTable* tt) {
 #define AXE1_HEADER 16ULL
 #define AXE1_PAYLOAD_MAX (4096ULL - AXE1_HEADER)
 
+// The image of an AXE2 file holds its text pages whole: the header says the text is text_bytes,
+// and the data starts on the page after it. nasm writes nothing past the last section that has
+// bytes, so the flat image of a program without .data ends at its last instruction; that image
+// is padded with zeros to text_bytes.
+static size_t axe2_image_bytes(size_t raw_len, unsigned long long text_bytes) {
+    return raw_len < text_bytes ? (size_t)text_bytes : raw_len;
+}
+
 static int emit_flat_measured(const char* out_path, int axe, int sizes) {
     int axe1 = axe == 1, axe2 = axe == 2;
     char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
     FlatSec* secs = calloc(FLAT_MAX_SEC, sizeof *secs);
     FlatSym* syms = calloc(FLAT_MAX_SYM, sizeof *syms);
-    unsigned char* raw = NULL;
+    unsigned char* image = NULL;
     unsigned long long origin = 0, entry = 0;
     unsigned long long text_len = 0, data_len = 0, bss_len = 0, text_bytes = 0, mem_size = 0;
     unsigned long long data_at = 0, bss_at = 0;
     int nsec = 0, nsym = 0, has_entry = 0, rc = 1;
-    size_t raw_len = 0;
+    size_t raw_len = 0, image_len = 0;
     FILE* rf;
 
     if (!secs || !syms || !flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
@@ -29599,23 +29607,24 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
     fseek(rf, 0, SEEK_END);
     raw_len = (size_t)ftell(rf);
     fseek(rf, 0, SEEK_SET);
-    raw = malloc(raw_len ? raw_len : 1);
-    if (!raw || (raw_len && fread(raw, 1, raw_len, rf) != raw_len)) {
+    image_len = axe2 ? axe2_image_bytes(raw_len, text_bytes) : raw_len;
+    image = calloc(image_len ? image_len : 1, 1);
+    if (!image || (raw_len && fread(image, 1, raw_len, rf) != raw_len)) {
         fclose(rf);
         fprintf(stderr, COMPILER_BIN ": error: cannot read the flat image\n");
         goto done;
     }
     fclose(rf);
-    if (mem_size < raw_len) mem_size = raw_len;
+    if (mem_size < image_len) mem_size = image_len;
 
     if (axe2) {
         if (text_len == 0) {
             fprintf(stderr, COMPILER_BIN ": error: --axe2: the text is empty\n");
             goto done;
         }
-        if (raw_len > AXE2_LIMIT) {
+        if (image_len > AXE2_LIMIT) {
             fprintf(stderr, COMPILER_BIN ": error: --axe2: the image is %zu bytes (%llu pages); the limit is %llu bytes (16 pages)\n",
-                    raw_len, (raw_len + AXE2_PAGE - 1) / AXE2_PAGE, AXE2_LIMIT);
+                    image_len, (image_len + AXE2_PAGE - 1) / AXE2_PAGE, AXE2_LIMIT);
             goto done;
         }
         if (mem_size > AXE2_LIMIT) {
@@ -29634,9 +29643,9 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
             fprintf(stderr, COMPILER_BIN ": error: --axe1: the text is empty\n");
             goto done;
         }
-        if (raw_len > AXE1_PAYLOAD_MAX) {
+        if (image_len > AXE1_PAYLOAD_MAX) {
             fprintf(stderr, COMPILER_BIN ": error: --axe1: the image is %zu bytes; an AXE1 program is one page, at most %llu bytes after the 16-byte header (text %llu, data %llu); use --axe2 for more\n",
-                    raw_len, AXE1_PAYLOAD_MAX, text_len, data_len);
+                    image_len, AXE1_PAYLOAD_MAX, text_len, data_len);
             goto done;
         }
         if (mem_size > AXE2_PAGE) {
@@ -29654,9 +29663,9 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
         printf("text=%llu\ndata=%llu\nbss=%llu\n", text_len, data_len, bss_len);
         if (axe2)
             printf("text_bytes=%llu\nimage=%zu\nmemsize=%llu\nentry=0x%llx\ndata_at=0x%llx\nbss_at=0x%llx\n",
-                   text_bytes, raw_len, mem_size, entry, data_at, bss_at);
+                   text_bytes, image_len, mem_size, entry, data_at, bss_at);
         else if (axe1)
-            printf("image=%zu\nmemsize=%llu\nentry=0x%llx\n", raw_len, mem_size, entry);
+            printf("image=%zu\nmemsize=%llu\nentry=0x%llx\n", image_len, mem_size, entry);
         fflush(stdout);
     }
     {
@@ -29671,7 +29680,7 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
         if (axe2) {
             memset(hdr, 0, sizeof hdr);
             memcpy(hdr, "AXE2", 4);
-            wr_u32(hdr + 4, (unsigned)raw_len);
+            wr_u32(hdr + 4, (unsigned)image_len);
             wr_u64(hdr + 8, entry);
             wr_u32(hdr + 16, (unsigned)text_bytes);
             wr_u32(hdr + 20, (unsigned)mem_size);
@@ -29679,11 +29688,11 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
         } else if (axe1) {
             memset(hdr, 0, 16);
             memcpy(hdr, "AXE1", 4);
-            wr_u32(hdr + 4, (unsigned)raw_len);
+            wr_u32(hdr + 4, (unsigned)image_len);
             wr_u64(hdr + 8, entry);
             ok = fwrite(hdr, 1, 16, of) == 16;
         }
-        if (ok && raw_len) ok = fwrite(raw, 1, raw_len, of) == raw_len;
+        if (ok && image_len) ok = fwrite(image, 1, image_len, of) == image_len;
         if (fclose(of) != 0 || !ok) {
             fprintf(stderr, COMPILER_BIN ": error: cannot write %s\n", out_path);
             goto done;
@@ -29693,7 +29702,7 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
 done:
     free(secs);
     free(syms);
-    free(raw);
+    free(image);
     return rc;
 }
 

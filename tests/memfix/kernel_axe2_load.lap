@@ -1,0 +1,147 @@
+// Flat kernel at 0x8000 for QEMU (0.45.28, with and without --checked): an AXE2 loader. QEMU puts
+// an --axe2 file at 0x100000 (-device loader,force-raw=on); the kernel reads its header as a loader
+// does, copies the image to 0x400000, zero-fills up to the memory size and calls _start, which must
+// give 42 (tests/axe2/nodata.lap and bss_only.lap). The header must say: the magic, the text in
+// whole pages, at least the text in the file (0.45.27 wrote only the bytes of the code of a program
+// without .data: image 20 for text 4096), the memory size between the image and 16 pages, the
+// entry inside the text, and the reserved bytes zero.
+// COM1 says MEMOK, or FAIL and the number of the first check that failed.
+
+const AXE_FILE = 0x100000;
+const AXE_BASE = 0x400000;
+const AXE_PAGE = 4096;
+const AXE_LIMIT = 65536;
+
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn header32(off: i64) -> i64 {
+    let p: *u32 = (AXE_FILE + off) as *u32;
+    return *p;
+}
+
+fn header64(off: i64) -> i64 {
+    let p: *i64 = (AXE_FILE + off) as *i64;
+    return *p;
+}
+
+// The header as a loader reads it; nonzero when the file can be loaded.
+fn header_ok() -> i64 {
+    let image = header32(4);
+    let entry = header64(8);
+    let text = header32(16);
+    let mem = header32(20);
+    check(1, header32(0) == 0x32455841);
+    check(2, text >= AXE_PAGE && text <= AXE_LIMIT && text % AXE_PAGE == 0);
+    check(3, image >= text);
+    check(4, mem >= image && mem <= AXE_LIMIT);
+    check(5, entry >= AXE_BASE && entry < AXE_BASE + text);
+    check(6, header64(24) == 0);
+    return bad == 0;
+}
+
+// The image to 0x400000, zeros up to the memory size, then _start.
+fn run_image() -> i64 {
+    let image = header32(4);
+    let mem = header32(20);
+    let src: *u8 = (AXE_FILE + 32) as *u8;
+    let dst: *u8 = AXE_BASE as *u8;
+    let i = 0;
+    while (i < image) {
+        dst[i] = src[i];
+        i = i + 1;
+    }
+    while (i < mem) {
+        dst[i] = 0;
+        i = i + 1;
+    }
+    let start: i64 = header64(8);
+    let r: i64 = start();
+    check(7, r == 42);
+    return 0;
+}
+
+fn kmain() -> i64 {
+    if (header_ok()) {
+        run_image();
+    }
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+// Long mode with 2 MiB pages: 0 to 2 MiB (the kernel and the file at 0x100000) and 4 to 6 MiB
+// (the image at 0x400000).
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x5FF8");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov dword [0x3010], 0x400087");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

@@ -407,16 +407,40 @@ else
   [ "$(cat "$WORK/sizesq.txt")" = "$(head -3 "$WORK/sizes0.txt")" ] || bad="$bad --sizes text/data/bss;"
   if [ -n "$bad" ]; then fail=$((fail+1)); failed+=("$src (axe2 header)"); echo "FAIL $src (axe2):$bad"; else pass=$((pass+1)); fi
 fi
-# 16 pages is accepted: the image is under 65536 bytes and the memory size is exactly 65536.
+# 16 pages is accepted: sixteen text pages and no data, so the image and the memory size are exactly 65536.
 src=tests/axe2/max_pages.lap
 if ! ( cd "$WORK" && "$CC" --flat 0x400000 --axe2 -o mp.axe "$ROOT/$src" 2>err.txt ); then
   fail=$((fail+1)); failed+=("$src (axe2)"); echo "FAIL $src (axe2):"; cat "$WORK/err.txt"
 else
   img=$(( $(wc -c < "$WORK/mp.axe" | tr -d ' ') - 32 ))
-  if [ "$(hexat "$WORK/mp.axe" 4 4)" != "$(le32 $img)" ] || [ "$(hexat "$WORK/mp.axe" 16 8)" != "$(le32 65536)$(le32 65536)" ]; then
-    fail=$((fail+1)); failed+=("$src (axe2 header)"); echo "FAIL $src: header does not say image=$img text=65536 memory=65536"
+  if [ "$img" != 65536 ] || [ "$(hexat "$WORK/mp.axe" 4 4)" != "$(le32 $img)" ] || [ "$(hexat "$WORK/mp.axe" 16 8)" != "$(le32 65536)$(le32 65536)" ]; then
+    fail=$((fail+1)); failed+=("$src (axe2 header)"); echo "FAIL $src: header does not say image=65536 text=65536 memory=65536 (image $img)"
   else pass=$((pass+1)); fi
 fi
+# No .data (0.45.28): the image in the file is the text pages whole, the code and then zeros up to
+# text_bytes, so image >= text_bytes as the loader needs. 0.45.27 wrote only the bytes of the code.
+# nodata.lap has no .bss either; bss_only.lap has one, which takes no bytes in the file.
+for n in nodata bss_only; do
+  src=tests/axe2/$n.lap
+  if ! ( cd "$WORK" && "$CC" --flat 0x400000 --axe2 --sizes -o n0.axe "$ROOT/$src" >n0.sizes 2>err.txt &&
+         "$CC" -O2 --flat 0x400000 --axe2 --sizes -o n2.axe "$ROOT/$src" >n2.sizes 2>>err.txt &&
+         "$CC" --flat 0x400000 --axe2 -S -o n.asm "$ROOT/$src" 2>>err.txt ); then
+    fail=$((fail+1)); failed+=("$src (axe2)"); echo "FAIL $src (axe2):"; cat "$WORK/err.txt"; continue
+  fi
+  if ! cmp -s "$WORK/n0.axe" "$WORK/n2.axe" || ! cmp -s "$WORK/n0.sizes" "$WORK/n2.sizes"; then
+    fail=$((fail+1)); failed+=("$src (axe2 -O0 vs -O2)"); echo "FAIL $src: -O0 and -O2 differ"; continue
+  fi
+  check "$src (sizes)" "tests/expected/axe2/$n.sizes" "$WORK/n0.sizes"
+  code=$(sed -n 's/^text=//p' "$WORK/n0.sizes")
+  bad=""
+  [ "$(hexat "$WORK/n0.axe" 0 4)" = 41584532 ] || bad="$bad magic;"
+  [ "$(hexat "$WORK/n0.axe" 4 4)" = "$(le32 4096)" ] || bad="$bad image bytes;"
+  [ "$(hexat "$WORK/n0.axe" 16 4)" = "$(le32 4096)" ] || bad="$bad text bytes;"
+  [ "$(wc -c < "$WORK/n0.axe" | tr -d ' ')" = 4128 ] || bad="$bad file size;"
+  [ "$(hexat "$WORK/n0.axe" 32 1)" = 55 ] || bad="$bad _start at image byte 0;"
+  [ -z "$(hexat "$WORK/n0.axe" $((32 + code)) $((4096 - code)) | tr -d 0)" ] || bad="$bad zeros after the code;"
+  if [ -n "$bad" ]; then fail=$((fail+1)); failed+=("$src (axe2 header)"); echo "FAIL $src (axe2):$bad"; else pass=$((pass+1)); fi
+done
 # Over 16 pages in the file or in memory, the entry outside the text, a section the header cannot describe:
 # an error, nothing on stdout, no output file, no temporary file.
 for n in pages bss entry section; do

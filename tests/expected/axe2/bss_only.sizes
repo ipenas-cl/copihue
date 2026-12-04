@@ -1,0 +1,9 @@
+text=52
+data=0
+bss=8
+text_bytes=4096
+image=4096
+memsize=4104
+entry=0x400000
+data_at=0x401000
+bss_at=0x401000
