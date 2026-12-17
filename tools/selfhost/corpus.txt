@@ -111,6 +111,7 @@ tests/lang/field_ptr_chain.lap
 tests/lang/fn_pointer.lap
 tests/lang/frame_align_arr.lap
 tests/lang/frame_align.lap
+tests/lang/frame_call_place_ok.lap
 tests/lang/frame_escape_ok.lap
 tests/lang/frame_field_part.lap
 tests/lang/frame_global_set_again.lap
@@ -221,6 +222,7 @@ tests/lang/struct_lit_addr.lap
 tests/lang/struct_lit_zero.lap
 tests/lang/struct_pointer_param.lap
 tests/lang/struct_return.lap
+tests/lang/struct_store_expr.lap
 tests/lang/struct_str.lap
 tests/lang/struct_value_ok.lap
 tests/lang/struct_width.lap

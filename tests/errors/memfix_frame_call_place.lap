@@ -1,0 +1,42 @@
+// A frame address stored through the pointer a call gives back (0.45.35, finding 122): when the call
+// may give back something that is none of its arguments (a global, the heap, a local of its own, what
+// another call gives back), that pointer may be to memory outside this frame, which outlives the
+// function. Before, only the arguments a call gives back were followed, and `getq().p = &x`,
+// `*getpp() = &x` and the rest compiled with no message.
+struct T { p: *i64, k: i64 }
+struct H { q: *T, n: i64 }
+
+let gts: [T; 4];
+let gh: H;
+let gpt: *T;
+
+fn getq() -> *T { return &gts[1]; }
+fn geth() -> *H { return &gh; }
+fn getpp() -> **i64 { return &gts[1].p; }
+fn first(q: *T) -> *T { return q; }
+fn set(q: *T, v: *i64) -> i64 { q.p = v; return 0; }
+fn keep(v: *i64) -> i64 { getq().p = v; return 0; }
+fn pick(q: *T, c: i64) -> *T { if (c > 0) { return q; } return &gts[2]; }
+fn pick_var(q: *T, c: i64) -> *T { let r: *T = q; if (c > 0) { r = &gts[2]; } return r; }
+fn wrap() -> *T { return getq(); }
+fn via_global() -> *T { return *(&gpt); }
+
+fn field() -> i64 { let x: i64 = 5; getq().p = &x; return 0; }
+fn deref() -> i64 { let x: i64 = 5; *getpp() = &x; return 0; }
+fn index() -> i64 { let x: i64 = 5; getpp()[0] = &x; return 0; }
+fn arith() -> i64 { let x: i64 = 5; *(getpp() + 0) = &x; return 0; }
+fn chain() -> i64 { let x: i64 = 5; geth().q.p = &x; return 0; }
+fn heap() -> i64 { let x: i64 = 5; *(malloc(16) as **i64) = &x; return 0; }
+fn pointer() -> i64 { let x: i64 = 5; let fp = &getpp; *(fp() as **i64) = &x; return 0; }
+fn through_arg() -> i64 { let x: i64 = 5; return set(getq(), &x); }
+fn kept() -> i64 { let x: i64 = 5; return keep(&x); }
+fn given(out: *T) -> i64 { let x: i64 = 5; first(out).p = &x; return 0; }
+fn mixed() -> i64 { let x: i64 = 5; let t: T; pick(&t, 0).p = &x; return 0; }
+fn mixed_var() -> i64 { let x: i64 = 5; let t: T; pick_var(&t, 1).p = &x; return 0; }
+fn wrapped() -> i64 { let x: i64 = 5; wrap().p = &x; return 0; }
+fn read_global() -> i64 { let x: i64 = 5; via_global().p = &x; return 0; }
+
+fn main() -> i64 {
+    return field() + deref() + index() + arith() + chain() + heap() + pointer() + through_arg() + kept() +
+           given(&gts[0]) + mixed() + mixed_var() + wrapped() + read_global();
+}

@@ -1,0 +1,19 @@
+tests/errors/memfix_frame_call_struct.lap:13:72: error: cannot store t through the pointer that 'getq' gives back, into memory outside this frame, which outlives the function: it holds &x (line 13, stored in an element or a field of 't'), and 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     13 | fn call_deref() -> i64 { let x: i64 = 5; let t: T; t.p = &x; *getq() = t; return 0; }
+        |                                                                        ^
+tests/errors/memfix_frame_call_struct.lap:14:74: error: cannot store t through the pointer that 'getq' gives back, into memory outside this frame, which outlives the function: it holds &x (line 14, stored in an element or a field of 't'), and 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     14 | fn call_index() -> i64 { let x: i64 = 5; let t: T; t.p = &x; getq()[0] = t; return 0; }
+        |                                                                          ^
+tests/errors/memfix_frame_call_struct.lap:15:82: error: cannot store t through the pointer that 'geth' gives back, into memory outside this frame, which outlives the function: it holds &x (line 15, stored in an element or a field of 't'), and 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     15 | fn call_field_index() -> i64 { let x: i64 = 5; let t: T; t.p = &x; geth().q[1] = t; return 0; }
+        |                                                                                  ^
+tests/errors/memfix_frame_call_struct.lap:16:54: error: cannot store T { ... } through the pointer that 'getq' gives back, into memory outside this frame, which outlives the function: it comes from &x (line 16), and 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     16 | fn call_literal() -> i64 { let x: i64 = 5; *getq() = T { p: &x, k: 1 }; return 0; }
+        |                                                      ^
+tests/errors/memfix_frame_call_struct.lap:17:89: error: cannot store t through the global 'gh', which outlives the function: it holds &x (line 17, stored in an element or a field of 't'), and 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     17 | fn field_index() -> i64 { let x: i64 = 5; let t: T; t.p = &x; gh.q = &gts[0]; gh.q[1] = t; return 0; }
+        |                                                                                         ^
+tests/errors/memfix_frame_call_struct.lap:18:77: error: cannot store t through the parameter 'h', whose memory the caller keeps: it holds &x (line 18, stored in an element or a field of 't'), and 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     18 | fn param_index(h: *H) -> i64 { let x: i64 = 5; let t: T; t.p = &x; h.q[1] = t; return 0; }
+        |                                                                             ^
+6 errors, compilation failed

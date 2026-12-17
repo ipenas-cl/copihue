@@ -1,0 +1,22 @@
+// A whole struct that holds a frame address, stored through the pointer a call gives back or through an
+// index of a pointer that is not a name (0.45.35, findings 121 and 122): the copy is refused like
+// `*gq = t`. 0.45.34 refused these stores for another reason ("through a pointer expression").
+struct T { p: *i64, k: i64 }
+struct H { q: *T, n: i64 }
+
+let gts: [T; 4];
+let gh: H;
+
+fn getq() -> *T { return &gts[1]; }
+fn geth() -> *H { return &gh; }
+
+fn call_deref() -> i64 { let x: i64 = 5; let t: T; t.p = &x; *getq() = t; return 0; }
+fn call_index() -> i64 { let x: i64 = 5; let t: T; t.p = &x; getq()[0] = t; return 0; }
+fn call_field_index() -> i64 { let x: i64 = 5; let t: T; t.p = &x; geth().q[1] = t; return 0; }
+fn call_literal() -> i64 { let x: i64 = 5; *getq() = T { p: &x, k: 1 }; return 0; }
+fn field_index() -> i64 { let x: i64 = 5; let t: T; t.p = &x; gh.q = &gts[0]; gh.q[1] = t; return 0; }
+fn param_index(h: *H) -> i64 { let x: i64 = 5; let t: T; t.p = &x; h.q[1] = t; return 0; }
+
+fn main() -> i64 {
+    return call_deref() + call_index() + call_field_index() + call_literal() + field_index() + param_index(&gh);
+}

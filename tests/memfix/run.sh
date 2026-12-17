@@ -147,6 +147,10 @@
 #    integer field of the struct a call returns when the call read &t through its parameter into
 #    the pointer field, and passes a struct whose pointer field holds &t to functions that keep or
 #    give back only its integer fields (passed on, nested, generic, a method, a literal).
+#    tests/memfix/kernel_struct_store_expr.lap (0.45.35, with and without --checked) stores a whole
+#    struct through an index of a pointer that is not a name (h.p[i], ps[1][0], (p + 0)[0]) and
+#    through the pointer a call gives back (*getp(), getp()[i], geth().p[i]): exactly the struct,
+#    its neighbours keep 77 (a packed struct of 17 bytes too). 0.45.34 refused those stores.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -399,7 +403,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_frame_parts_ok.lap -O0" "kernel_frame_parts_ok.lap -O2" \
               "kernel_frame_parts_ok.lap -O0 --checked" "kernel_frame_parts_ok.lap -O2 --checked" \
               "kernel_frame_int_part_ok.lap -O0" "kernel_frame_int_part_ok.lap -O2" \
-              "kernel_frame_int_part_ok.lap -O0 --checked" "kernel_frame_int_part_ok.lap -O2 --checked"; do
+              "kernel_frame_int_part_ok.lap -O0 --checked" "kernel_frame_int_part_ok.lap -O2 --checked" \
+              "kernel_struct_store_expr.lap -O0" "kernel_struct_store_expr.lap -O2" \
+              "kernel_struct_store_expr.lap -O0 --checked" "kernel_struct_store_expr.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

@@ -1,0 +1,173 @@
+// Flat kernel at 0x8000 for QEMU, loaded by tests/usermode/boot.lap, like tests/memfix/kernel.lap.
+// A whole struct stored through an index of a pointer that is not a name (h.p[i] = t, ps[1][0] = t,
+// (p + 0)[i] = t), through the pointer a call gives back (*getp() = t, getp()[i] = t, geth().p[i] = t)
+// and through `*getp()` from a call copies exactly the struct (0.45.35, finding 121): each check
+// reads the three fields and the neighbours, which must keep 77 (a packed struct of 17 bytes too).
+// Then COM1 says MEMOK. 0.45.34 refused these stores ("through a pointer expression").
+
+struct S { a: i64, b: i64, c: i64 }
+struct H { k: i64, p: *S }
+packed struct Q { a: u8, b: u64, c: u64 }
+struct HQ { p: *Q }
+
+let bad: i64 = 0;
+let gs: [S; 4];
+let gq: [Q; 3];
+let gh: H;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+// Every field of gs and gq to 77.
+fn reset() -> i64 {
+    let i: i64 = 0;
+    while (i < 4) {
+        gs[i].a = 77;
+        gs[i].b = 77;
+        gs[i].c = 77;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 3) {
+        gq[i].a = 77;
+        gq[i].b = 77;
+        gq[i].c = 77;
+        i = i + 1;
+    }
+    return 0;
+}
+
+// gs[k] is a, b, c and its neighbours are untouched.
+fn only(k: i64, a: i64, b: i64, c: i64) -> i64 {
+    let ok: i64 = gs[k].a == a && gs[k].b == b && gs[k].c == c;
+    if (k > 0) { ok = ok && gs[k - 1].a == 77 && gs[k - 1].b == 77 && gs[k - 1].c == 77; }
+    if (k < 3) { ok = ok && gs[k + 1].a == 77 && gs[k + 1].b == 77 && gs[k + 1].c == 77; }
+    return ok;
+}
+
+fn getp() -> *S { return &gs[1]; }
+fn geth() -> *H { return &gh; }
+fn mk(a: i64) -> S { return S { a: a, b: a + 1, c: a + 2 }; }
+
+fn kmain() -> i64 {
+    let t: S = S { a: 1, b: 2, c: 3 };
+    let h: H;
+    let i: i64 = 1;
+
+    reset();
+    h.p = &gs[1];
+    h.p[1] = t;
+    check(1, only(2, 1, 2, 3));
+    reset();
+    h.p[i] = mk(4);
+    check(2, only(2, 4, 5, 6));
+    reset();
+    *getp() = t;
+    check(3, only(1, 1, 2, 3));
+    reset();
+    getp()[i] = mk(7);
+    check(4, only(2, 7, 8, 9));
+    reset();
+    gh.p = &gs[0];
+    geth().p[i] = S { a: 10, b: 11, c: 12 };
+    check(5, only(1, 10, 11, 12));
+    reset();
+    let p: *S = &gs[2];
+    (p + 0)[0] = t;
+    check(6, only(2, 1, 2, 3));
+    reset();
+    let ps: [*S; 2];
+    ps[1] = &gs[1];
+    ps[1][0] = mk(4);
+    check(7, only(1, 4, 5, 6));
+    reset();
+    gs[0] = t;
+    *getp() = gs[0];
+    check(8, gs[1].a == 1 && gs[1].b == 2 && gs[1].c == 3 && gs[2].a == 77);
+
+    reset();
+    let hq: HQ;
+    let q: Q = Q { a: 13, b: 14, c: 15 };
+    hq.p = &gq[0];
+    hq.p[1] = q;
+    check(9, gq[1].a == 13 && gq[1].b == 14 && gq[1].c == 15);
+    check(10, gq[0].c == 77 && gq[2].a == 77 && gq[2].b == 77);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
