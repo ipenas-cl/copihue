@@ -1,0 +1,29 @@
+// flags: --freestanding
+// A frame address stored in a global and set again before the return, in a program where an asm loads
+// the address of a naked function (0.45.34, DESIGN_SELFHOST_S1 §7 finding 24): `mov rax, isr` and the
+// stores after it put `isr` in an IDT entry, where it runs between any two statements and may read
+// what gp points to. 0.45.33 saw only `&isr`, and compiled it. An asm that only calls or jumps to the
+// function, or reads its bytes (`mov rax, [isr]`), is not one (tests/freestanding/naked_asm_call.lap).
+let gp: *i64;
+let gz: i64;
+
+naked fn isr() { asm("iretq"); }
+
+fn install() {
+    asm("mov rax, isr; mov rdi, 0x1000; mov [rdi], ax; shr rax, 16; mov [rdi+6], ax");
+}
+
+fn work() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    t = t + 1;
+    gp = &gz;
+    return t;
+}
+
+fn _start() {
+    gp = &gz;
+    install();
+    let r: i64 = work();
+    while (1) { }
+}

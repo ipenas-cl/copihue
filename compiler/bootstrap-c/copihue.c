@@ -26517,31 +26517,6 @@ static int calls_fn(AstNode* n, const char* name) {
     return 0;
 }
 
-// The naked function of the program named name; NULL for none.
-static AstNode* naked_fn(const char* name) {
-    for (int i = 0; name && g_program && i < g_program->child_count; i++) {
-        AstNode* d = g_program->children[i];
-        if (d && d->type == AST_FUNCTION && (d->flags & AF_NAKED) && d->name && !strcmp(d->name, name)) return d;
-    }
-    return NULL;
-}
-
-// What may run between two statements of a function and read a global (or
-// any memory outside the frame): n spawns a thread (that thread_spawn call) or
-// is or holds an interrupt function (that function), or since 0.45.33 takes
-// the address of a naked function (that function: the program may put it in
-// the IDT; an asm that names it is not seen). NULL for nothing.
-static AstNode* runs_beside(AstNode* n) {
-    AstNode* found;
-    if (!n) return NULL;
-    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return n;
-    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return n;
-    if (n->type == AST_ADDR_OF && n->child_count == 1 && (found = naked_fn(plain_name(n->children[0])))) return found;
-    for (int i = 0; i < n->child_count; i++)
-        if ((found = runs_beside(n->children[i]))) return found;
-    return NULL;
-}
-
 // What a frame message says of at, which is the frame address held->holds
 // or gives it: what, at as the source writes it; why, that the address dies
 // with the frame. at holds it (a name) or comes from it (`q + 8`, `id(&t)`,
@@ -27120,18 +27095,39 @@ static int frame_register(const char* t, size_t w) {
     return 0;
 }
 
+// The next word of t (n bytes) from *i on (asm_word), as *len bytes from the
+// return, with *i past it; NULL when there is none.
+static const char* asm_next_word(const char* t, size_t n, size_t* i, size_t* len) {
+    while (*i < n) {
+        size_t at, w = asm_word(t + *i, n - *i, &at);
+        const char* word = t + *i + at;
+        *i += at + (w ? w : 1);
+        if (w) {
+            *len = w;
+            return word;
+        }
+    }
+    return NULL;
+}
+
+// The next operand of an instruction t (n bytes) from *i on, up to a comma,
+// as *len bytes from the return, with *i past it; NULL after the last.
+static const char* asm_next_operand(const char* t, size_t n, size_t* i, size_t* len) {
+    size_t start = *i, end = *i;
+    if (start >= n) return NULL;
+    while (end < n && t[end] != ',') end++;
+    *len = end - start;
+    *i = end + 1;
+    return t + start;
+}
+
 // The first word of t (n bytes) that is a frame register (frame_register), as
 // *len bytes from the return; NULL for none.
 static const char* frame_register_in(const char* t, size_t n, size_t* len) {
     size_t i = 0;
-    while (i < n) {
-        size_t at, w = asm_word(t + i, n - i, &at);
-        if (w && frame_register(t + i + at, w)) {
-            *len = w;
-            return t + i + at;
-        }
-        i += at + (w ? w : 1);
-    }
+    const char* w;
+    while ((w = asm_next_word(t, n, &i, len)))
+        if (frame_register(w, *len)) return w;
     return NULL;
 }
 
@@ -27142,17 +27138,40 @@ static const char* frame_register_in(const char* t, size_t n, size_t* len) {
 // (`mov esp, 0x6000`, `sub rsp, 32`), or the base of a memory operand that is
 // read or written (`mov rax, [rbp-8]`).
 static const char* asm_frame_value(const char* t, size_t n, size_t* len) {
-    size_t at, w = asm_word(t, n, &at), i;
+    size_t at, w = asm_word(t, n, &at), i = at + w, olen;
     int k, lea = asm_is(t + at, w, "lea"), any = asm_is(t + at, w, "push") || asm_is(t + at, w, "xchg");
-    for (i = at + w, k = 0; i < n; k++) {
-        size_t end = i;
-        const char* reg;
-        while (end < n && t[end] != ',') end++;
-        reg = frame_register_in(t + i, end - i, len);
-        if (reg && (memchr(t + i, '[', end - i) ? lea : (k > 0 || any))) return reg;
-        i = end + 1;
+    const char* op;
+    for (k = 0; (op = asm_next_operand(t, n, &i, &olen)); k++) {
+        const char* reg = frame_register_in(op, olen, len);
+        if (reg && (memchr(op, '[', olen) ? lea : (k > 0 || any))) return reg;
     }
     return NULL;
+}
+
+// The mnemonic t (w bytes) only goes to its operand: call, a jump, a loop.
+static int asm_branch(const char* t, size_t w) {
+    return w > 0 && (tolower((unsigned char)t[0]) == 'j' || asm_is(t, w, "call") || !strncasecmp(t, "loop", 4));
+}
+
+// 1 if one instruction of an asm text (t, n bytes) loads the address of the
+// label name (0.45.34): name, as nasm reads a label (case counts), is a word
+// of an operand of an instruction that does not only go there (asm_branch),
+// outside brackets or in those of lea: `push isr`, `mov rax, isr`,
+// `lea rax, [rel isr]`. Not `call isr`, nor `mov rax, [isr]`, which reads the
+// bytes of the code.
+static int asm_loads_label(const char* t, size_t n, const char* name) {
+    size_t at, w = asm_word(t, n, &at), i = at + w, olen, wlen;
+    int lea = asm_is(t + at, w, "lea");
+    const char* op;
+    if (asm_branch(t + at, w)) return 0;
+    while ((op = asm_next_operand(t, n, &i, &olen))) {
+        size_t k = 0;
+        const char* word;
+        if (memchr(op, '[', olen) && !lea) continue;
+        while ((word = asm_next_word(op, olen, &k, &wlen)))
+            if (wlen == strlen(name) && !strncmp(word, name, wlen)) return 1;
+    }
+    return 0;
 }
 
 // The text of asm(...) reads a frame register as a value (asm_frame_value) in
@@ -27193,6 +27212,58 @@ static const char* asm_text(AstNode* n) {
         n->children[0]->type != AST_STRING)
         return NULL;
     return n->children[0]->value;
+}
+
+// The naked function of the program named name; NULL for none.
+static AstNode* naked_fn(const char* name) {
+    for (int i = 0; name && g_program && i < g_program->child_count; i++) {
+        AstNode* d = g_program->children[i];
+        if (d && d->type == AST_FUNCTION && (d->flags & AF_NAKED) && d->name && !strcmp(d->name, name)) return d;
+    }
+    return NULL;
+}
+
+// The naked function whose address one instruction of the text of asm(...)
+// loads (asm_loads_label; instructions are split on ';'); NULL for none.
+static AstNode* asm_naked_label(const char* src) {
+    for (int i = 0; g_program && i < g_program->child_count; i++) {
+        AstNode* d = g_program->children[i];
+        if (!d || d->type != AST_FUNCTION || !(d->flags & AF_NAKED) || !d->name) continue;
+        for (const char* t = src; *t;) {
+            size_t n = strcspn(t, ";");
+            if (asm_loads_label(t, n, d->name)) return d;
+            t += n + (t[n] == ';');
+        }
+    }
+    return NULL;
+}
+
+// The naked function whose address n takes, which the program may then put
+// in the IDT: `&f` (0.45.33), and since 0.45.34 `label_addr(f)` and an asm
+// that loads it (asm_naked_label). NULL for none.
+static AstNode* naked_address(AstNode* n) {
+    const char* text = asm_text(n);
+    if (text) return asm_naked_label(text);
+    if (n->child_count != 1) return NULL;
+    if (n->type == AST_ADDR_OF || (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "label_addr")))
+        return naked_fn(plain_name(n->children[0]));
+    return NULL;
+}
+
+// What may run between two statements of a function and read a global (or
+// any memory outside the frame): n spawns a thread (that thread_spawn call) or
+// is or holds an interrupt function (that function), or since 0.45.33 takes
+// the address of a naked function (that function, naked_address). NULL for
+// nothing.
+static AstNode* runs_beside(AstNode* n) {
+    AstNode* found;
+    if (!n) return NULL;
+    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return n;
+    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return n;
+    if ((found = naked_address(n))) return found;
+    for (int i = 0; i < n->child_count; i++)
+        if ((found = runs_beside(n->children[i]))) return found;
+    return NULL;
 }
 
 // n has an asm that moves data (not asm_quiet), which the frame check does
