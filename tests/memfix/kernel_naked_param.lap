@@ -1,0 +1,121 @@
+// Flat kernel at 0x8000 for QEMU (0.45.36), with and without --checked: a 64-bit naked function stores
+// and reads through its pointer parameter, which is the register that holds it (rsi, rdi): `*p = v`,
+// `p[1] = v`, `p.f = v`, `p.arr[1] = v`, and the reads `p.f`, `p[1]`, `p.arr[1]`, `&p.f`. 0.45.35
+// emitted `[rbp0]` for that pointer, which nasm refused (finding 126). COM1 says MEMOK, or FAIL and
+// the number of the first check that failed.
+
+struct S { a: u32, f: u8, k: u8 }
+struct A { k: i64, arr: [u8; 4] }
+
+let bad: i64 = 0;
+let zone: [u8; 8];
+let gs: S;
+let ga: A;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+naked fn put_deref(v: u8, p: *u8) { *p = v; }
+naked fn put_index(v: u8, p: *u8) { p[1] = v; }
+naked fn put_field(v: u8, p: *S) { p.f = v; }
+naked fn put_arr(v: u8, p: *A) { p.arr[1] = v; }
+naked fn get_field(p: *S) -> u8 { return p.f; }
+naked fn get_index(p: *u8) -> u8 { return p[1]; }
+naked fn get_arr(p: *A) -> u8 { return p.arr[1]; }
+naked fn addr_field(p: *S) -> *u8 { return &p.f; }
+
+fn kmain() -> i64 {
+    put_deref(11, &zone[2]);
+    check(1, zone[2] == 11 && zone[1] == 0 && zone[3] == 0);
+    put_index(12, &zone[4]);
+    check(2, zone[5] == 12 && zone[4] == 0 && zone[6] == 0);
+    put_field(13, &gs);
+    check(3, gs.f == 13 && gs.a == 0 && gs.k == 0);
+    put_arr(14, &ga);
+    check(4, ga.arr[1] == 14 && ga.arr[0] == 0 && ga.arr[2] == 0);
+    check(5, get_field(&gs) == 13);
+    check(6, get_index(&zone[4]) == 12);
+    check(7, get_arr(&ga) == 14);
+    check(8, addr_field(&gs) == &gs.f);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, zone");
+    asm("mov ecx, 64");
+    asm("rep stosb");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

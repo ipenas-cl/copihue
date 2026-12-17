@@ -15369,6 +15369,14 @@ static void emit_mov_ptr(Codegen* cg, Symbol* sym, const char* dest) {
         if (strcmp(dest, r)) emit(cg, "    mov %s, %s\n", dest, r);
         return;
     }
+    if (sym->hwreg) {
+        // A naked parameter is the register that holds it (0.45.36; before, `[rbp0]`, which
+        // nasm refused: finding 126).
+        const char* d = !legacy_bits() ? dest : !strcmp(dest, "rbx") ? "ebx" : "eax";
+        if (sym->hwbits == 16) emit(cg, "    movzx %s, %s\n", d, sym->hwreg);
+        else if (strcmp(d, sym->hwreg)) emit(cg, "    mov %s, %s\n", d, sym->hwreg);
+        return;
+    }
     if (sym->mem) {
         if (legacy_bits() && !strcmp(dest, "rax")) emit(cg, "    mov eax, [%s]\n", sym->mem);
         else if (legacy_bits() && !strcmp(dest, "rbx")) emit(cg, "    mov ebx, [%s]\n", sym->mem);
