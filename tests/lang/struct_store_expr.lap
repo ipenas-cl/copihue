@@ -1,0 +1,66 @@
+// A whole struct stored through an index of a pointer that is not a name (`h.p[i] = t`), through the
+// pointer a call gives back (`*getp() = t`, `getp()[i] = t`) or through `(p + 0)[i]` is the same copy as
+// `*h.p = t` (0.45.35, finding 121 of DESIGN_SELFHOST_S1 §7): exactly the struct's bytes, so the next
+// element keeps its own. 0.45.34 refused them ("through a pointer expression"). Each value on its line:
+// 1 2 3 9 4 5 6 7 8 9 10 11 12 9 13 1.
+struct S { a: i64, b: i64, c: i64 }
+struct H { k: i64, p: *S }
+packed struct Q { a: u8, b: u64, c: u64 }
+struct HQ { p: *Q }
+
+let gs: [S; 3];
+let gq: [Q; 2];
+
+fn getp() -> *S { return &gs[0]; }
+fn mk(a: i64) -> S { return S { a: a, b: a + 1, c: a + 2 }; }
+
+fn main() -> i64 {
+    let t: S = S { a: 1, b: 2, c: 3 };
+    let h: H;
+    h.p = &gs[0];
+    gs[2].a = 9;
+    h.p[1] = t;
+    print_int(gs[1].a);
+    println("");
+    print_int(gs[1].b);
+    println("");
+    print_int(gs[1].c);
+    println("");
+    print_int(gs[2].a);
+    println("");
+    *getp() = mk(4);
+    print_int(gs[0].a);
+    println("");
+    print_int(gs[0].b);
+    println("");
+    print_int(gs[0].c);
+    println("");
+    let i: i64 = 1;
+    getp()[i] = mk(7);
+    print_int(gs[1].a);
+    println("");
+    print_int(gs[1].b);
+    println("");
+    print_int(gs[1].c);
+    println("");
+    let p: *S = &gs[0];
+    (p + 0)[1] = S { a: 10, b: 11, c: 12 };
+    print_int(gs[1].a);
+    println("");
+    print_int(gs[1].b);
+    println("");
+    print_int(gs[1].c);
+    println("");
+    print_int(gs[2].a);
+    println("");
+    let hq: HQ;
+    hq.p = &gq[0];
+    gq[1].a = 1;
+    let q: Q = Q { a: 13, b: 14, c: 15 };
+    hq.p[0] = q;
+    print_int(gq[0].a);
+    println("");
+    print_int(gq[1].a);
+    println("");
+    return 0;
+}

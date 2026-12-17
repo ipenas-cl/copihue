@@ -14568,8 +14568,11 @@ static void gen_ptr_expr_store(Codegen* cg, AstNode* at, AstNode* base, AstNode*
         return;
     }
     if (a.rec) {
+        // The statement copies a struct element through gen_struct_assign; a
+        // base whose element it does not see as a struct must not store 8 bytes.
         diag_error(STMT_POS(at),
-                   "cannot assign a whole struct '%s' through a pointer expression; assign its fields", a.tn);
+                   "cannot assign a whole struct '%s' through this expression; name the pointer first: "
+                   "let p: *%s = ...; p[i] = value;", a.tn, a.tn);
         return;
     }
     widen_to_dest(cg, value, a.tn);
@@ -17347,28 +17350,24 @@ static void gen_mem_store(Codegen* cg, AstNode* n) {
         if (val) widen_to_dest(cg, val, addr->value);
         if (val) check_types(val, "", dst, expr_ty(cg, val));
     }
+    if (val && struct_value_type(cg, deref)) {
+        // `*h.p = t` copies the whole struct, as `*p = t` (0.45.34; before, it
+        // stored 8 bytes: the address of t), and so does `*getp() = t` (0.45.35;
+        // before, an error).
+        gen_struct_assign(cg, deref, val, 0);
+        return;
+    }
     int mvol = 0;
     if (addr && addr->type == AST_CALL) {
         // `*mem(8) = v`: a call that returns a typed pointer stores the pointee's width,
         // and `*volatile T` keeps its mark. A call that returns an integer is an address.
         PtrAcc pa;
         if (ptr_expr_access(cg, addr, &pa)) {
-            if (pa.rec) {
-                diag_error(STMT_POS(n),
-                           "cannot assign a whole struct '%s' through a pointer expression; assign its fields", pa.tn);
-                return;
-            }
             sz = pa.sz;
             mvol = pa.vol;
             widen_to_dest(cg, val, pa.tn);
             if (val) check_types(val, "", ty_from_spelled(cg, pa.tn), expr_ty(cg, val));
         }
-    }
-    if (val && struct_value_type(cg, deref)) {
-        // `*h.p = t` copies the whole struct, as `*p = t` (0.45.34). Before, it
-        // stored 8 bytes: the address of t.
-        gen_struct_assign(cg, deref, val, 0);
-        return;
     }
     char mem[80];
     long long wide_v = 0;
@@ -19264,22 +19263,25 @@ void gen_expr(Codegen* cg, AstNode* n) {
         check_indexable(cg, arr);
 
         if (!arr) return;
+        // Whole-element copy when the element is a struct, through a name or
+        // any pointer expression (`h.p[i] = t`, `getp()[i] = t`; before 0.45.35
+        // those were an error). Exact size, so the next element is left alone
+        // (packed records included).
+        {
+            AstNode* ik[2] = {arr, index_expr};
+            AstNode idx = element_place(n, ik);
+            if (struct_value_type(cg, &idx)) {
+                gen_struct_assign(cg, &idx, value_expr, 0);
+                return;
+            }
+        }
         if (arr->type != AST_IDENT) {
             gen_ptr_expr_store(cg, n, arr, index_expr, value_expr);
             return;
         }
         if (!arr->name) return;
-
-        // Whole-element copy when the element is a struct. Exact size, so the
-        // next element is left alone (packed records included).
         {
             char* et = array_elem_type_name(cg, arr);
-            if (et && et[0] != '*' && is_record(cg, et)) {
-                AstNode* ik[2] = {arr, index_expr};
-                AstNode idx = element_place(n, ik);
-                gen_struct_assign(cg, &idx, value_expr, 0);
-                return;
-            }
             if (et) check_types(value_expr, "", ty_from_spelled(cg, et), expr_ty(cg, value_expr));
         }
 
