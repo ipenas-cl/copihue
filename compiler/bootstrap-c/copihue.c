@@ -17164,6 +17164,22 @@ static void emit_node_binop(Codegen* cg, AstNode* n) {
     emit_binop_rax_rbx(cg, n->op, bits, sg);
 }
 
+static void emit_reg_read(Codegen* cg, const char* name, int bits);
+
+// A naked parameter as a value: its register. In bits 16 the register has 16
+// bits, and a signed type that fits in them (i16, i8) is sign-extended (0.45.36,
+// finding 127; before, -1 read as 65535); the caller has already extended an i8
+// to 16 bits. A wider type is the register, as the call passes it, zero-extended.
+static void emit_param_read(Codegen* cg, const Symbol* s) {
+    int bits = 64, sg = 0;
+    if (s->hwbits == 16 && s->type_name && !s->is_pointer && int_name(s->type_name, &bits, &sg) && sg &&
+        bits <= 16) {
+        emit(cg, "    movsx eax, %s\n", s->hwreg);
+        return;
+    }
+    emit_reg_read(cg, s->hwreg, s->hwbits);
+}
+
 // Read a named register into the accumulator. Zero-extends a narrower
 // register. Reading rax in 64-bit code leaves the accumulator as it is.
 static void emit_reg_read(Codegen* cg, const char* name, int bits) {
@@ -18924,7 +18940,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
         // A qualified name is `mod__item`. A local does not hide it.
         Symbol* sym0 = (!n->qual && n->name) ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
         if (sym0 && sym0->hwreg) {
-            emit_reg_read(cg, sym0->hwreg, sym0->hwbits);
+            emit_param_read(cg, sym0);
             return;
         }
         int off = n->qual ? 0 : symtab_lookup(cg->symtab, n->name);

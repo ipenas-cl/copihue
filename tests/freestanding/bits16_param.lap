@@ -1,0 +1,24 @@
+// also-o2
+// A bits 16 naked parameter is a 16-bit register (0.45.36, finding 127): an i16 or i8 one is read
+// sign-extended (`movsx eax, ax`), an u16 or u8 one zero-extended, so -1 widened into an i32 and
+// compared with 0 stays -1; the caller has extended it into ax. Before, every one was `movzx eax, ax`:
+// an i16 of -1 read 65535, and `v < 0` was false. A wider type (i32, i64) is the register as the call
+// passes it, zero-extended, as before; bits 32 parameters are eax, as before.
+let g32: i32;
+let neg: i32;
+
+bits 16 naked fn take16(v: i16, b: i8, w: u16, n: i64) {
+    g32 = v;
+    if (v < 0) { neg = 1; }
+    g32 = b;
+    g32 = w;
+    g32 = n as i32;
+}
+
+bits 16 naked fn give16() {
+    take16(-1, -2, 65535, 7);
+}
+
+bits 32 naked fn take32(v: i16) {
+    g32 = v;
+}

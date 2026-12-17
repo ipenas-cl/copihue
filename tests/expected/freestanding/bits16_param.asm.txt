@@ -1,0 +1,82 @@
+default abs
+section .data
+section .bss
+g32: resq 1
+neg: resq 1
+section .text
+bits 16
+take16:
+    movsx eax, ax
+    mov dword [g32], eax
+    push eax
+    sar eax, 31
+    mov dword [g32+4], eax
+    pop eax
+    movsx eax, ax
+    push ebx
+    push eax
+    push edx
+    mov eax, 0
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    jge .L0
+    mov eax, 1
+    mov dword [neg], eax
+    push eax
+    sar eax, 31
+    mov dword [neg+4], eax
+    pop eax
+    jmp .L1
+.L0:
+.L1:
+    movsx eax, cx
+    mov dword [g32], eax
+    push eax
+    sar eax, 31
+    mov dword [g32+4], eax
+    pop eax
+    movzx eax, dx
+    mov dword [g32], eax
+    push eax
+    sar eax, 31
+    mov dword [g32+4], eax
+    pop eax
+    movzx eax, si
+    mov dword [g32], eax
+    push eax
+    sar eax, 31
+    mov dword [g32+4], eax
+    pop eax
+    ret
+bits 64
+bits 16
+give16:
+    mov eax, 1
+    neg eax
+    push ax
+    mov eax, 2
+    neg eax
+    push ax
+    mov eax, 65535
+    push ax
+    mov eax, 7
+    push ax
+    pop si
+    pop dx
+    pop cx
+    pop ax
+    call take16
+    ret
+bits 64
+bits 32
+take32:
+    mov dword [g32], eax
+    push eax
+    sar eax, 31
+    mov dword [g32+4], eax
+    pop eax
+    ret
+bits 64
