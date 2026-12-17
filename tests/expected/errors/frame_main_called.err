@@ -1,0 +1,7 @@
+tests/errors/frame_main_called.lap:23:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return ('main' is called in this program, so it returns like any function); store the value itself, or the address of a global or of heap memory
+     23 |     gp = &t;
+        |          ^
+tests/errors/frame_main_called.lap:24:10: error: cannot pass &u to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 'u' lives in this function's frame, which is gone after the return ('main' is called in this program, so it returns like any function); pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     24 |     keep(&u);
+        |          ^
+2 errors, compilation failed

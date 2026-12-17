@@ -1,0 +1,26 @@
+// main called from another function (0.45.32, DESIGN_SELFHOST_S1 §7 finding 24): its frame is gone when
+// that call returns and the program goes on, so its locals cannot outlive it any more than those of any
+// function: stored in a global, or passed to a function that keeps them. 0.45.31 took main's frame as
+// lasting as long as the program and compiled both; here main() reads *gp after the inner main has
+// returned. Calling main from itself, or through &main, is the same (frame_main_addr.lap).
+let gp: *i64;
+let depth: i64;
+
+fn keep(p: *i64) { gp = p; }
+
+fn helper() -> i64 {
+    depth = 1;
+    return main();
+}
+
+fn main() -> i64 {
+    let t: i64 = 5;
+    let u: i64 = 6;
+    if (depth == 0) {
+        helper();
+        return *gp;
+    }
+    gp = &t;
+    keep(&u);
+    return 0;
+}

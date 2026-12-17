@@ -1,0 +1,22 @@
+// main called through a pointer to it, or from itself (0.45.32, DESIGN_SELFHOST_S1 §7 finding 24): as
+// in frame_main_called.lap, the inner main returns while the program goes on, so &t stored in a
+// global outlives its frame. Taking &main counts as calling it. 0.45.31 compiled both.
+let gp: *i64;
+let depth: i64;
+
+fn main() -> i64 {
+    let t: i64 = depth;
+    if (depth == 0) {
+        depth = 1;
+        let f = &main;
+        f();
+        return *gp;
+    }
+    if (depth == 1) {
+        depth = 2;
+        main();
+        return *gp;
+    }
+    gp = &t;
+    return 0;
+}

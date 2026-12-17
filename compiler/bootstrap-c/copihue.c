@@ -26275,6 +26275,25 @@ static FrameVal frame_held(AstNode* addr) {
     return h;
 }
 
+// fn is where the program starts: main, or _start (the entry of
+// --freestanding and --flat).
+static int frame_entry(AstNode* fn) {
+    return !fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"));
+}
+
+// 1 if n calls the function named name, or takes its address (a call through
+// that pointer may run it).
+static int calls_fn(AstNode* n, const char* name) {
+    if (!n) return 0;
+    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, name)) return 1;
+    if (n->type == AST_ADDR_OF && n->child_count == 1 && plain_name(n->children[0]) &&
+        !strcmp(plain_name(n->children[0]), name))
+        return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (calls_fn(n->children[i], name)) return 1;
+    return 0;
+}
+
 // What a frame message says of at, which is the frame address held->holds
 // or gives it: what, at as the source writes it; why, that the address dies
 // with the frame. at holds it (a name) or comes from it (`q + 8`, `id(&t)`,
@@ -26284,18 +26303,23 @@ static FrameVal frame_held(AstNode* addr) {
 // or struct (part). Since 0.45.23 a value read through a pointer
 // (held->read) says so instead of the order, and read_arg says that held is
 // what is read through at, which a function keeps or stores (FrameCall.read).
-static void frame_reason(AstNode* at, const FrameVal* held, int read_arg, char* what, int wlen, char* why,
-                         int ylen) {
-    char shown[128], owner[80], stored[160] = "";
+// frame_fn is the function whose frame it is: main called in the program
+// says so (0.45.32).
+static void frame_reason(AstNode* frame_fn, AstNode* at, const FrameVal* held, int read_arg, char* what,
+                         int wlen, char* why, int ylen) {
+    char shown[128], owner[80], stored[160] = "", gone[120] = "which is gone after the return";
     const char* verb = read_arg ? "what is read through it holds" : at->type == AST_IDENT ? "it holds"
                                                                                        : "it comes from";
     AstNode* addr = held->holds;
     size_t n;
+    if (frame_entry(frame_fn) && calls_fn(g_program, frame_fn->name))
+        snprintf(gone, sizeof gone, "which is gone after the return ('%s' is called in this program, so it returns "
+                 "like any function)", frame_fn->name);
     frame_address_text(addr, shown, sizeof shown);
     frame_owner_text(addr, owner, sizeof owner);
     if (at == addr && !read_arg) {
         snprintf(what, wlen, "%s", shown);
-        snprintf(why, ylen, "%s lives in this function's frame, which is gone after the return", owner);
+        snprintf(why, ylen, "%s lives in this function's frame, %s", owner, gone);
         return;
     }
     if (held->part) snprintf(stored, sizeof stored, ", stored in an element or a field of '%s'", held->part);
@@ -26305,15 +26329,9 @@ static void frame_reason(AstNode* at, const FrameVal* held, int read_arg, char* 
         snprintf(stored + n, sizeof stored - n, "%s",
                  n ? " and read back through a pointer" : ", read through a pointer");
     frame_address_text(at, what, wlen);
-    snprintf(why, ylen, "%s %s (line %d%s), and %s lives in this function's frame, which is gone after the return%s",
-             verb, shown, addr->line, stored, owner,
-             held->ordered || held->read ? "" : " (this check does not follow which assignment runs last)");
-}
-
-// fn is where the program starts: main, or _start (the entry of
-// --freestanding and --flat). Nothing of the program calls it.
-static int frame_entry(AstNode* fn) {
-    return !fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"));
+    snprintf(why, ylen, "%s %s (line %d%s), and %s lives in this function's frame, %s%s", verb, shown, addr->line,
+             stored, owner, gone, held->ordered || held->read ? "" : " (this check does not follow which assignment "
+             "runs last)");
 }
 
 // `return at` gives back held->holds, a frame address (frame_reason). The
@@ -26329,7 +26347,7 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, const FrameVal* held) 
     int ptr_fn = fs->fn->is_pointer & 1;
     const char* t = (lit && lit->struct_type) ? lit->struct_type : ptr_fn ? after_star(fs->fn->value)
                                                                          : held->holds_type;
-    frame_reason(at, held, 0, what, sizeof what, why, sizeof why);
+    frame_reason(fs->fn, at, held, 0, what, sizeof what, why, sizeof why);
     if (!frame_entry(fs->fn) && t)
         snprintf(caller, sizeof caller, ", or take a pointer from the caller (fn %s(out: *%s)) and fill it",
                  fs->fn->name, t);
@@ -26391,11 +26409,11 @@ static void frame_call_text(const FrameCall* call, const char* what, char* kept,
 // A frame address (frame_reason) stored where it outlives the frame
 // (frame_place_text), by the function itself or, since 0.45.19, by the
 // function of the call, through its parameter call->by.
-static void diag_frame_store(AstNode* at, const FrameVal* held, FrameExitKind kind, const char* root,
-                             const char* via, const FrameCall* call) {
+static void diag_frame_store(AstNode* frame_fn, AstNode* at, const FrameVal* held, FrameExitKind kind,
+                             const char* root, const char* via, const FrameCall* call) {
     char what[128], why[512], where[240], kept[160], fix[320];
     frame_place_text(where, sizeof where, kind, root, via);
-    frame_reason(at, held, call->read, what, sizeof what, why, sizeof why);
+    frame_reason(frame_fn, at, held, call->read, what, sizeof what, why, sizeof why);
     if (call->fn) {
         frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which stores %s through its parameter '%s', so it "
@@ -26412,10 +26430,10 @@ static void diag_frame_store(AstNode* at, const FrameVal* held, FrameExitKind ki
 // NULL: fn is a function pointer (0.45.20), whose function is not known here;
 // indirect: fn keeps it only by passing it to one (0.45.21). Since 0.45.23
 // fn may keep what it reads through param (FrameCall.read).
-static void diag_frame_call(AstNode* at, const FrameVal* held, const FrameCall* call) {
+static void diag_frame_call(AstNode* frame_fn, AstNode* at, const FrameVal* held, const FrameCall* call) {
     char what[128], why[512], kept[160], fix[320];
     int shown = (int)strcspn(call->fn, "$");
-    frame_reason(at, held, call->read, what, sizeof what, why, sizeof why);
+    frame_reason(frame_fn, at, held, call->read, what, sizeof what, why, sizeof why);
     if (!call->param)
         diag_error(at->line, at->col, "cannot pass %s to '%s', a function pointer: the function it calls is not "
                    "known here and may keep it after it returns: %s; pass the address of a global or of heap memory, "
@@ -26463,8 +26481,8 @@ static void diag_frame_exit(FrameScan* fs, FrameExit* x, const FrameVal* held) {
     const char* via;
     if (!frame_exit_place(fs, x, &kind, &root, &via)) return;
     if (kind == EXIT_RETURN) diag_frame_return(fs, x->at, held);
-    else if (kind == EXIT_CALL) diag_frame_call(x->at, held, &x->call);
-    else diag_frame_store(x->at, held, kind, root, via, &x->call);
+    else if (kind == EXIT_CALL) diag_frame_call(fs->fn, x->at, held, &x->call);
+    else diag_frame_store(fs->fn, x->at, held, kind, root, via, &x->call);
 }
 
 static FrameExit frame_exit_at(FrameScan* fs, AstNode* at, FrameSource s, FrameExitKind kind, const char* root,
@@ -26664,15 +26682,17 @@ static int breaks_loop(AstNode* n) {
 }
 
 // The frame of fn lives until the program ends: fn is main (the program exits
-// when it returns) or _start (the entry of --freestanding and --flat; nothing
-// called it), or it never returns: a statement of its body is
-// `while (N)`, N a nonzero literal, with no break, and no `return` comes
-// before it (a kernel's kmain ends in `while (1) { hlt(); }`). Its locals may
-// be stored in a global or through a pointer, or passed to a function that
+// when it returns) or _start (the entry of --freestanding and --flat), and
+// since 0.45.32 nothing in the program calls it or takes its address (main
+// called from another function, or from itself, returns to its caller while
+// the program goes on: §7 finding 24); or it never returns: a statement of its
+// body is `while (N)`, N a nonzero literal, with no break, and no `return`
+// comes before it (a kernel's kmain ends in `while (1) { hlt(); }`). Its locals
+// may be stored in a global or through a pointer, or passed to a function that
 // keeps them.
 static int frame_lasts_program(AstNode* fn) {
     AstNode* body = fn->children[fn->child_count - 1];
-    if (frame_entry(fn)) return 1;
+    if (frame_entry(fn) && !calls_fn(g_program, fn->name)) return 1;
     for (int i = 0; body && body->type == AST_BLOCK && i < body->child_count; i++) {
         AstNode* s = body->children[i];
         AstNode* c = (s && s->type == AST_WHILE && s->child_count == 2) ? s->children[0] : NULL;
