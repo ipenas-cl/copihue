@@ -130,10 +130,19 @@ static int equ_find(Ctx* c, const char* name, int64_t* v) {
 // for a memory operand asm/assemble.c process_ea refuses disp8 when the operand
 // has OPFLAG_UNKNOWN (forw_ref), so the displacement is disp32.
 //
+// In nasm 2.16 (the CI's) a symbol it does not know has no segment either, so
+// it drops `rel` from [rel L]: absolute disp32 with a SIB byte, one byte more
+// (see parse_operand in x64.c). nasm 3.02 keeps the RIP-relative size there.
+//
 // p1_mode: 1 = nasm's first pass for an immediate (a later `equ` or label is 0);
-// 2 = for a memory operand (a later `equ` looks huge, a later label stays a
-// symbol: disp32 either way).
+// 2 = for a memory operand (a later `equ` or label looks huge: disp32).
 static int cur_line, p1_mode, saw_fwd;
+
+// The stand-in value of a symbol nasm does not know yet; tells the parser so (2).
+static int p1_unknown(int64_t* v) {
+    *v = p1_mode == 2 ? 0x40000000 : 0;
+    return 2;
+}
 
 static int const_cb(const char* name, int64_t* v, void* ctx) {
     (void)ctx;
@@ -141,15 +150,13 @@ static int const_cb(const char* name, int64_t* v, void* ctx) {
         if (strcmp(G->equ[i].name, name)) continue;
         int fwd = G->equ[i].line >= cur_line;
         if (fwd) saw_fwd = 1;
-        *v = fwd && p1_mode == 2 ? 0x40000000 : fwd && p1_mode == 1 ? 0 : G->equ[i].v;
+        if (fwd && p1_mode) return p1_unknown(v);
+        *v = G->equ[i].v;
         return 1;
     }
     if (p1_mode) {
         Sym* s = sym_find(G, name);
-        if (s && s->line > cur_line) {
-            *v = p1_mode == 2 ? 0x40000000 : 0;
-            return 1;
-        }
+        if (s && s->line > cur_line) return p1_unknown(v);
     }
     return 0;
 }
@@ -643,8 +650,9 @@ static int sym_cmp(const void* a, const void* b) {
 }
 
 // Give each .text instruction the size it has in nasm's first pass (n1): the
-// symbols it names that are defined further down are unknown there.
-static void pass1_sizes(Ctx* c) {
+// symbols it names that are defined further down are unknown there. An
+// instruction that cannot be sized that way is an error, not its final size.
+static int pass1_sizes(Ctx* c) {
     G = c;
     x64_set_consts(const_cb, NULL);
     for (long i = 0; i < c->np1; i++) {
@@ -659,9 +667,12 @@ static void pass1_sizes(Ctx* c) {
         XInsn in1; XEnc e1; char perr1[96]; const char* why1 = NULL;
         cur_line = fr->line;
         p1_mode = fr->mem ? 2 : 1;
-        if (x64_parse(fr->text, &in1, perr1, sizeof perr1) == 0 && x64_encode(&in1, &e1, &why1) > 0) it->n1 = e1.n;
+        int ok = x64_parse(fr->text, &in1, perr1, sizeof perr1) == 0 && x64_encode(&in1, &e1, &why1) > 0;
         p1_mode = 0;
+        if (!ok) return fail(c, fr->line, "no size for nasm's first pass, where a symbol defined further down is unknown: '%s'", fr->text);
+        it->n1 = e1.n;
     }
+    return 0;
 }
 
 static int assemble(Ctx* c, AsmOut* out) {
@@ -688,7 +699,7 @@ static int assemble(Ctx* c, AsmOut* out) {
         if (s->sec != ASM_SEC_TEXT) return fail(c, it->line, "'%s' is not a label of .text", it->target);
         it->tidx = s->item;
     }
-    pass1_sizes(c);
+    if (pass1_sizes(c)) return -1;
     c->addr = calloc((size_t)c->nit + 1, sizeof *c->addr);
     out->relax_rounds = relax(c);
     if (out->relax_rounds < 0) return fail(c, 0, "jump relaxation does not settle");

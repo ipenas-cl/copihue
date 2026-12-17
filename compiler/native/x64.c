@@ -88,6 +88,7 @@ typedef struct {
     int64_t val;
     char sym[96];
     int has_sym, sym_neg;
+    int unknown;        // names a symbol nasm does not know yet (XConstFn returned 2)
     int bad;
 } Expr;
 
@@ -141,8 +142,11 @@ static int parse_expr(const char* text, Expr* x) {
             } else if (is_ident_start((unsigned char)term[0])) {
                 const char* name = term + x64_escaped(term);
                 int64_t cv;
-                if (g_const_fn && g_const_fn(name, &cv, g_const_ctx)) x->val += sign * cv;
-                else {
+                int known = g_const_fn ? g_const_fn(name, &cv, g_const_ctx) : 0;
+                if (known) {
+                    x->val += sign * cv;
+                    if (known == 2) x->unknown = 1;
+                } else {
                     if (x->has_sym) return 0;
                     x->has_sym = 1; x->sym_neg = sign < 0;
                     snprintf(x->sym, sizeof x->sym, "%.95s", name);
@@ -193,6 +197,11 @@ static int parse_operand(char* s, XOp* o, char* err, size_t errsz) {
         if (!parse_expr(inner, &x)) { seterr(err, errsz, "memory expression: %s", inner); return 0; }
         if (x.sym_neg) { seterr(err, errsz, "negated symbol in address: %s", inner); return 0; }
         o->kind = X_MEM;
+        // A symbol nasm does not know yet has no segment, and nasm 2.16 drops `rel` from an
+        // address without one (asm/assemble.c process_ea, "absolute address can not be
+        // RIP-relative"): in its first pass [rel L] with L further down is a plain disp32
+        // address, one SIB byte longer.
+        if (o->rip && x.unknown && !x.nreg) o->rip = 0;
         if (o->rip && (x.nreg || !x.has_sym)) { seterr(err, errsz, "rel needs a lone symbol: %s", inner); return 0; }
         for (int i = 0; i < x.nreg; i++) {
             if (x.reg[i].rclass != RC_GPR || x.reg[i].size != 8) {

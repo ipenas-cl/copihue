@@ -63,7 +63,8 @@ typedef struct {
 
 // A name -> value table for `name equ N` constants. The parser folds a
 // known name into the immediate or displacement. Returns 1 and sets *v when
-// the name is known.
+// the name is known; 2 when the name is a symbol nasm does not know yet at
+// that point (its first pass, defined further down), with *v a stand-in value.
 typedef int (*XConstFn)(const char* name, int64_t* v, void* ctx);
 void x64_set_consts(XConstFn fn, void* ctx);
 
