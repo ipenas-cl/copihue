@@ -1,15 +1,15 @@
-tests/errors/memfix_bits32_place.lap:15:7: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+tests/errors/memfix_bits32_place.lap:15:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
      15 |     g = 5;
-        |       ^
-tests/errors/memfix_bits32_place.lap:16:10: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+        |     ^
+tests/errors/memfix_bits32_place.lap:16:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
      16 |     gs.w = 6;
-        |          ^
-tests/errors/memfix_bits32_place.lap:17:11: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+        |     ^
+tests/errors/memfix_bits32_place.lap:17:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
      17 |     gw[1] = 7;
-        |           ^
-tests/errors/memfix_bits32_place.lap:18:9: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+        |     ^
+tests/errors/memfix_bits32_place.lap:18:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
      18 |     *gp = 8;
-        |         ^
+        |     ^
 tests/errors/memfix_bits32_place.lap:19:8: error: an element at a variable index is not available in bits 32; use a constant index, or write the element with asm
      19 |     ga[i] = 9;
         |        ^
@@ -25,9 +25,9 @@ tests/errors/memfix_bits32_place.lap:21:20: error: cannot read a u64 in bits 32:
 tests/errors/memfix_bits32_place.lap:21:24: error: cannot read a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or read it in a 64-bit function
      21 |     return (g + gs.w + *gp) as u32;
         |                        ^
-tests/errors/memfix_bits32_place.lap:25:7: error: cannot store a u64 in bits 16: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+tests/errors/memfix_bits32_place.lap:25:5: error: cannot store a u64 in bits 16: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
      25 |     g = 5;
-        |       ^
+        |     ^
 tests/errors/memfix_bits32_place.lap:26:8: error: an element at a variable index is not available in bits 16; use a constant index, or write the element with asm
      26 |     ga[i] = 1;
         |        ^

@@ -13067,40 +13067,40 @@ static const char* addr_data_label(Codegen* cg, AstNode* e) {
     return NULL;
 }
 
-// The variable that `name = e` or `let name ... = e` (n) assigns, as a name
-// expression at n's position.
-static AstNode assigned_name(AstNode* n) {
+// The place a store (at) writes, as an expression of type t at the place's
+// start: where the statement starts (0.45.36; before, the `=`, while `*x = t`
+// was at the `*`). A `let` has no statement start of its own: its position.
+static AstNode store_place_node(AstNode* at, AstType t) {
     AstNode d;
     memset(&d, 0, sizeof d);
-    d.type = AST_IDENT;
-    d.name = n->name;
-    d.line = n->line;
-    d.col = n->col;
+    d.type = t;
+    d.line = at->sline ? at->sline : at->line;
+    d.col = at->sline ? at->scol : at->col;
     return d;
 }
 
-// The element ik[0][ik[1]] as an index expression at at's position, for the
-// copy of a whole struct element. ik outlives the node.
+// The variable that `name = e` or `let name ... = e` (n) assigns, as a name
+// expression.
+static AstNode assigned_name(AstNode* n) {
+    AstNode d = store_place_node(n, AST_IDENT);
+    d.name = n->name;
+    return d;
+}
+
+// The element ik[0][ik[1]] as an index expression, for a store into it (at).
+// ik outlives the node.
 static AstNode element_place(AstNode* at, AstNode** ik) {
-    AstNode d;
-    memset(&d, 0, sizeof d);
-    d.type = AST_INDEX;
-    d.line = at->line;
-    d.col = at->col;
+    AstNode d = store_place_node(at, AST_INDEX);
     d.children = ik;
     d.child_count = 2;
     return d;
 }
 
-// The field ok[0].name as a field expression at at's position, for a store into
-// it (`obj.name = v`). ok outlives the node.
+// The field ok[0].name as a field expression, for a store into it (`obj.name =
+// v`, at). ok outlives the node.
 static AstNode field_place(AstNode* at, AstNode** ok, char* name) {
-    AstNode d;
-    memset(&d, 0, sizeof d);
-    d.type = AST_FIELD_ACCESS;
+    AstNode d = store_place_node(at, AST_FIELD_ACCESS);
     d.name = name;
-    d.line = at->line;
-    d.col = at->col;
     d.children = ok;
     d.child_count = 1;
     return d;

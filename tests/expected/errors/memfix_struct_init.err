@@ -13,22 +13,22 @@ tests/errors/memfix_struct_init.lap:22:9: error: cannot initialize 't4' of type 
 tests/errors/memfix_struct_init.lap:23:9: error: cannot initialize 't5' of type P with [P; 2]; it is an array of P; copy one element: h.ps[i]
      23 |     let t5: P = h.ps;
         |         ^
-tests/errors/memfix_struct_init.lap:25:7: error: cannot assign i64 to 'c' of type P; use a value of type P: a literal P { ... }, another P, or *p with p: *P
+tests/errors/memfix_struct_init.lap:25:5: error: cannot assign i64 to 'c' of type P; use a value of type P: a literal P { ... }, another P, or *p with p: *P
      25 |     c = 5;
-        |       ^
-tests/errors/memfix_struct_init.lap:26:7: error: cannot assign *P to 'c' of type P; copy the struct it points to with '*pp'
+        |     ^
+tests/errors/memfix_struct_init.lap:26:5: error: cannot assign *P to 'c' of type P; copy the struct it points to with '*pp'
      26 |     c = pp;
-        |       ^
-tests/errors/memfix_struct_init.lap:27:9: error: cannot assign *P to 'h.p' of type P; copy the struct it points to with '*pp'
+        |     ^
+tests/errors/memfix_struct_init.lap:27:5: error: cannot assign *P to 'h.p' of type P; copy the struct it points to with '*pp'
      27 |     h.p = pp;
-        |         ^
-tests/errors/memfix_struct_init.lap:28:10: error: cannot assign i64 to 'a[i]' of type P; use a value of type P: a literal P { ... }, another P, or *p with p: *P
+        |     ^
+tests/errors/memfix_struct_init.lap:28:5: error: cannot assign i64 to 'a[i]' of type P; use a value of type P: a literal P { ... }, another P, or *p with p: *P
      28 |     a[i] = 5;
-        |          ^
+        |     ^
 tests/errors/memfix_struct_init.lap:29:7: error: cannot assign Q to 'h.ps[i]' of type P; Q and P are different structs; build one: P { ... }
      29 |     h.ps[i] = q;
         |       ^
-tests/errors/memfix_struct_init.lap:30:10: error: 'h.ps' is an array of 2 elements; assign its elements, as in 'h.ps[0] = ...'
+tests/errors/memfix_struct_init.lap:30:5: error: 'h.ps' is an array of 2 elements; assign its elements, as in 'h.ps[0] = ...'
      30 |     h.ps = src;
-        |          ^
+        |     ^
 11 errors, compilation failed
