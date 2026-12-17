@@ -1,0 +1,35 @@
+// `*x = t` with x a pointer to a struct that is not a name (a field, h.p) copies the whole struct, as
+// `*p = t` does (0.45.34, finding 120 of DESIGN_SELFHOST_S1 §7). 0.45.33 stored 8 bytes, the address of
+// t, in the first field and left the others as they were. Each value on its line: 1 2 3 2 6 15.
+struct S { a: i64, b: i64, c: i64 }
+struct H { k: i64, p: *S }
+
+fn fill(h: H, t: S) -> i64 {
+    *h.p = t;
+    return h.p.c;
+}
+
+fn main() -> i64 {
+    let t: S = S { a: 1, b: 2, c: 3 };
+    let h: H;
+    let p: *S = malloc(24);
+    h.p = p;
+    h.p.a = 7;
+    h.p.b = 8;
+    h.p.c = 9;
+    *h.p = t;
+    print_int(h.p.a);
+    println("");
+    print_int(h.p.b);
+    println("");
+    print_int(h.p.c);
+    println("");
+    t.b = 20;
+    print_int(h.p.b);
+    println("");
+    print_int(fill(h, S { a: 4, b: 5, c: 6 }));
+    println("");
+    print_int(h.p.a + h.p.b + h.p.c);
+    println("");
+    return 0;
+}

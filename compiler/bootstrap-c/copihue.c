@@ -17269,6 +17269,16 @@ static void gen_mem_store(Codegen* cg, AstNode* n) {
             if (val) check_types(val, "", ty_from_spelled(cg, pa.tn), expr_ty(cg, val));
         }
     }
+    if (val && struct_value_type(cg, deref)) {
+        // `*h.p = t` copies the whole struct, as `*p = t` (0.45.34). Before, it
+        // stored 8 bytes: the address of t.
+        if (legacy_bits())
+            diag_error(STMT_POS(n), "cannot assign a whole struct '%s' in bits %d; assign its fields",
+                       struct_value_type(cg, deref), g_fn_bits);
+        else
+            gen_struct_assign(cg, deref, val, 0);
+        return;
+    }
     char mem[80];
     long long wide_v = 0;
     int wide = addr ? abs_addr_wide(addr, &wide_v) : 0;
