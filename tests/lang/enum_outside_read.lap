@@ -1,0 +1,264 @@
+// R3 outside the frame (0.45.33): each value here may be read, so it compiles. Through a pointer
+// field of a struct of the frame (h.p.e): read after the return, by another pointer field (h.q may
+// be h.p), by `*h.p`, through a copy of the pointer, in a loop, in one branch; and kept where it was
+// when h.p or h is assigned before the next store, or when h.p points into the frame. Through a
+// slice: read after the return, another element by a variable index, a store by another variable
+// index. In a global: read after the return, by a copy of the struct, through a pointer to it, the
+// global enum itself copied, and a local of the same name. Through a local pointer of another
+// origin: the global it points to read by name, another pointer assigned from it, the pointer
+// assigned. Through a pointer parameter: p.next.e read as p.e (p.next is p), the struct p.s copied.
+// A store through a call is never written again for sure. The values no path reads are refused
+// (tests/errors/memfix_enum_outside.lap). Each value on its line.
+enum Look { Near, Far }
+struct S { k: i64, e: Look, f: Look }
+struct H { x: i64, e: Look, s: S, p: *S, q: *S }
+struct N { e: Look, s: S, next: *N }
+
+let gs: S;
+let gl: Look;
+let gp: *S;
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+fn use_s(p: *S) -> i64 { return use_look(p.e); }
+fn new_s() -> *S { let p: *S = malloc(64); return p; }
+
+fn kept_field() -> i64 {
+    let h: H;
+    h.p = new_s();
+    h.p.e = look(5);
+    return use_s(h.p);
+}
+
+fn end_field(h: H) -> i64 {
+    h.p.e = look(5);
+    return 10;
+}
+
+fn retarget() -> i64 {
+    let h: H;
+    let a = new_s();
+    let b = new_s();
+    h.p = a;
+    h.p.e = look(5);
+    h.p = b;
+    h.p.e = Look::Near;
+    return 20 + use_s(a) * 10 + use_s(b);
+}
+
+fn whole_assigned() -> i64 {
+    let h: H;
+    let h2: H;
+    let a = new_s();
+    h.p = a;
+    h2.p = new_s();
+    h.p.e = look(5);
+    h = h2;
+    h.p.e = Look::Near;
+    return 30 + use_s(a);
+}
+
+fn other_field() -> i64 {
+    let h: H;
+    h.p = new_s();
+    h.q = h.p;
+    h.p.e = look(5);
+    let r = h.q.e;
+    h.p.e = Look::Near;
+    return 40 + use_look(r);
+}
+
+fn deref_read() -> i64 {
+    let h: H;
+    h.p = new_s();
+    h.p.e = look(5);
+    let t: S = *h.p;
+    h.p.e = Look::Near;
+    return 50 + use_look(t.e);
+}
+
+fn into_frame() -> i64 {
+    let h: H;
+    let z: S;
+    h.p = &z;
+    h.p.e = look(5);
+    let c: S = z;
+    h.p.e = Look::Near;
+    return 60 + use_look(c.e);
+}
+
+fn in_loop() -> i64 {
+    let h: H;
+    h.p = new_s();
+    let i = 0;
+    while (i < 3) {
+        h.p.e = look(i + 3);
+        i = i + 1;
+    }
+    return 70 + use_s(h.p);
+}
+
+fn in_branch(n: i64) -> i64 {
+    let h: H;
+    h.p = new_s();
+    h.p.e = look(5);
+    if (n > 5) { h.p.e = Look::Near; }
+    return 80 + use_s(h.p);
+}
+
+fn pointer_copy() -> i64 {
+    let h: H;
+    h.p = new_s();
+    h.p.e = look(5);
+    let a = h.p;
+    let x = a.e;
+    h.p.e = Look::Near;
+    return 100 + use_look(x);
+}
+
+fn slice_end(xs: []S) -> i64 {
+    xs[0].e = look(5);
+    return 110;
+}
+
+fn slice_other(xs: []S, i: i64, j: i64) -> i64 {
+    xs[i].e = look(5);
+    let r = xs[j].e;
+    xs[i].e = Look::Near;
+    return 120 + use_look(r);
+}
+
+fn slice_two(xs: []S, i: i64, j: i64) -> i64 {
+    xs[i].e = look(5);
+    xs[j].e = Look::Near;
+    return 130;
+}
+
+fn global_end() -> i64 {
+    gs.e = look(5);
+    return 140;
+}
+
+fn global_copy() -> i64 {
+    gs.e = look(5);
+    let c: S = gs;
+    gs.e = Look::Near;
+    return 150 + use_look(c.e);
+}
+
+fn global_pointer() -> i64 {
+    gp = &gs;
+    gs.e = look(5);
+    let r = gp.e;
+    gs.e = Look::Near;
+    return 160 + use_look(r);
+}
+
+fn global_whole() -> i64 {
+    gl = look(5);
+    let r = gl;
+    gl = Look::Near;
+    return 170 + use_look(r);
+}
+
+fn global_hidden() -> i64 {
+    gs.e = look(5);
+    let gs: S;
+    gs.e = Look::Near;
+    return 180 + use_look(gs.e);
+}
+
+fn other_origin_global() -> i64 {
+    let p = &gs;
+    p.e = look(5);
+    let c: S = gs;
+    p.e = Look::Near;
+    return 190 + use_look(c.e);
+}
+
+fn other_origin_alias() -> i64 {
+    let p = new_s();
+    let q = new_s();
+    q = p;
+    p.e = look(5);
+    let r = q.e;
+    p.e = Look::Near;
+    return 200 + use_look(r);
+}
+
+fn other_origin_assigned() -> i64 {
+    let p = new_s();
+    let a = p;
+    p.e = look(5);
+    p = new_s();
+    p.e = Look::Near;
+    return 210 + use_s(a);
+}
+
+fn param_next(p: *N) -> i64 {
+    p.next.e = look(5);
+    let r = p.e;
+    p.next.e = Look::Near;
+    return 220 + use_look(r);
+}
+
+fn param_struct(p: *N) -> i64 {
+    p.s.e = look(5);
+    let t: S = p.s;
+    p.s.e = Look::Near;
+    return 230 + use_look(t.e);
+}
+
+fn through_call() -> i64 {
+    new_s().e = look(5);
+    new_s().e = Look::Near;
+    return 240;
+}
+
+fn main() -> i32 {
+    let h: H;
+    let a: [S; 2];
+    let xs: []S = a;
+    let n: N;
+    n.next = &n;
+    h.p = new_s();
+    show(kept_field());                        // 2
+    let r1 = end_field(h);
+    show(r1 + use_s(h.p));                     // 12
+    show(retarget());                          // 41
+    show(whole_assigned());                    // 32
+    show(other_field());                       // 42
+    show(deref_read());                        // 52
+    show(into_frame());                        // 62
+    show(in_loop());                           // 72
+    show(in_branch(2));                        // 82
+    show(pointer_copy());                      // 102
+    let r2 = slice_end(xs);
+    show(r2 + use_look(a[0].e));               // 112
+    show(slice_other(xs, 1, 1));               // 122
+    let r3 = slice_two(xs, 1, 0);
+    show(r3 + use_look(a[1].e));               // 132
+    let r4 = global_end();
+    show(r4 + use_look(gs.e));                 // 142
+    show(global_copy());                       // 152
+    show(global_pointer());                    // 162
+    show(global_whole());                      // 172
+    show(global_hidden());                     // 181
+    show(other_origin_global());               // 192
+    show(other_origin_alias());                // 202
+    show(other_origin_assigned());             // 212
+    show(param_next(&n));                      // 222
+    show(param_struct(&n));                    // 232
+    show(through_call());                      // 240
+    return 0;
+}

@@ -10813,17 +10813,27 @@ static void place_text(AstNode* n, char* buf, int len);
 // (h.s.e, a[i].e), and since 0.45.31 one down a chain from a local pointer
 // that stands for a struct local (p.e with `let p: *H = &h;`), since 0.45.32
 // also one copied from another (`let q = p;`), and the struct a pointer
-// parameter points to (kept_aliases). at is that statement; live is
+// parameter points to (kept_aliases), since 0.45.33 a place outside the frame
+// reached another way (kept_outside). at is that statement; live is
 // kept_value_read's answer.
 #define KEPT_VIA 8
+
+// Where the kept place is (KeptPlace.outside): in this frame, or outside it,
+// where it is read after the return and maybe by any call or other pointer:
+// the struct a pointer parameter points to (0.45.32), and since 0.45.33 the
+// memory a local pointer or slice, a slice parameter, or a pointer or a slice
+// held in a struct or an array of this frame points to, or a global.
+enum { KEPT_FRAME, KEPT_CALLER, KEPT_POINTED, KEPT_GLOBAL };
+
 typedef struct {
-    const char* name;    // the local, or a pointer parameter whose struct is the place (outside)
+    const char* name;    // the local, the global, or the pointer the place is reached from (outside)
     AstNode* part;       // the field written, a chain from the local or from a pointer of via; NULL: the local itself
     AstNode* at;
     int live;            // its value may be read before it is written again or out of scope
     AstNode* via[KEPT_VIA];  // the `let` of each local pointer that stands for name (kept_aliases)
     int nvia;
-    int outside;         // the place is the caller's: read after the return, and maybe by any call or other pointer
+    int outside;         // KEPT_FRAME, or where outside the frame
+    int deref;           // outside: the depth of the pointer or slice on the way (0 for p.e, 1 for h.p.e); -1: none
 } KeptPlace;
 
 // Whether the kept place is live where a `break` and a `continue` go.
@@ -10916,10 +10926,26 @@ static int part_read(AstNode* n, int depth, const KeptPlace* k) {
     return same_part(part_prefix(n, depth - part_depth), k->part, 0);
 }
 
+// For a place outside the frame (KeptPlace.outside), 1 if the chain n of
+// depth steps from the place's root (or a pointer of via) may read it: all but
+// a chain that ends next to the place, or next to a struct that holds it, in
+// another field or element (p.f for p.e, h.x and h.p.k for h.p.e, xs[i].k for
+// xs[i].e). With at most one pointer on the way (kept_outside), that chain
+// names another slot of the same struct or array, or a slot of this frame,
+// which no pointer reaches. p.next.e may be p.e: a deeper chain reads it.
+static int outside_part_read(AstNode* n, int depth, const KeptPlace* k) {
+    int part_depth;
+    AstNode* level;
+    part_root(k->part, &part_depth);
+    if (depth == 0 || depth > part_depth) return 1;
+    level = part_prefix(k->part, part_depth - depth);
+    return same_part(n, level, 0) || !same_part(n->children[0], level->children[0], 0);
+}
+
 static int kept_read_in(AstNode* n, const KeptPlace* k);
 static int fn_name_decls(AstNode* fn, const char* name);
 
-// For a place the caller owns (KeptPlace.outside), 1 if n may read it other
+// For a place outside the frame (KeptPlace.outside), 1 if n may read it other
 // than by the place's own names: a call (the callee may reach the caller's
 // struct), `*x`, a field or an element of anything else (a pointer may point
 // there; also of a struct local, which only makes this larger than needed), or
@@ -10950,9 +10976,9 @@ static int part_index_reads(AstNode* n, const KeptPlace* k) {
 // names other storage (h.x, h.s.k, a[1].e for a[0].e). A shadowing `let`
 // counts as a read, so this never finds too few. A chain from a pointer that
 // stands for the local (KeptPlace.via) is one from the local, and the `let`
-// of that pointer only takes the address or copies it. For a place the caller
-// owns (outside), a chain of more than one step from it may go through a
-// pointer field back to the place, and reads_beyond_frame counts too.
+// of that pointer only takes the address or copies it. For a place outside
+// the frame, a chain from it reads it unless outside_part_read says it names
+// other storage, and reads_beyond_frame counts too.
 static int kept_read_in(AstNode* n, const KeptPlace* k) {
     int i, depth;
     AstNode* root;
@@ -10962,7 +10988,7 @@ static int kept_read_in(AstNode* n, const KeptPlace* k) {
         return part_index_reads(n->children[0], k) || kept_read_in(n->children[1], k);
     root = k->part ? part_root(n, &depth) : NULL;
     if (is_kept_name(root, k))
-        return (k->outside && depth > 1) || part_read(n, depth, k) || part_index_reads(n, k);
+        return (k->outside ? outside_part_read(n, depth, k) : part_read(n, depth, k)) || part_index_reads(n, k);
     if (k->outside && reads_beyond_frame(n)) return 1;
     if (n->type != AST_ASSIGN && n->type != AST_LET && kept_name(n->name, k)) return 1;
     for (i = 0; i < n->child_count; i++)
@@ -10980,7 +11006,7 @@ static int kept_address_taken(AstNode* n, const KeptPlace* k) {
     if (n->type == AST_ADDR_OF) {
         KeptPlace whole = *k;
         whole.part = NULL;
-        whole.outside = 0;
+        whole.outside = KEPT_FRAME;
         return kept_read_in(n, &whole);
     }
     for (i = 0; i < n->child_count; i++)
@@ -11067,19 +11093,28 @@ static int name_assigned(AstNode* n, const char* name) {
     return 0;
 }
 
+// The local copy `let q = p;` of a name fn declares, as is.
+static int copies_local(AstNode* fn, AstNode* d) {
+    return let_source(d, 0) && fn_name_decls(fn, let_source(d, 0)) > 0;
+}
+
 // What the local pointer root stands for (R3 through a pointer): following
 // `let q = p;` back, the `h` of `let p = &h;` (its identifier node), or since
-// 0.45.32 a pointer parameter that is never assigned (its node, with *outside
-// set: the place is the caller's struct). NULL for anything else. Each name on
+// 0.45.32 a parameter that is never assigned (its node, with *outside set:
+// the place is the caller's), and since 0.45.33 a local of any other origin
+// that is never assigned (its `let`, with *outside set: kept_outside decides
+// whether its memory can be followed). NULL for anything else. Each name on
 // the way is declared once in fn, so no shadowing has to be told apart.
 static AstNode* kept_origin(AstNode* fn, AstNode* root, int* outside) {
     AstNode* d = sole_decl(fn, plain_name(root));
-    for (int steps = 0; d && let_source(d, 0) && steps < KEPT_VIA; steps++) d = sole_decl(fn, let_source(d, 0));
+    for (int steps = 0; d && copies_local(fn, d); steps++) {
+        if (steps == KEPT_VIA) return NULL;
+        d = sole_decl(fn, let_source(d, 0));
+    }
     *outside = 0;
     if (!d) return NULL;
-    if (d->type == AST_LET)
-        return let_source(d, 1) && sole_decl(fn, let_source(d, 1)) ? d->children[0]->children[0] : NULL;
-    if (!(d->is_pointer & 1) || name_assigned(fn->children[fn->child_count - 1], d->name)) return NULL;
+    if (d->type == AST_LET && let_source(d, 1) && sole_decl(fn, let_source(d, 1))) return d->children[0]->children[0];
+    if (name_assigned(fn->children[fn->child_count - 1], d->name)) return NULL;
     *outside = 1;
     return d;
 }
@@ -11138,20 +11173,44 @@ static int kept_live_expr(AstNode* e, int live, LiveJumps j, const KeptPlace* k)
     return (ast_contains(e, AST_BREAK) && j.brk) || (ast_contains(e, AST_CONTINUE) && j.cont);
 }
 
+// For a field store s down a chain from the kept name (x.f = e), the chain of
+// the place as deep as the stored one, when its last step is that field too
+// (h.s for `h.s = t` with h.s.e kept), with that depth in *depth; else NULL.
+static AstNode* stored_level(AstNode* s, const KeptPlace* k, int* depth) {
+    int obj_depth, part_depth;
+    AstNode* level;
+    if (!k->part || s->type != AST_FIELD_ASSIGN || s->child_count != 2 || !s->name ||
+        !is_kept_name(part_root(s->children[0], &obj_depth), k))
+        return NULL;
+    part_root(k->part, &part_depth);
+    *depth = obj_depth + 1;
+    if (*depth > part_depth) return NULL;
+    level = part_prefix(k->part, part_depth - *depth);
+    return level->type == AST_FIELD_ACCESS && !strcmp(level->name, s->name) ? level : NULL;
+}
+
 // 1 if s surely writes the whole kept place: `name = e`, or for a part a
 // field store to it or to a struct that holds it (h.s.e = e, h.s = t), with
 // each index the same number.
 static int kept_store(AstNode* s, const KeptPlace* k) {
-    int depth, part_depth;
-    AstNode* p;
+    int depth;
+    AstNode* level;
     if (s->type == AST_ASSIGN) return !s->qual && s->name && !strcmp(s->name, k->name);
-    if (!k->part || s->type != AST_FIELD_ASSIGN || s->child_count != 2 || !s->name ||
-        !is_kept_name(part_root(s->children[0], &depth), k))
-        return 0;
-    part_root(k->part, &part_depth);
-    if (depth + 1 > part_depth) return 0;
-    p = part_prefix(k->part, part_depth - depth - 1);
-    return p->type == AST_FIELD_ACCESS && !strcmp(p->name, s->name) && same_part(p->children[0], s->children[0], 1);
+    level = stored_level(s, k, &depth);
+    return level && same_part(level->children[0], s->children[0], 1);
+}
+
+// For a place reached through a pointer or a slice (KeptPlace.deref), 1 if s
+// may make it point elsewhere (0.45.33): it assigns the struct or array that
+// holds it (h = h2), or a field on the way to it (h.p = q). The value stays
+// where it was, so the store counts as a read of it.
+static int kept_retargets(AstNode* s, const KeptPlace* k) {
+    int depth;
+    AstNode* level;
+    if (!k->outside || k->deref < 0) return 0;
+    if (s->type == AST_ASSIGN) return !s->qual && kept_name(s->name, k);
+    level = stored_level(s, k, &depth);
+    return level && depth <= k->deref && same_part(level->children[0], s->children[0], 0);
 }
 
 static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k);
@@ -11238,6 +11297,7 @@ static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k) {
         return j.cont;
     case AST_ASSIGN:
     case AST_FIELD_ASSIGN:
+        if (kept_retargets(s, k)) return 1;
         if (kept_store(s, k)) return kept_read_in(s, k);
         return kept_live_expr(s, live, j, k);
     default:
@@ -11262,20 +11322,28 @@ static int kept_value_read(AstNode* fn, KeptPlace* k) {
 // Where a store through a pointer went (0.45.32), for refuse_dropped_enum:
 // " (that is h.e: 'p' points to 'h')" for a pointer that stands for the local
 // h, " (in the caller's struct: 'p' is a parameter)" for a pointer parameter
-// or a copy of one; empty for a store that names the place itself. place is
-// the part as the source writes it.
+// or a copy of one; since 0.45.33 the memory a pointer points to and a global
+// (KeptPlace.outside); empty for a store that names a place of the frame
+// itself. place is the part as the source writes it.
 static void kept_through_text(const KeptPlace* k, const char* place, char* buf, int len) {
     int depth;
     AstNode* root = k->part ? part_root(k->part, &depth) : NULL;
+    char pointer[160];
     buf[0] = 0;
-    if (!root || (!k->outside && !strcmp(root->name, k->name))) return;
-    if (k->outside && !strcmp(root->name, k->name))
+    if (k->outside == KEPT_GLOBAL) {
+        if (root) snprintf(buf, len, " (in the global '%.60s', which outlives the function)", root->name);
+        else snprintf(buf, len, " (a global, which outlives the function)");
+    } else if (k->outside == KEPT_POINTED) {
+        place_text(part_prefix(k->part, depth - k->deref), pointer, sizeof pointer);
+        snprintf(buf, len, " (in the memory '%.150s' points to, which outlives the function)", pointer);
+    } else if (k->outside == KEPT_CALLER && !strcmp(root->name, k->name)) {
         snprintf(buf, len, " (in the caller's struct: '%.60s' is a parameter)", root->name);
-    else if (k->outside)
+    } else if (k->outside == KEPT_CALLER) {
         snprintf(buf, len, " (in the caller's struct: '%.60s' comes from the parameter '%.60s')", root->name, k->name);
-    else
+    } else if (root && strcmp(root->name, k->name)) {
         snprintf(buf, len, " (that is %.60s%.150s: '%.60s' points to '%.60s')", k->name, place + strlen(root->name),
                  root->name, k->name);
+    }
 }
 
 // A call n to fn that returns an enum and drops that decision (R3): the whole
@@ -15341,43 +15409,149 @@ static StructField* array_field(Codegen* cg, AstNode* n) {
     return f && f->array_len > 0 && f->type_name ? f : NULL;
 }
 
+// What a step of a chain of fields and elements names, as storage (R3 for a
+// part): a struct, an array, or a pointer or a slice, which the next step goes
+// through (PART_POINTER); PART_NONE for anything else, also a vec.
+enum { PART_NONE, PART_RECORD, PART_ARRAY, PART_POINTER };
+
+// What a value of the type t is: a pointer, a struct, or PART_NONE.
+static int type_part_kind(Codegen* cg, const char* t) {
+    if (!t) return PART_NONE;
+    return t[0] == '*' ? PART_POINTER : is_record(cg, t) ? PART_RECORD : PART_NONE;
+}
+
+static int field_part_kind(Codegen* cg, const StructField* f) {
+    if (!f || !f->type_name) return PART_NONE;
+    if (f->array_len > 0) return f->is_pointer ? PART_NONE : PART_ARRAY;
+    if (f->is_pointer || f->is_slice) return PART_POINTER;
+    return type_part_kind(cg, f->type_name);
+}
+
+// A local of this function, or a global (since 0.45.33).
+static int name_part_kind(Codegen* cg, AstNode* n) {
+    Symbol* s = cg->symtab ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
+    GlobalVar* g;
+    if (local_struct_sym(cg, n)) return PART_RECORD;
+    if (s && (s->is_vec || (s->is_array && s->is_pointer))) return PART_NONE;
+    if (s && (s->is_slice || s->is_pointer)) return PART_POINTER;
+    if (s) return s->is_array ? PART_ARRAY : type_part_kind(cg, s->type_name);
+    g = cg->global_symtab ? global_symtab_lookup(cg->global_symtab, n->name) : NULL;
+    if (!g || (g->is_array && g->is_pointer)) return PART_NONE;
+    if (g->is_slice || g->is_pointer) return PART_POINTER;
+    return g->is_array ? PART_ARRAY : type_part_kind(cg, g->type_name);
+}
+
+// What the chain n is, as storage. alias: a pointer that stands for a struct
+// (0.45.31, kept_origin), taken as that struct; NULL for none.
+static int part_kind(Codegen* cg, AstNode* n, AstNode* alias) {
+    int base;
+    if (!n) return PART_NONE;
+    if (n == alias) return PART_RECORD;
+    if (n->type == AST_IDENT) return n->qual || !n->name ? PART_NONE : name_part_kind(cg, n);
+    if (!part_step(n)) return PART_NONE;
+    base = part_kind(cg, n->children[0], alias);
+    if (n->type == AST_INDEX)
+        return base == PART_ARRAY || base == PART_POINTER ? type_part_kind(cg, index_elem_type(cg, n->children[0]))
+                                                          : PART_NONE;
+    return base == PART_RECORD || base == PART_POINTER ? field_part_kind(cg, access_field(cg, n)) : PART_NONE;
+}
+
+// The depth of the step of the chain n (not n itself) that a later step goes
+// through, a pointer or a slice: 0 for p.e, 1 for h.p.e; -1 when n stays in
+// its root's storage; -2 when more than one does, or a step is not storage.
+static int chain_deref(Codegen* cg, AstNode* n, AstNode* alias) {
+    int depth, deref = -1;
+    part_root(n, &depth);
+    for (int d = 0; d < depth; d++) {
+        int kind = part_kind(cg, part_prefix(n, depth - d), alias);
+        if (kind == PART_NONE || (kind == PART_POINTER && deref >= 0)) return -2;
+        if (kind == PART_POINTER) deref = d;
+    }
+    return deref;
+}
+
 // What n is, as storage of a local in this frame (R3 for a part, 0.45.30): a
 // struct (a struct local, h.s, a[i] of structs) or an array (an array local,
 // h.xs); PART_NONE through a pointer, a slice, a vec, a call or a global.
-// alias: a pointer that stands for a struct (0.45.31, kept_origin), taken as
-// that struct; NULL for none.
-enum { PART_NONE, PART_RECORD, PART_ARRAY };
+// alias as in part_kind.
 static int frame_part_kind(Codegen* cg, AstNode* n, AstNode* alias) {
-    if (!n) return PART_NONE;
-    if (n == alias) return PART_RECORD;
-    if (n->type == AST_IDENT) {
-        Symbol* a = local_array_sym(cg, n);
-        if (local_struct_sym(cg, n)) return PART_RECORD;
-        return (a && !a->is_pointer && !a->is_slice && !a->is_vec) ? PART_ARRAY : PART_NONE;
+    int depth, kind = part_kind(cg, n, alias);
+    AstNode* root = part_root(n, &depth);
+    if (!root || kind == PART_POINTER || chain_deref(cg, n, alias) != -1) return PART_NONE;
+    return root == alias || (cg->symtab && symtab_lookup_symbol(cg->symtab, root->name)) ? kind : PART_NONE;
+}
+
+// 1 if n, under the function fn, may make a pointer into fn's frame: it takes
+// the address of a name fn declares (&h, &h.s, &a[i]; also of a pointer's
+// field, &p.x, which only makes this larger than needed) or of anything else
+// that is not a global (&P { ... }), declares a local array (used as a value
+// it is its address), or has an asm.
+static int frame_reachable(AstNode* fn, AstNode* n) {
+    int depth;
+    AstNode* root;
+    if (!n) return 0;
+    if (n->type == AST_ADDR_OF && n->child_count == 1) {
+        root = part_root(n->children[0], &depth);
+        if (!root || fn_name_decls(fn, root->name) > 0) return 1;
     }
-    if (n->type == AST_INDEX && n->child_count == 2) {
-        char* et = index_elem_type(cg, n->children[0]);
-        return (frame_part_kind(cg, n->children[0], alias) == PART_ARRAY && et && et[0] != '*' && is_record(cg, et))
-                   ? PART_RECORD : PART_NONE;
+    if (n->type == AST_LET && (n->array_size > 0 || (n->child_count == 1 && n->children[0] &&
+                                                     n->children[0]->type == AST_ARRAY_LITERAL)))
+        return 1;
+    if (n->type == AST_CALL && n->name && !strcmp(n->name, "asm")) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (frame_reachable(fn, n->children[i])) return 1;
+    return 0;
+}
+
+static int runs_beside(AstNode* n);
+
+// R3 for a place outside this frame, reached down the chain part (0.45.33;
+// 0.45.32 had the struct a pointer parameter points to). origin is
+// kept_origin's answer for part's root. The value is live at the end, and a
+// call, `*x`, a global or a chain through another pointer may read it
+// (reads_beyond_frame, outside_part_read). Followed only where nothing else can
+// reach the place unseen: with at most one pointer or slice on the way, held
+// in a parameter (and its copies), in a local of another origin that is never
+// assigned (and its copies), or in a struct or an array of this frame declared
+// once; or a global, with no pointer on the way. A function that may point
+// into its own frame (frame_reachable) is not followed but for a parameter,
+// whose memory is the caller's; nor is a program where code runs beside
+// (runs_beside), which may read the place between two statements. k gets the
+// place; 0 when it is not followed.
+static int kept_outside(Codegen* cg, AstNode* part, AstNode* origin, KeptPlace* k) {
+    int depth, deref = chain_deref(cg, part, NULL);
+    AstNode* root = part_root(part, &depth);
+    int kind = part_kind(cg, root, NULL);
+    Symbol* s;
+    if (!root || deref < -1 || runs_beside(g_program)) return 0;
+    if (kind == PART_POINTER) {
+        if (!origin || (origin->type == AST_LET && frame_reachable(g_cur_fn, g_cur_fn)) ||
+            !kept_aliases(g_cur_fn, origin->name, KEPT_POINTED, k) || !kept_name(root->name, k))
+            return 0;
+        s = symtab_lookup_symbol(cg->symtab, root->name);
+        if (origin->type != AST_LET && !(s && s->is_slice)) k->outside = KEPT_CALLER;
+    } else if (fn_name_decls(g_cur_fn, root->name) == 0) {
+        if (deref != -1) return 0;
+        memset(k, 0, sizeof *k);
+        k->name = root->name;
+        k->outside = KEPT_GLOBAL;
+    } else {
+        if (deref < 0 || !sole_decl(g_cur_fn, root->name) || frame_reachable(g_cur_fn, g_cur_fn)) return 0;
+        memset(k, 0, sizeof *k);
+        k->name = root->name;
+        k->outside = KEPT_POINTED;
     }
-    if (n->type == AST_FIELD_ACCESS && n->child_count == 1) {
-        StructField* f = access_field(cg, n);
-        if (frame_part_kind(cg, n->children[0], alias) != PART_RECORD || !f || f->is_pointer || f->is_slice ||
-            !f->type_name || f->type_name[0] == '*')
-            return PART_NONE;
-        if (f->array_len > 0) return PART_ARRAY;
-        return is_record(cg, f->type_name) ? PART_RECORD : PART_NONE;
-    }
-    return PART_NONE;
+    k->deref = deref;
+    return 1;
 }
 
 // R3 for the store s of the enum a call (value) returns into the field part
 // of obj: when obj is a struct in this frame, down a chain from a struct
 // local (0.45.29, 0.45.30), or since 0.45.31 from a local pointer that stands
 // for one (`p.e = f();`, `p.s.e = f();`), and since 0.45.32 from one copied
-// from another (`let q = p;`) or from a pointer parameter: a struct the caller
-// owns (kept_origin, kept_aliases). The pointers that stand for a struct local
-// are followed also when the store names the local (`h.e = f(); ... p.e`).
+// from another (`let q = p;`), and outside the frame (kept_outside). The
+// pointers that stand for a struct local are followed also when the store
+// names the local (`h.e = f(); ... p.e`).
 static void check_kept_part(Codegen* cg, AstNode* s, AstNode* obj, AstNode* part, AstNode* value) {
     int depth, outside = 0;
     AstNode* root = part_root(obj, &depth);
@@ -15389,10 +15563,21 @@ static void check_kept_part(Codegen* cg, AstNode* s, AstNode* obj, AstNode* part
         return;
     }
     origin = kept_origin(g_cur_fn, root, &outside);
-    if (!origin || frame_part_kind(cg, obj, root) != PART_RECORD) return;
-    if (!outside && frame_part_kind(cg, origin, NULL) != PART_RECORD) return;
-    if (kept_aliases(g_cur_fn, origin->name, outside, &k) && kept_name(root->name, &k))
-        check_kept_enum(cg, s, origin->name, part, value, &k);
+    if (origin && !outside) {
+        if (frame_part_kind(cg, obj, root) == PART_RECORD && frame_part_kind(cg, origin, NULL) == PART_RECORD &&
+            kept_aliases(g_cur_fn, origin->name, 0, &k) && kept_name(root->name, &k))
+            check_kept_enum(cg, s, origin->name, part, value, &k);
+        return;
+    }
+    if (kept_outside(cg, part, origin, &k)) check_kept_enum(cg, s, k.name, part, value, &k);
+}
+
+// R3 for `g = f();` (0.45.33), s, with g a global enum that the function
+// does not hide with a local: written again before anything can read it.
+static void check_kept_global(Codegen* cg, AstNode* s, AstNode* value) {
+    KeptPlace k = { .name = s->name, .outside = KEPT_GLOBAL, .deref = -1 };
+    if (s->qual || fn_name_decls(g_cur_fn, s->name) || runs_beside(g_program)) return;
+    check_kept_enum(cg, s, s->name, NULL, value, &k);
 }
 
 // Appends to buf (len bytes, NUL-terminated); stops quietly when full.
@@ -18517,6 +18702,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             enum_loc_clear(&loc);
             loc.kind = 2;
             snprintf(loc.name, sizeof loc.name, "%s", hwg->name);
+            if (n->child_count > 0 && call_return_enum(cg, n->children[0])) check_kept_global(cg, n, n->children[0]);
             gen_enum_store_loc(cg, ge, &loc, n->child_count > 0 ? n->children[0] : NULL);
             return;
         }

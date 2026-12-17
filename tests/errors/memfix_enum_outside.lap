@@ -1,0 +1,123 @@
+// R3 outside the frame (0.45.33). The enum of a call kept in memory the function does not own is
+// read after the return, and maybe by any call, `*x`, a global or a chain through another pointer;
+// it is refused only when it is written again before anything can read it: through a pointer field
+// of a struct of the frame (h.p.e), through a local pointer of another origin (`let p = h.p;`,
+// `let p = &gs;`, `let p = gp;`, and their copies), through a slice (xs[0].e), in a global (gs.e,
+// gh.s.e, ga[0].e, and a global enum itself), and in a field of a field of the caller's struct
+// with another field of it read in between (p.s.k). A store into another field, or a read of
+// another field next to the place, does not read it. 0.45.32 compiled each of these. The forms
+// where the value may be read are in tests/lang/enum_outside_read.lap.
+enum Look { Near, Far }
+struct S { k: i64, e: Look, f: Look }
+struct H { x: i64, e: Look, s: S, p: *S, q: *S }
+
+let gs: S;
+let gh: H;
+let ga: [S; 4];
+let gl: Look;
+let gp: *S;
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn field_ptr(h: H) -> i64 {
+    h.p.e = look(5);
+    h.p.e = Look::Near;
+    return 0;
+}
+
+fn field_ptr_local(o: *H) -> i64 {
+    let h: H;
+    h.p = o.p;
+    h.p.e = look(5);
+    h.p.k = 3;
+    let k = h.p.k;
+    h.x = 2;
+    h.p.e = Look::Far;
+    return k + h.x;
+}
+
+fn copied_field(h: H) -> i64 {
+    let p = h.p;
+    let q = p;
+    q.e = look(5);
+    p.e = Look::Near;
+    return 0;
+}
+
+fn global_address() -> i64 {
+    let p = &gs;
+    p.e = look(5);
+    p.e = Look::Near;
+    return 0;
+}
+
+fn global_pointer() -> i64 {
+    let p = gp;
+    p.e = look(5);
+    p.f = Look::Far;
+    p.e = Look::Near;
+    return 0;
+}
+
+fn slice_elem(xs: []S) -> i64 {
+    xs[0].e = look(5);
+    let k = xs[0].k;
+    xs[0].f = Look::Far;
+    xs[0].e = Look::Near;
+    return k;
+}
+
+fn param_nested(p: *H) -> i64 {
+    p.s.e = look(5);
+    let k = p.s.k;
+    p.s.e = Look::Near;
+    return k;
+}
+
+fn global_field() -> i64 {
+    gs.e = look(5);
+    gs.e = Look::Near;
+    return 0;
+}
+
+fn global_nested() -> i64 {
+    gh.s.e = look(5);
+    gh.x = 3;
+    gh.s.e = Look::Near;
+    return 0;
+}
+
+fn global_elem() -> i64 {
+    ga[0].e = look(5);
+    ga[0].e = Look::Near;
+    return 0;
+}
+
+fn global_whole() -> i64 {
+    gl = look(5);
+    gl = Look::Near;
+    return 0;
+}
+
+fn global_struct_over() -> i64 {
+    let t: S;
+    gs.e = look(5);
+    gs = t;
+    return 0;
+}
+
+fn main() -> i64 {
+    let s: S;
+    let h: H;
+    h.p = &s;
+    gp = &s;
+    let xs: []S = ga;
+    return field_ptr(h) + field_ptr_local(&h) + copied_field(h) + global_address() + global_pointer() +
+           slice_elem(xs) + param_nested(&h) + global_field() + global_nested() + global_elem() +
+           global_whole() + global_struct_over() + use_look(gl);
+}
