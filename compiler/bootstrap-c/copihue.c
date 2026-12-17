@@ -11259,6 +11259,25 @@ static int kept_value_read(AstNode* fn, KeptPlace* k) {
     return k->live;
 }
 
+// Where a store through a pointer went (0.45.32), for refuse_dropped_enum:
+// " (that is h.e: 'p' points to 'h')" for a pointer that stands for the local
+// h, " (in the caller's struct: 'p' is a parameter)" for a pointer parameter
+// or a copy of one; empty for a store that names the place itself. place is
+// the part as the source writes it.
+static void kept_through_text(const KeptPlace* k, const char* place, char* buf, int len) {
+    int depth;
+    AstNode* root = k->part ? part_root(k->part, &depth) : NULL;
+    buf[0] = 0;
+    if (!root || (!k->outside && !strcmp(root->name, k->name))) return;
+    if (k->outside && !strcmp(root->name, k->name))
+        snprintf(buf, len, " (in the caller's struct: '%.60s' is a parameter)", root->name);
+    else if (k->outside)
+        snprintf(buf, len, " (in the caller's struct: '%.60s' comes from the parameter '%.60s')", root->name, k->name);
+    else
+        snprintf(buf, len, " (that is %.60s%.150s: '%.60s' points to '%.60s')", k->name, place + strlen(root->name),
+                 root->name, k->name);
+}
+
 // A call n to fn that returns an enum and drops that decision (R3): the whole
 // statement (every enum since 0.45.25, an Ok/Err one since 0.45.17), or the
 // value kept in a place (into) that is never read (0.45.26), or since 0.45.29
@@ -11268,7 +11287,7 @@ static int kept_value_read(AstNode* fn, KeptPlace* k) {
 // source writes it (k.get, not the impl's symbol); `?` is offered only for the
 // shape it takes.
 static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) {
-    char call[160], place[160], why[200];
+    char call[160], place[160], why[200], through[400];
     int name_len = (int)strcspn(n->name, "$");
     const char* try_it = result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "";
     place_text(n, call, sizeof call);
@@ -11289,8 +11308,9 @@ static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) 
                  "scope", into->name);
     else
         snprintf(why, sizeof why, "is not read before it is written again or out of scope");
-    diag_error(STMT_POS(into->at), "the result of '%.*s' is kept in '%s', which %s; match it%s, or write "
-               "'let _ = %s;' to drop it on purpose", name_len, n->name, place, why, try_it, call);
+    kept_through_text(into, place, through, sizeof through);
+    diag_error(STMT_POS(into->at), "the result of '%.*s' is kept in '%s'%s, which %s; match it%s, or write "
+               "'let _ = %s;' to drop it on purpose", name_len, n->name, place, through, why, try_it, call);
 }
 
 // R3 for a statement s that keeps the enum a call (value) returns in a place,
@@ -26397,18 +26417,28 @@ static void frame_place_text(char* where, int len, FrameExitKind kind, const cha
 // What the function of call keeps or stores, as a message says it: its
 // parameter, since 0.45.23 what it reads through it (FrameCall.read), since
 // 0.45.30 the integer fields of it, since 0.45.31 its other fields
-// (FrameCall.part). fix: how the caller avoids it, for the argument what.
-static void frame_call_text(const FrameCall* call, const char* what, char* kept, int klen, char* fix, int flen) {
+// (FrameCall.part). fix: how the caller avoids it, for the argument at,
+// written what; since 0.45.32 a struct literal is built with what goes there.
+static void frame_call_text(const FrameCall* call, AstNode* at, const char* what, char* kept, int klen, char* fix,
+                            int flen) {
     int shown = (int)strcspn(call->fn, "$");
+    int literal = at && at->type == AST_STRUCT_LITERAL;
     if (call->part == PARAM_INTS) {
         snprintf(kept, klen, "the integer fields of its parameter '%s'", call->param);
-        snprintf(fix, flen, "keep in the integer fields of %s a number, or the address of a global or of heap memory",
-                 what);
+        if (literal)
+            snprintf(fix, flen, "build %s with a number, or the address of a global or of heap memory, in its "
+                     "integer fields", what);
+        else
+            snprintf(fix, flen, "keep a number, or the address of a global or of heap memory, in the integer fields "
+                     "of %s", what);
         return;
     }
     if (call->part == PARAM_PTRS) {
         snprintf(kept, klen, "the fields of its parameter '%s' that are not integers", call->param);
-        snprintf(fix, flen, "keep in those fields of %s the address of a global or of heap memory", what);
+        if (literal)
+            snprintf(fix, flen, "build %s with the address of a global or of heap memory in those fields", what);
+        else
+            snprintf(fix, flen, "keep the address of a global or of heap memory in those fields of %s", what);
         return;
     }
     if (!call->read) {
@@ -26431,7 +26461,7 @@ static void diag_frame_store(AstNode* frame_fn, AstNode* at, const FrameVal* hel
     frame_place_text(where, sizeof where, kind, root, via);
     frame_reason(frame_fn, at, held, call->read, what, sizeof what, why, sizeof why);
     if (call->fn) {
-        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        frame_call_text(call, at, what, kept, sizeof kept, fix, sizeof fix);
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which stores %s through its parameter '%s', so it "
                    "would be stored %s: %s; %s", what, (int)strcspn(call->fn, "$"), call->fn, kept, call->by, where,
                    why, fix);
@@ -26460,12 +26490,12 @@ static void diag_frame_call(AstNode* frame_fn, AstNode* at, const FrameVal* held
                    "address of a global or of heap memory, or make '%.*s' call that function by its name",
                    what, shown, call->fn, call->param, why, shown, call->fn);
     else if (call->has_asm) {
-        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        frame_call_text(call, at, what, kept, sizeof kept, fix, sizeof fix);
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which has an asm, and the frame check does not "
                    "read assembly: it may keep %s after it returns: %s; pass the value itself, or the address of a "
                    "global or of heap memory", what, shown, call->fn, kept, why);
     } else {
-        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        frame_call_text(call, at, what, kept, sizeof kept, fix, sizeof fix);
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which keeps %s after it returns (in a global or "
                    "through one, or by passing it to a function that does): %s; %s", what, shown, call->fn, kept,
                    why, fix);

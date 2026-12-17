@@ -1,43 +1,43 @@
-tests/errors/memfix_enum_via_copy.lap:27:5: error: the result of 'look' is kept in 'q.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:27:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      27 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:36:5: error: the result of 'look' is kept in 'q.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:36:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      36 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:46:5: error: the result of 'look' is kept in 'r.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:46:5: error: the result of 'look' is kept in 'r.e' (that is h.e: 'r' points to 'h'), which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      46 |     r.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:55:5: error: the result of 'look' is kept in 'q.s.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:55:5: error: the result of 'look' is kept in 'q.s.e' (that is h.s.e: 'q' points to 'h'), which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      55 |     q.s.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:64:5: error: the result of 'look' is kept in 'q.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:64:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
      64 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:71:5: error: the result of 'look' is kept in 'q.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:71:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      71 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:79:5: error: the result of 'look' is kept in 'q.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:79:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      79 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:88:5: error: the result of 'look' is kept in 'q.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:88:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      88 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:97:5: error: the result of 'look' is kept in 'q.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:97:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
      97 |     q.e = look(5);
         |     ^
 tests/errors/memfix_enum_via_copy.lap:105:5: error: the result of 'look' is kept in 'h.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
     105 |     h.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:111:5: error: the result of 'look' is kept in 'p.e', which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:111:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
     111 |     p.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:117:5: error: the result of 'look' is kept in 'q.e', which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:117:5: error: the result of 'look' is kept in 'q.e' (in the caller's struct: 'q' comes from the parameter 'p'), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
     117 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:122:5: error: the result of 'look' is kept in 'p.e', which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:122:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
     122 |     p.e = look(5);
         |     ^
-tests/errors/memfix_enum_via_copy.lap:132:5: error: the result of 'look' is kept in 'p.s.e', which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_via_copy.lap:132:5: error: the result of 'look' is kept in 'p.s.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
     132 |     p.s.e = look(5);
         |     ^
 14 errors, compilation failed
