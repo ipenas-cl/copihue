@@ -1,0 +1,174 @@
+// R3 with a variable index and with a store through `*` (0.45.34, DESIGN_SELFHOST_S1 §7 finding 119):
+// the forms that compile, because some path may read the first value or the check cannot tell. The
+// index changes in between (an assignment, `*pi = 0` with pi = &i, a continue or a break that goes
+// round the loop with the next i), is a global or an expression, is another local of the same name, or
+// the second store is under an if; `*h.q = t` through another pointer, `*p = f(p)` that reads it,
+// `h.p = ...` before `*h.p = t`, `p[1] = t`, and `xs[0] = t` for xs[1].e. The forms that are refused
+// are in tests/errors/memfix_enum_kept_index.lap. Each value on its line:
+// 2 1 2 3 2 1 2 1 1 2 2 2 2.
+enum Look { Near, Far }
+struct S { k: i64, e: Look, f: Look }
+struct H { x: i64, e: Look, s: S, p: *S, q: *S }
+
+let gx: i64;
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+fn use_s(p: *S) -> i64 { return use_look(p.e); }
+fn new_s() -> *S { let p: *S = malloc(24); return p; }
+fn copy_s(p: *S) -> S { let t: S = *p; return t; }
+
+fn assigned(xs: []S, i: i64) -> i64 {
+    let j: i64 = i;
+    xs[j].e = look(5);
+    j = j + 1;
+    xs[j].e = Look::Near;
+    return 0;
+}
+
+fn round_continue() -> i64 {
+    let a: [S; 2];
+    let r: i64 = 0;
+    for i in 0..2 {
+        a[i].e = look(5);
+        if (i == 0) { continue; }
+        a[i].e = Look::Near;
+        r = r + use_look(a[0].e);
+    }
+    return r;
+}
+
+fn round_break() -> i64 {
+    let a: [S; 2];
+    let r: i64 = 0;
+    let n: i64 = 0;
+    while (n < 2) {
+        for i in 0..2 {
+            a[i].e = look(5);
+            if (i == n) { break; }
+            a[i].e = Look::Near;
+        }
+        r = r + use_look(a[0].e);
+        n = n + 1;
+    }
+    return r;
+}
+
+fn through_address() -> i64 {
+    let a: [S; 2];
+    let i: i64 = 1;
+    let pi: *i64 = &i;
+    a[i].e = look(5);
+    *pi = 0;
+    a[i].e = Look::Near;
+    return use_look(a[1].e);
+}
+
+fn global_index() -> i64 {
+    let a: [S; 2];
+    a[gx].e = look(5);
+    a[gx].e = Look::Near;
+    return use_look(a[1].e);
+}
+
+fn shadowed() -> i64 {
+    let a: [S; 2];
+    let i: i64 = 0;
+    a[i].e = look(5);
+    if (gx == 1) {
+        let i: i64 = 1;
+        a[i].e = Look::Near;
+    }
+    return use_look(a[0].e);
+}
+
+fn under_if(c: i64) -> i64 {
+    let a: [S; 2];
+    let i: i64 = gx;
+    a[i].e = look(5);
+    if (c == 0) { a[i].e = Look::Near; }
+    return use_look(a[i].e);
+}
+
+fn other_pointer(t: S) -> i64 {
+    let h: H;
+    h.p = new_s();
+    h.q = h.p;
+    h.p.e = look(5);
+    *h.q = t;
+    return use_s(h.p);
+}
+
+fn reads_first() -> i64 {
+    let p: *S = new_s();
+    p.e = look(5);
+    *p = copy_s(p);
+    return use_s(p);
+}
+
+fn retargeted(t: S) -> i64 {
+    let h: H;
+    let keep: *S = new_s();
+    h.p = keep;
+    h.p.e = look(5);
+    h.p = new_s();
+    *h.p = t;
+    return use_s(keep);
+}
+
+fn next_element(t: S) -> i64 {
+    let p: *S = malloc(48);
+    p.e = look(5);
+    p[1] = t;
+    return use_s(p);
+}
+
+fn other_element(t: S) -> i64 {
+    let a: [S; 2];
+    let xs: []S = a;
+    xs[1].e = look(5);
+    xs[0] = t;
+    return use_look(a[1].e);
+}
+
+fn main() -> i64 {
+    let a: [S; 2];
+    let xs: []S = a;
+    let t: S;
+    t.k = 0;
+    t.e = Look::Near;
+    t.f = Look::Near;
+    gx = 1;
+    let r0 = assigned(xs, 0);
+    print_int(use_look(a[0].e) + r0);
+    println("");
+    print_int(use_look(a[1].e));
+    println("");
+    print_int(round_continue());
+    println("");
+    print_int(round_break());
+    println("");
+    print_int(through_address());
+    println("");
+    print_int(global_index());
+    println("");
+    print_int(shadowed());
+    println("");
+    print_int(under_if(0));
+    println("");
+    print_int(other_pointer(t));
+    println("");
+    print_int(reads_first());
+    println("");
+    print_int(retargeted(t));
+    println("");
+    print_int(next_element(t));
+    println("");
+    print_int(other_element(t));
+    println("");
+    return 0;
+}

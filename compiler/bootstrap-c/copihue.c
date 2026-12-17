@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.33"
+#define LANG_VERSION  "0.45.34"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -10901,19 +10901,69 @@ static int literal_index(AstNode* n, long long* v) {
     return n && n->type == AST_NUMBER && const_eval(n, v, &stop) == 1;
 }
 
-// Two chains of as many steps from the same local: 1 if they may name the
-// same storage, or with must, only if they surely do. Two indexes differ
-// surely only as two different numbers, and are the same surely only as the
-// same number.
-static int same_part(AstNode* a, AstNode* b, int must) {
+// Where a sure comparison of two chains holds (same_part): the first at the
+// store at, the second at the store s.
+typedef struct { AstNode* at; AstNode* s; } KeptSpan;
+
+static int fn_name_decls(AstNode* fn, const char* name);
+static const char* plain_name(AstNode* e);
+static int name_assigned(AstNode* n, const char* name);
+static int name_addr_taken(AstNode* n, const char* name);
+static AstNode* find_global_var(AstNode* prog, const char* name, const char* mod);
+
+// The block of which stmt is a statement, under n, with its position in *at;
+// NULL when stmt is not one.
+static AstNode* stmt_block(AstNode* n, AstNode* stmt, int* at) {
+    AstNode* b;
+    if (!n) return NULL;
+    for (int i = 0; i < n->child_count; i++) {
+        if (n->type == AST_BLOCK && n->children[i] == stmt) {
+            *at = i;
+            return n;
+        }
+        if ((b = stmt_block(n->children[i], stmt, at))) return b;
+    }
+    return NULL;
+}
+
+// 1 if the local name has at span->s the value it had at span->at (0.45.34):
+// the function declares it once and no global has its name (a call may change
+// a global), never takes its address, and s is a later statement of the block
+// of at with none in between that assigns name, or that has a break or a
+// continue (which may go round a loop and come back to s with another value).
+static int index_kept(const char* name, const KeptSpan* span) {
+    AstNode* body = g_cur_fn->children[g_cur_fn->child_count - 1];
+    int at, i;
+    AstNode* b = stmt_block(body, span->at, &at);
+    if (!b || fn_name_decls(g_cur_fn, name) != 1 || find_global_var(g_program, name, g_cur_fn->mod) ||
+        name_addr_taken(g_cur_fn, name))
+        return 0;
+    for (i = at + 1; i < b->child_count && b->children[i] != span->s; i++) {
+        AstNode* t = b->children[i];
+        if (name_assigned(t, name) || ast_contains(t, AST_BREAK) || ast_contains(t, AST_CONTINUE)) return 0;
+    }
+    return i < b->child_count;
+}
+
+// Two indexes of two chains: 1 if they may name the same element, or with
+// must, only if they surely do: the same number, or since 0.45.34 the same
+// name that keeps its value from must->at to must->s (index_kept). Two
+// indexes differ surely only as two different numbers.
+static int same_index(AstNode* a, AstNode* b, const KeptSpan* must) {
     long long x, y;
+    const char* name = plain_name(a);
+    if (literal_index(a, &x) && literal_index(b, &y)) return x == y;
+    if (!must) return 1;
+    return name && plain_name(b) && !strcmp(name, plain_name(b)) && index_kept(name, must);
+}
+
+// Two chains of as many steps from the same local: 1 if they may name the
+// same storage (must NULL), or only if they surely do (same_index).
+static int same_part(AstNode* a, AstNode* b, const KeptSpan* must) {
     if (a->type != b->type) return !must;
     if (a->type == AST_IDENT) return 1;
     if (a->type == AST_FIELD_ACCESS && strcmp(a->name, b->name)) return 0;
-    if (a->type == AST_INDEX) {
-        int known = literal_index(a->children[1], &x) && literal_index(b->children[1], &y);
-        if (known ? x != y : must) return 0;
-    }
+    if (a->type == AST_INDEX && !same_index(a->children[1], b->children[1], must)) return 0;
     return same_part(a->children[0], b->children[0], must);
 }
 
@@ -10922,8 +10972,8 @@ static int same_part(AstNode* a, AstNode* b, int must) {
 static int part_read(AstNode* n, int depth, const KeptPlace* k) {
     int part_depth;
     part_root(k->part, &part_depth);
-    if (depth <= part_depth) return same_part(n, part_prefix(k->part, part_depth - depth), 0);
-    return same_part(part_prefix(n, depth - part_depth), k->part, 0);
+    if (depth <= part_depth) return same_part(n, part_prefix(k->part, part_depth - depth), NULL);
+    return same_part(part_prefix(n, depth - part_depth), k->part, NULL);
 }
 
 // For a place outside the frame (KeptPlace.outside), 1 if the chain n of
@@ -10939,11 +10989,10 @@ static int outside_part_read(AstNode* n, int depth, const KeptPlace* k) {
     part_root(k->part, &part_depth);
     if (depth == 0 || depth > part_depth) return 1;
     level = part_prefix(k->part, part_depth - depth);
-    return same_part(n, level, 0) || !same_part(n->children[0], level->children[0], 0);
+    return same_part(n, level, NULL) || !same_part(n->children[0], level->children[0], NULL);
 }
 
 static int kept_read_in(AstNode* n, const KeptPlace* k);
-static int fn_name_decls(AstNode* fn, const char* name);
 
 // For a place outside the frame (KeptPlace.outside), 1 if n may read it other
 // than by the place's own names: a call (the callee may reach the caller's
@@ -11189,15 +11238,51 @@ static AstNode* stored_level(AstNode* s, const KeptPlace* k, int* depth) {
     return level->type == AST_FIELD_ACCESS && !strcmp(level->name, s->name) ? level : NULL;
 }
 
+// The pointer x of a store `*x = e` (the parser makes `*p = e` with p a name
+// `p[0] = e`); NULL when s is not one.
+static AstNode* pointee_store(AstNode* s) {
+    long long v;
+    if (s->type == AST_MEM_STORE && s->child_count == 2 && s->children[0]->type == AST_DEREF &&
+        s->children[0]->child_count == 1)
+        return s->children[0]->children[0];
+    if (s->type == AST_ARRAY_ASSIGN && s->child_count == 3 && literal_index(s->children[1], &v) && v == 0)
+        return s->children[0];
+    return NULL;
+}
+
+// For a place reached through a pointer (KeptPlace.deref), 1 if s stores the
+// whole struct that pointer points to (0.45.34): `*p = t` for p.e, `*h.p = t`
+// for h.p.e or h.p.s.e, with each index the same (same_part).
+static int kept_pointee_store(AstNode* s, const KeptPlace* k, const KeptSpan* span) {
+    AstNode* x = pointee_store(s);
+    int depth, part_depth;
+    if (!x || !k->outside || k->deref < 0 || !is_kept_name(part_root(x, &depth), k) || depth != k->deref)
+        return 0;
+    part_root(k->part, &part_depth);
+    return part_prefix(k->part, part_depth - k->deref - 1)->type == AST_FIELD_ACCESS &&
+           same_part(part_prefix(k->part, part_depth - k->deref), x, span);
+}
+
 // 1 if s surely writes the whole kept place: `name = e`, or for a part a
-// field store to it or to a struct that holds it (h.s.e = e, h.s = t), with
-// each index the same number.
+// field store to it or to a struct that holds it (h.s.e = e, h.s = t), or
+// since 0.45.34 a store of the struct a pointer on the way points to
+// (kept_pointee_store), with each index the same (same_part from k->at to s).
 static int kept_store(AstNode* s, const KeptPlace* k) {
     int depth;
     AstNode* level;
+    KeptSpan span = { k->at, s };
     if (s->type == AST_ASSIGN) return !s->qual && s->name && !strcmp(s->name, k->name);
+    if (kept_pointee_store(s, k, &span)) return 1;
     level = stored_level(s, k, &depth);
-    return level && same_part(level->children[0], s->children[0], 1);
+    return level && same_part(level->children[0], s->children[0], &span);
+}
+
+// Whether a store s that writes the whole kept place (kept_store) reads it:
+// in its value, or in an index of its target.
+static int kept_store_reads(AstNode* s, const KeptPlace* k) {
+    AstNode* x = pointee_store(s);
+    if (!x) return kept_read_in(s, k);
+    return part_index_reads(x, k) || kept_read_in(s->children[s->child_count - 1], k);
 }
 
 // For a place reached through a pointer or a slice (KeptPlace.deref), 1 if s
@@ -11210,7 +11295,7 @@ static int kept_retargets(AstNode* s, const KeptPlace* k) {
     if (!k->outside || k->deref < 0) return 0;
     if (s->type == AST_ASSIGN) return !s->qual && kept_name(s->name, k);
     level = stored_level(s, k, &depth);
-    return level && depth <= k->deref && same_part(level->children[0], s->children[0], 0);
+    return level && depth <= k->deref && same_part(level->children[0], s->children[0], NULL);
 }
 
 static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k);
@@ -11297,8 +11382,10 @@ static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k) {
         return j.cont;
     case AST_ASSIGN:
     case AST_FIELD_ASSIGN:
+    case AST_ARRAY_ASSIGN:
+    case AST_MEM_STORE:
         if (kept_retargets(s, k)) return 1;
-        if (kept_store(s, k)) return kept_read_in(s, k);
+        if (kept_store(s, k)) return kept_store_reads(s, k);
         return kept_live_expr(s, live, j, k);
     default:
         return kept_live_expr(s, live, j, k);
@@ -17268,6 +17355,16 @@ static void gen_mem_store(Codegen* cg, AstNode* n) {
             widen_to_dest(cg, val, pa.tn);
             if (val) check_types(val, "", ty_from_spelled(cg, pa.tn), expr_ty(cg, val));
         }
+    }
+    if (val && struct_value_type(cg, deref)) {
+        // `*h.p = t` copies the whole struct, as `*p = t` (0.45.34). Before, it
+        // stored 8 bytes: the address of t.
+        if (legacy_bits())
+            diag_error(STMT_POS(n), "cannot assign a whole struct '%s' in bits %d; assign its fields",
+                       struct_value_type(cg, deref), g_fn_bits);
+        else
+            gen_struct_assign(cg, deref, val, 0);
+        return;
     }
     char mem[80];
     long long wide_v = 0;
@@ -26517,31 +26614,6 @@ static int calls_fn(AstNode* n, const char* name) {
     return 0;
 }
 
-// The naked function of the program named name; NULL for none.
-static AstNode* naked_fn(const char* name) {
-    for (int i = 0; name && g_program && i < g_program->child_count; i++) {
-        AstNode* d = g_program->children[i];
-        if (d && d->type == AST_FUNCTION && (d->flags & AF_NAKED) && d->name && !strcmp(d->name, name)) return d;
-    }
-    return NULL;
-}
-
-// What may run between two statements of a function and read a global (or
-// any memory outside the frame): n spawns a thread (that thread_spawn call) or
-// is or holds an interrupt function (that function), or since 0.45.33 takes
-// the address of a naked function (that function: the program may put it in
-// the IDT; an asm that names it is not seen). NULL for nothing.
-static AstNode* runs_beside(AstNode* n) {
-    AstNode* found;
-    if (!n) return NULL;
-    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return n;
-    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return n;
-    if (n->type == AST_ADDR_OF && n->child_count == 1 && (found = naked_fn(plain_name(n->children[0])))) return found;
-    for (int i = 0; i < n->child_count; i++)
-        if ((found = runs_beside(n->children[i]))) return found;
-    return NULL;
-}
-
 // What a frame message says of at, which is the frame address held->holds
 // or gives it: what, at as the source writes it; why, that the address dies
 // with the frame. at holds it (a name) or comes from it (`q + 8`, `id(&t)`,
@@ -27120,18 +27192,39 @@ static int frame_register(const char* t, size_t w) {
     return 0;
 }
 
+// The next word of t (n bytes) from *i on (asm_word), as *len bytes from the
+// return, with *i past it; NULL when there is none.
+static const char* asm_next_word(const char* t, size_t n, size_t* i, size_t* len) {
+    while (*i < n) {
+        size_t at, w = asm_word(t + *i, n - *i, &at);
+        const char* word = t + *i + at;
+        *i += at + (w ? w : 1);
+        if (w) {
+            *len = w;
+            return word;
+        }
+    }
+    return NULL;
+}
+
+// The next operand of an instruction t (n bytes) from *i on, up to a comma,
+// as *len bytes from the return, with *i past it; NULL after the last.
+static const char* asm_next_operand(const char* t, size_t n, size_t* i, size_t* len) {
+    size_t start = *i, end = *i;
+    if (start >= n) return NULL;
+    while (end < n && t[end] != ',') end++;
+    *len = end - start;
+    *i = end + 1;
+    return t + start;
+}
+
 // The first word of t (n bytes) that is a frame register (frame_register), as
 // *len bytes from the return; NULL for none.
 static const char* frame_register_in(const char* t, size_t n, size_t* len) {
     size_t i = 0;
-    while (i < n) {
-        size_t at, w = asm_word(t + i, n - i, &at);
-        if (w && frame_register(t + i + at, w)) {
-            *len = w;
-            return t + i + at;
-        }
-        i += at + (w ? w : 1);
-    }
+    const char* w;
+    while ((w = asm_next_word(t, n, &i, len)))
+        if (frame_register(w, *len)) return w;
     return NULL;
 }
 
@@ -27142,17 +27235,40 @@ static const char* frame_register_in(const char* t, size_t n, size_t* len) {
 // (`mov esp, 0x6000`, `sub rsp, 32`), or the base of a memory operand that is
 // read or written (`mov rax, [rbp-8]`).
 static const char* asm_frame_value(const char* t, size_t n, size_t* len) {
-    size_t at, w = asm_word(t, n, &at), i;
+    size_t at, w = asm_word(t, n, &at), i = at + w, olen;
     int k, lea = asm_is(t + at, w, "lea"), any = asm_is(t + at, w, "push") || asm_is(t + at, w, "xchg");
-    for (i = at + w, k = 0; i < n; k++) {
-        size_t end = i;
-        const char* reg;
-        while (end < n && t[end] != ',') end++;
-        reg = frame_register_in(t + i, end - i, len);
-        if (reg && (memchr(t + i, '[', end - i) ? lea : (k > 0 || any))) return reg;
-        i = end + 1;
+    const char* op;
+    for (k = 0; (op = asm_next_operand(t, n, &i, &olen)); k++) {
+        const char* reg = frame_register_in(op, olen, len);
+        if (reg && (memchr(op, '[', olen) ? lea : (k > 0 || any))) return reg;
     }
     return NULL;
+}
+
+// The mnemonic t (w bytes) only goes to its operand: call, a jump, a loop.
+static int asm_branch(const char* t, size_t w) {
+    return w > 0 && (tolower((unsigned char)t[0]) == 'j' || asm_is(t, w, "call") || !strncasecmp(t, "loop", 4));
+}
+
+// 1 if one instruction of an asm text (t, n bytes) loads the address of the
+// label name (0.45.34): name, as nasm reads a label (case counts), is a word
+// of an operand of an instruction that does not only go there (asm_branch),
+// outside brackets or in those of lea: `push isr`, `mov rax, isr`,
+// `lea rax, [rel isr]`. Not `call isr`, nor `mov rax, [isr]`, which reads the
+// bytes of the code.
+static int asm_loads_label(const char* t, size_t n, const char* name) {
+    size_t at, w = asm_word(t, n, &at), i = at + w, olen, wlen;
+    int lea = asm_is(t + at, w, "lea");
+    const char* op;
+    if (asm_branch(t + at, w)) return 0;
+    while ((op = asm_next_operand(t, n, &i, &olen))) {
+        size_t k = 0;
+        const char* word;
+        if (memchr(op, '[', olen) && !lea) continue;
+        while ((word = asm_next_word(op, olen, &k, &wlen)))
+            if (wlen == strlen(name) && !strncmp(word, name, wlen)) return 1;
+    }
+    return 0;
 }
 
 // The text of asm(...) reads a frame register as a value (asm_frame_value) in
@@ -27193,6 +27309,58 @@ static const char* asm_text(AstNode* n) {
         n->children[0]->type != AST_STRING)
         return NULL;
     return n->children[0]->value;
+}
+
+// The naked function of the program named name; NULL for none.
+static AstNode* naked_fn(const char* name) {
+    for (int i = 0; name && g_program && i < g_program->child_count; i++) {
+        AstNode* d = g_program->children[i];
+        if (d && d->type == AST_FUNCTION && (d->flags & AF_NAKED) && d->name && !strcmp(d->name, name)) return d;
+    }
+    return NULL;
+}
+
+// The naked function whose address one instruction of the text of asm(...)
+// loads (asm_loads_label; instructions are split on ';'); NULL for none.
+static AstNode* asm_naked_label(const char* src) {
+    for (int i = 0; g_program && i < g_program->child_count; i++) {
+        AstNode* d = g_program->children[i];
+        if (!d || d->type != AST_FUNCTION || !(d->flags & AF_NAKED) || !d->name) continue;
+        for (const char* t = src; *t;) {
+            size_t n = strcspn(t, ";");
+            if (asm_loads_label(t, n, d->name)) return d;
+            t += n + (t[n] == ';');
+        }
+    }
+    return NULL;
+}
+
+// The naked function whose address n takes, which the program may then put
+// in the IDT: `&f` (0.45.33), and since 0.45.34 `label_addr(f)` and an asm
+// that loads it (asm_naked_label). NULL for none.
+static AstNode* naked_address(AstNode* n) {
+    const char* text = asm_text(n);
+    if (text) return asm_naked_label(text);
+    if (n->child_count != 1) return NULL;
+    if (n->type == AST_ADDR_OF || (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "label_addr")))
+        return naked_fn(plain_name(n->children[0]));
+    return NULL;
+}
+
+// What may run between two statements of a function and read a global (or
+// any memory outside the frame): n spawns a thread (that thread_spawn call) or
+// is or holds an interrupt function (that function), or since 0.45.33 takes
+// the address of a naked function (that function, naked_address). NULL for
+// nothing.
+static AstNode* runs_beside(AstNode* n) {
+    AstNode* found;
+    if (!n) return NULL;
+    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return n;
+    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return n;
+    if ((found = naked_address(n))) return found;
+    for (int i = 0; i < n->child_count; i++)
+        if ((found = runs_beside(n->children[i]))) return found;
+    return NULL;
 }
 
 // n has an asm that moves data (not asm_quiet), which the frame check does

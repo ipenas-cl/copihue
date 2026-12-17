@@ -1,0 +1,105 @@
+// R3 with the same variable index stored twice and with a store through `*` (0.45.34, DESIGN_SELFHOST_S1
+// §7 finding 119). The same index name names the same element when the function declares it once, no
+// global has its name, its address is never taken, and the second store is a later statement of the
+// block of the first with nothing in between that assigns it or has a break or a continue: xs[i].e
+// through a slice, a[i].e in the frame, ga[i].e in a global, also in a loop body. `*p = t` (p[0] = t)
+// and `*h.p = t` store the whole struct the pointer on the way points to: p.e, p.s.e, h.p.e. 0.45.33
+// compiled each of these. The forms where the value may be read are in tests/lang/enum_kept_index.lap.
+enum Look { Near, Far }
+struct S { k: i64, e: Look, f: Look }
+struct H { x: i64, e: Look, s: S, p: *S, q: *S }
+struct W { s: S, k: i64 }
+
+let ga: [S; 4];
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn slice_index(xs: []S, i: i64) -> i64 {
+    xs[i].e = look(5);
+    xs[i].e = Look::Near;
+    return 0;
+}
+
+fn slice_index_between(xs: []S, i: i64) -> i64 {
+    xs[i].e = look(5);
+    let k: i64 = i + 1;
+    xs[i].k = k;
+    xs[i].e = Look::Near;
+    return k;
+}
+
+fn slice_index_local(xs: []S) -> i64 {
+    let i: i64 = 1;
+    xs[i].e = look(5);
+    xs[i].e = Look::Far;
+    return i;
+}
+
+fn slice_index_loop(xs: []S) -> i64 {
+    for i in 0..2 {
+        xs[i].e = look(5);
+        xs[i].e = Look::Near;
+    }
+    return 0;
+}
+
+fn frame_index(i: i64) -> i64 {
+    let a: [S; 2];
+    a[i].e = look(5);
+    a[i].e = Look::Near;
+    return use_look(a[i].e);
+}
+
+fn global_index(i: i64) -> i64 {
+    ga[i].e = look(5);
+    ga[i].e = Look::Near;
+    return 0;
+}
+
+fn deref_param(p: *S, t: S) -> i64 {
+    p.e = look(5);
+    *p = t;
+    return 0;
+}
+
+fn deref_index0(p: *S, t: S) -> i64 {
+    p.e = look(5);
+    p[0] = t;
+    return 0;
+}
+
+fn deref_inner(p: *W, t: W) -> i64 {
+    p.s.e = look(5);
+    *p = t;
+    return 0;
+}
+
+fn deref_field(h: H, t: S) -> i64 {
+    h.p.e = look(5);
+    *h.p = t;
+    return 0;
+}
+
+fn deref_copy(h: H, t: S) -> i64 {
+    let p = h.p;
+    p.e = look(5);
+    *p = t;
+    return 0;
+}
+
+fn main() -> i64 {
+    let a: [S; 2];
+    let t: S;
+    let w: W;
+    let h: H;
+    h.p = &t;
+    let xs: []S = a;
+    return slice_index(xs, 0) + slice_index_between(xs, 0) + slice_index_local(xs) + slice_index_loop(xs) +
+           frame_index(1) + global_index(1) + deref_param(&t, t) + deref_index0(&t, t) + deref_inner(&w, w) +
+           deref_field(h, t) + deref_copy(h, t);
+}

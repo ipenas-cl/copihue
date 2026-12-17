@@ -1,0 +1,27 @@
+// An asm that names a naked function without loading its address (0.45.34, DESIGN_SELFHOST_S1 §7
+// finding 24): it calls it, jumps to it, or reads the bytes of its code (`mov rax, [isr]`), and a
+// word that only starts with its name (isr_count) is another label. None of them can put it in the
+// IDT, so work() may still set the global back before it returns. An asm that loads the address
+// (`mov rax, isr`, `push isr`, `lea rax, [rel isr]`), or label_addr(isr), makes it an error
+// (tests/errors/frame_global_naked_asm.lap, frame_global_naked_label.lap).
+let gp: *i64;
+let gz: i64;
+let isr_count: i64;
+
+naked fn isr() { asm("iretq"); }
+
+fn work() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    t = t + 1;
+    gp = &gz;
+    return t;
+}
+
+fn kmain() -> i64 {
+    gp = &gz;
+    asm("test rax, rax; jnz .skip; call isr; .skip:");
+    asm("mov rax, [isr]");
+    asm("mov rax, [isr_count]");
+    return work();
+}

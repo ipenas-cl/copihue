@@ -1,0 +1,53 @@
+default abs
+section .data
+section .bss
+gp: resq 1
+gz: resq 1
+isr_count: resq 1
+section .text
+isr:
+    iretq
+    ret
+work:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_work
+    mov rax, 5
+    mov [rbp-8], rax
+    lea rax, [rbp-8]
+    mov [gp], rax
+    mov rax, [rbp-8]
+    push rax
+    mov rax, 1
+    mov rbx, rax
+    pop rax
+    add rax, rbx
+    mov [rbp-8], rax
+    lea rax, [gz]
+    mov [gp], rax
+    mov rax, [rbp-8]
+    leave
+    ret
+    xor rax, rax
+    leave
+    ret
+__frame_work equ 80
+kmain:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_kmain
+    lea rax, [gz]
+    mov [gp], rax
+    test rax, rax
+     jnz .skip
+     call isr
+     .skip:
+    mov rax, [isr]
+    mov rax, [isr_count]
+    call work
+    leave
+    ret
+    xor rax, rax
+    leave
+    ret
+__frame_kmain equ 64
