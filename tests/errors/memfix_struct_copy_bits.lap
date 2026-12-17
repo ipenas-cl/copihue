@@ -1,0 +1,30 @@
+// A whole struct is not copied in bits 16 or bits 32 (0.45.35): the copy uses 64-bit registers. Before,
+// only `*h.p = t` was refused; the other forms compiled into 64-bit instructions inside the 32-bit or
+// 16-bit function, which nasm then refused (output.asm: instruction not supported in 32-bit mode).
+struct S { a: i32, b: i32, c: i32 }
+struct H { x: i32, s: S, p: *S }
+
+let ga: [S; 3];
+let gh: H;
+let gu: S;
+let gt: S;
+let gp: *S;
+
+bits 32 naked fn copy32(p: *S) {
+    *p = gt;
+    p[1] = gt;
+    *gp = gt;
+    ga[1] = gt;
+    gh.s = gt;
+    gu = gt;
+    gu = *p;
+    gu = S { a: 1, b: 2, c: 3 };
+    *gh.p = gt;
+}
+
+bits 16 naked fn copy16(p: *S) {
+    gu = gt;
+    p[0] = gt;
+}
+
+fn main() -> i64 { return 0; }

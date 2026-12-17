@@ -16342,6 +16342,8 @@ static void refuse_struct_scalars(Codegen* cg, AstNode* s) {
 // to write. Before, `*q` and a literal were refused with a wrong message in
 // `dst = src`, and in a `let` they, an integer and a pointer left dst as the
 // frame held it, with no message. An array field [P; N] is not a destination.
+// The copy uses 64-bit registers, so in bits 16/32 it is an error (0.45.35;
+// before, only `*h.p = t` was, and the rest failed in nasm).
 static void gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src, int init) {
     const char* dt = struct_value_type(cg, dst);
     const char* st = struct_value_type(cg, src);
@@ -16357,6 +16359,11 @@ static void gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src, int init)
     }
     if (!st || strcmp(dt, st)) {
         diag_struct_source(cg, dst, dt, src, init);
+        return;
+    }
+    if (legacy_bits()) {
+        diag_error(dst->line, dst->col, "cannot assign a whole struct '%s' in bits %d: the copy uses 64-bit "
+                   "registers; copy it in a 64-bit function, or with asm (rep movsb)", dt, g_fn_bits);
         return;
     }
     sty = typetab_lookup(cg->types, (char*)dt);
@@ -17359,11 +17366,7 @@ static void gen_mem_store(Codegen* cg, AstNode* n) {
     if (val && struct_value_type(cg, deref)) {
         // `*h.p = t` copies the whole struct, as `*p = t` (0.45.34). Before, it
         // stored 8 bytes: the address of t.
-        if (legacy_bits())
-            diag_error(STMT_POS(n), "cannot assign a whole struct '%s' in bits %d; assign its fields",
-                       struct_value_type(cg, deref), g_fn_bits);
-        else
-            gen_struct_assign(cg, deref, val, 0);
+        gen_struct_assign(cg, deref, val, 0);
         return;
     }
     char mem[80];
