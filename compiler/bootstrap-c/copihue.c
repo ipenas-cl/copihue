@@ -15503,7 +15503,7 @@ static int frame_reachable(AstNode* fn, AstNode* n) {
     return 0;
 }
 
-static int runs_beside(AstNode* n);
+static AstNode* runs_beside(AstNode* n);
 
 // R3 for a place outside this frame, reached down the chain part (0.45.33;
 // 0.45.32 had the struct a pointer parameter points to). origin is
@@ -26500,15 +26500,29 @@ static int calls_fn(AstNode* n, const char* name) {
     return 0;
 }
 
-// 1 if code may run between two statements of a function and read a global:
-// n spawns a thread (thread_spawn) or is or holds an interrupt function.
-static int runs_beside(AstNode* n) {
-    if (!n) return 0;
-    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return 1;
-    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return 1;
+// The naked function of the program named name; NULL for none.
+static AstNode* naked_fn(const char* name) {
+    for (int i = 0; name && g_program && i < g_program->child_count; i++) {
+        AstNode* d = g_program->children[i];
+        if (d && d->type == AST_FUNCTION && (d->flags & AF_NAKED) && d->name && !strcmp(d->name, name)) return d;
+    }
+    return NULL;
+}
+
+// What may run between two statements of a function and read a global (or
+// any memory outside the frame): n spawns a thread (that thread_spawn call) or
+// is or holds an interrupt function (that function), or since 0.45.33 takes
+// the address of a naked function (that function: the program may put it in
+// the IDT; an asm that names it is not seen). NULL for nothing.
+static AstNode* runs_beside(AstNode* n) {
+    AstNode* found;
+    if (!n) return NULL;
+    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return n;
+    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return n;
+    if (n->type == AST_ADDR_OF && n->child_count == 1 && (found = naked_fn(plain_name(n->children[0])))) return found;
     for (int i = 0; i < n->child_count; i++)
-        if (runs_beside(n->children[i])) return 1;
-    return 0;
+        if ((found = runs_beside(n->children[i]))) return found;
+    return NULL;
 }
 
 // What a frame message says of at, which is the frame address held->holds
@@ -26587,13 +26601,22 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, const FrameVal* held) 
 // Where a store outlives the frame: in the global root, through it, through
 // the parameter root, or through the local pointer via, which comes from root.
 // Since 0.45.32 a global says when another thread or an interrupt function may
-// read it (runs_beside): setting it again before the return does not help.
+// read it (runs_beside): setting it again before the return does not help;
+// since 0.45.33 it names a naked function whose address the program takes.
 static void frame_place_text(char* where, int len, FrameExitKind kind, const char* root, const char* via) {
     const char* holder = kind == EXIT_PARAM ? "parameter" : "global";
-    const char* outlives = kind == EXIT_PARAM      ? "whose memory the caller keeps"
-                           : runs_beside(g_program) ? "which outlives the function, and another thread or an "
-                                                      "interrupt function may read it at any time"
-                                                    : "which outlives the function";
+    AstNode* beside = kind == EXIT_PARAM ? NULL : runs_beside(g_program);
+    char outlives[200];
+    if (kind == EXIT_PARAM)
+        snprintf(outlives, sizeof outlives, "whose memory the caller keeps");
+    else if (!beside)
+        snprintf(outlives, sizeof outlives, "which outlives the function");
+    else if (beside->type == AST_FUNCTION && (beside->flags & AF_NAKED))
+        snprintf(outlives, sizeof outlives, "which outlives the function, and the naked function '%.40s', whose "
+                 "address the program takes, may run as an interrupt handler and read it at any time", beside->name);
+    else
+        snprintf(outlives, sizeof outlives, "which outlives the function, and another thread or an interrupt "
+                 "function may read it at any time");
     if (via)
         snprintf(where, len, "through '%s', which comes from the %s '%s', %s", via, holder, root, outlives);
     else
@@ -26643,7 +26666,7 @@ static void frame_call_text(const FrameCall* call, AstNode* at, const char* what
 // function of the call, through its parameter call->by.
 static void diag_frame_store(AstNode* frame_fn, AstNode* at, const FrameVal* held, FrameExitKind kind,
                              const char* root, const char* via, const FrameCall* call) {
-    char what[128], why[512], where[240], kept[160], fix[320];
+    char what[128], why[512], where[400], kept[160], fix[320];
     frame_place_text(where, sizeof where, kind, root, via);
     frame_reason(frame_fn, at, held, call->read, what, sizeof what, why, sizeof why);
     if (call->fn) {

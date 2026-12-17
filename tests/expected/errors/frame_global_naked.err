@@ -1,0 +1,4 @@
+tests/errors/frame_global_naked.lap:20:10: error: cannot store &t in the global 'gp', which outlives the function, and the naked function 'isr', whose address the program takes, may run as an interrupt handler and read it at any time: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     20 |     gp = &t;
+        |          ^
+1 error, compilation failed
