@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.33** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.34** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -74,6 +74,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.31): an enum stored through a local pointer that stands for a struct local (`let p: *H = &h; p.e = look(5);`) and that no path reads is an error, as `h.e = look(5);` is; 0.45.30 counted a store through a pointer as read. Allowed now: a pointer field of a local struct read while another field holds a frame address (`s.q = &t; gp = s.p;`, `keepp(s.p)`), and a struct passed to a function that keeps or gives back only the fields that are not integers while an integer field holds one. `--freestanding` writes `default abs` too (the bytes are the same), and the errors of the whole program come in the order of its lines, also with `--flat`, which generates `_start` first (below).
 - Values that were wrong in silence (0.45.32): an enum stored through a pointer copied from one that stands for a struct local (`let q = p; q.e = look(5);`), or through a pointer parameter and written again before anything can read it, is an error when no path reads it; a frame address kept by a `main` that the program calls, or set in a global and cleared before the return in a program with another thread or an interrupt function, is refused; `malloc` and `vec_push` take any negative result of `mmap` as a failure (0.45.31 wrote the size header to the address `-errno` and died); and the built-in assembler sizes a `[rel L]` with `L` further down as nasm 2.16 does in its first pass (below).
 - Values that were wrong in silence (0.45.33): an enum stored outside the frame and written again before anything can read it is an error, also through a pointer field of a struct of the frame (`h.p.e`), a slice (`xs[0].e`), a local pointer of another origin (`let p = h.p;`, `let p = &gs;`) and in a global (`gs.e`, `gl = look(5);`), which 0.45.32 counted as read; a frame address set in a global and cleared before the return is refused in a program that takes the address of a `naked` function (it may be an interrupt handler). Allowed now: `==` on `str` in a function with more than 128 `str` names (below).
+- Values that were wrong in silence (0.45.34): `*h.p = t` (a struct through a pointer that is not a name) stored the address of `t` in the first field; it copies the struct now, as `*p = t` does. A frame address set in a global and cleared before the return is refused in a program where an `asm` or `label_addr` loads the address of a `naked` function (`push isr`, `mov rax, isr`, `lea rax, [rel isr]`), as with `&isr`; and an enum written again at the same variable index (`xs[i].e = look(5); xs[i].e = Look::Near;`, `i` not assigned in between), or replaced by `*p = t`, is an error when no path reads it (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -3260,7 +3261,7 @@ naked.lap:9:10: error: cannot store &t in the global 'gp', which outlives the fu
 1 error, compilation failed
 ```
 
-0.45.32 compiled it. Fix: give the handler the address of a global or of heap memory, or the value. A `naked` function whose address is never taken does not count. Not seen: an `asm` that names the function (`asm("lea rax, [isr]")`); the only `asm` of this repository that names a `naked` function is `push user_code` in `tests/usermode/kernel.lap`, the entry to ring 3, not a handler. Measured with 7 probes (`--freestanding`): 0.45.32 compiled the 3 unsafe ones (`&isr` in `_start`, in another function, in a `let`); 0.45.33 refuses them and compiles the 4 others. No program of this repository takes the address of a `naked` function. Test: `tests/errors/frame_global_naked.lap` (`--freestanding`).
+0.45.32 compiled it. Fix: give the handler the address of a global or of heap memory, or the value. A `naked` function whose address is never taken does not count. Not seen in 0.45.33: an `asm` that loads the address (`asm("lea rax, [isr]")`) and `label_addr(isr)`; since 0.45.34 they count too (below). Measured with 7 probes (`--freestanding`): 0.45.32 compiled the 3 unsafe ones (`&isr` in `_start`, in another function, in a `let`); 0.45.33 refuses them and compiles the 4 others. No program of this repository takes the address of a `naked` function. Test: `tests/errors/frame_global_naked.lap` (`--freestanding`).
 
 ### `==` on `str` with any number of `str` names (0.45.33)
 
@@ -3272,6 +3273,149 @@ naked.lap:9:10: error: cannot store &t in the global 'gp', which outlives the fu
 - The frame check names a `naked` function whose address is taken: `which outlives the function, and the naked function 'isr', whose address the program takes, may run as an interrupt handler and read it at any time` (`naked.lap` above).
 
 Not done in 0.45.33: the three frame refusals of 0.45.31 that are safe (above), for the same reason: measured again, no program of `tests/`, `examples/`, `bench/` or `chronos_lib/` (574) is refused by the frame or R3 checks in `-O0`, `-O2`, `--freestanding` or `--flat`.
+
+### A `naked` function whose address an `asm` or `label_addr` loads (0.45.34)
+
+0.45.33 counted `&isr` of a `naked` function as a handler that may run between any two statements (above). A program can also put it in the IDT with an `asm` that loads its address, or with `label_addr(isr)`. Since 0.45.34 these count too: an instruction of an `asm` that has the function's name as an operand, outside brackets or in the brackets of `lea` (`push isr`, `mov rax, isr`, `mov qword [rdi], isr`, `lea rax, [rel isr]`), unless it is a `call`, a jump or a `loop`. An `asm` that calls the function or jumps to it, reads the bytes of its code (`mov rax, [isr]`), or names another label that starts the same way (`isr_count`) does not count. `nakedasmok.lap` calls `isr` from an `asm` and prints `10`:
+
+```copihue
+let gp: *i64;
+let gz: i64;
+
+naked fn isr() { asm("ret"); }
+
+fn work() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    t = t + *gp;
+    gp = &gz;
+    return t;
+}
+
+fn main() -> i32 {
+    asm("call isr");
+    gp = &gz;
+    print_int(work());
+    println("");
+    return 0;
+}
+```
+
+With `asm("lea rax, [rel isr]");` in place of `asm("call isr");` (`nakedasm.lap`) the error is
+
+```
+nakedasm.lap:8:10: error: cannot store &t in the global 'gp', which outlives the function, and the naked function 'isr', whose address the program takes, may run as an interrupt handler and read it at any time: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+      8 |     gp = &t;
+        |          ^
+1 error, compilation failed
+```
+
+0.45.33 compiled it. Fix: give the handler the address of a global or of heap memory, or the value; or, if the `asm` only needs to run the function, `call` it. Measured with 21 probes (`--freestanding`): 0.45.33 compiled all, among them 10 unsafe ones (`push`, `mov` also in capitals, `lea` with and without `rel`, a store of the label to memory, the label in the second instruction of an `asm`, `isr + 0`, an `asm` in another function, and `label_addr(isr)`); 0.45.34 refuses the 10 and compiles the 11 others. In this repository the only `asm` that loads a `naked` function's address is `push user_code` in `tests/usermode/kernel.lap` (the entry to ring 3); the kernel stores no frame address in a global, and compiles as before. Tests: `tests/errors/frame_global_naked_asm.lap`, `frame_global_naked_label.lap` (`--freestanding`), `tests/freestanding/naked_asm_call.lap`.
+
+### `*x = t` of a struct through a pointer that is not a name (0.45.34)
+
+`*p = t` with `p` a name copies the whole struct. With a pointer that is not a name (`*h.p = t`, `*(q + 0) = t`), 0.45.33 stored 8 bytes, the address of `t`, in the first field, and left the others as they were, with no message. Since 0.45.34 it is the same copy as `*p = t`. `derefok.lap` prints `1` and `2`:
+
+```copihue
+struct S { a: i64, b: i64 }
+struct H { p: *S }
+
+fn main() -> i32 {
+    let t: S = S { a: 1, b: 2 };
+    let h: H;
+    let p: *S = malloc(16);
+    h.p = p;
+    h.p.b = 9;
+    *h.p = t;
+    print_int(h.p.a);
+    println("");
+    print_int(h.p.b);
+    println("");
+    return 0;
+}
+```
+
+0.45.33 printed an address and `9`. A value that is not that struct is refused, as for `*p`: with `*h.p = 7;` (`derefint.lap`)
+
+```
+derefint.lap:8:5: error: cannot assign i64 to '*h.p' of type S; use a value of type S: a literal S { ... }, another S, or *p with p: *S
+      8 |     *h.p = 7;
+        |     ^
+1 error, compilation failed
+```
+
+0.45.33 compiled it and wrote `7` in the first field. Fix: store an `S` (a literal, another `S`, or `*q`), or store the field (`h.p.a = 7;`). In a `bits 16` or `bits 32` function the copy is an error, `cannot assign a whole struct 'S' in bits 32; assign its fields` (0.45.33 emitted a 64-bit register there). `*f() = t` stays an error (`cannot assign a whole struct 'S' through a pointer expression; assign its fields`). No program of this repository stores a struct this way. Test: `tests/lang/deref_struct_store.lap`.
+
+### An enum written again at the same variable index, or replaced by `*p = t` (0.45.34)
+
+R3 (above) took two indexes for the same element only when they were the same number, and counted `*p = t` as a read of what `p` points to. Since 0.45.34 the same name stored twice names the same element when the function declares it once, no global has that name, its address is never taken, and the second store is a later statement of the same block with nothing in between that assigns it or has a `break` or a `continue` (`xs[i].e`, `a[i].e` in the frame, `ga[i].e`, also in a loop body); and `*p = t` (also `p[0] = t`) and `*h.p = t` write the whole struct the pointer points to (`p.e`, `p.s.e`, `h.p.e`). `indexok.lap` reads the value before it is replaced and prints `2` and `1`:
+
+```copihue
+enum Look { Near, Far }
+struct S { k: i64, e: Look }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn set(xs: []S, i: i64) -> i64 {
+    xs[i].e = look(5);
+    let seen = use_look(xs[i].e);
+    xs[i].e = Look::Near;
+    return seen;
+}
+
+fn main() -> i32 {
+    let a: [S; 2];
+    let xs: []S = a;
+    print_int(set(xs, 1));
+    println("");
+    print_int(use_look(a[1].e));
+    println("");
+    return 0;
+}
+```
+
+With `set` reading nothing in between, and a function that replaces the struct (`indexdead.lap`; its `main` also sets the fields of a local `t: S` and calls `fill(&a[0], t)`):
+
+```copihue
+fn set(xs: []S, i: i64) -> i64 {
+    xs[i].e = look(5);
+    xs[i].k = i;
+    xs[i].e = Look::Near;
+    return 0;
+}
+
+fn fill(p: *S, t: S) -> i64 {
+    p.e = look(5);
+    *p = t;
+    return 0;
+}
+```
+
+the errors are
+
+```
+indexdead.lap:12:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     12 |     xs[i].e = look(5);
+        |     ^
+indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     19 |     p.e = look(5);
+        |     ^
+2 errors, compilation failed
+```
+
+0.45.33 compiled both. Fix: read the value before it is replaced, store only the last one, or drop it on purpose with `let _ = look(5);`. Still counted as read (they compile): an index assigned in between (`j = j + 1`), through `*pi = 0` with `pi = &i`, or by the step of a loop that a `continue` or a `break` reaches; a global or an expression as the index (`a[gx]`, `a[i + 1]`); another local of the same name; a second store under an `if`; `*h.q = t` through another pointer; `*p = f(p)`, which reads it; `h.p = ...` before `*h.p = t`; `p[1] = t`; and two pointers on the way (`p.next.e`). Measured with 27 probes: 0.45.33 compiled all, among them 11 values no path reads; 0.45.34 refuses the 11 and compiles the 16 others. The probes of 0.45.29 to 0.45.33 give the same, but `xs[i].e` twice and `*h.p = t`, now refused; no program of this repository changes. Tests: `tests/errors/memfix_enum_kept_index.lap` (11 forms), `tests/lang/enum_kept_index.lap`.
+
+### Messages (0.45.34)
+
+- `*x = v` of a struct through a pointer that is not a name has the messages of `*p = v`: `cannot assign i64 to '*h.p' of type S; use a value of type S: a literal S { ... }, another S, or *p with p: *S` (`derefint.lap` above), and in `bits 16` or `bits 32` `cannot assign a whole struct 'S' in bits 32; assign its fields`.
+- The frame check gives the message of `&isr` (0.45.33) for an `asm` or `label_addr` that loads a `naked` function's address (`nakedasm.lap` above).
+
+Not done in 0.45.34: the three frame refusals of 0.45.31 that are safe, measured again (577 programs of `tests/`, `examples/`, `bench/` and `chronos_lib/`, none refused by the frame or R3 checks in `-O0`, `-O2`, `--freestanding` or `--flat`); two pointers on the way for R3 (no program needs it); a message that says when R3 does not follow a value (that needs a new option); and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 
