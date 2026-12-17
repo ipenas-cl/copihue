@@ -1,0 +1,32 @@
+// What finding 122 (0.45.35) still allows through the pointer a call gives back: a frame address when
+// the call gives back its argument and that argument is in this frame (first(&t).p = &x), a field of a
+// struct a call returns by value (a temporary of this frame), values and global addresses, and a frame
+// address in main, whose frame lasts as long as the program. Each value on its line: 5 10 8 9 3.
+struct T { p: *i64, k: i64 }
+
+let gts: [T; 2];
+
+fn getq() -> *T { return &gts[1]; }
+fn first(q: *T) -> *T { return q; }
+fn mk() -> T { let t: T; t.k = 4; t.p = &gts[0].k; return t; }
+
+fn local_target() -> i64 { let x: i64 = 5; let t: T; first(&t).p = &x; return *t.p; }
+fn temp() -> i64 { let x: i64 = 6; let u: T = mk(); u.p = &x; return *u.p + u.k; }
+fn value() -> i64 { let x: i64 = 7; getq().k = x; getq().k = getq().k + 1; return gts[1].k; }
+fn global_addr() -> i64 { gts[0].k = 9; getq().p = &gts[0].k; return *gts[1].p; }
+
+fn main() -> i64 {
+    print_int(local_target());
+    println("");
+    print_int(temp());
+    println("");
+    print_int(value());
+    println("");
+    print_int(global_addr());
+    println("");
+    let x: i64 = 3;
+    getq().p = &x;
+    print_int(*gts[1].p);
+    println("");
+    return 0;
+}

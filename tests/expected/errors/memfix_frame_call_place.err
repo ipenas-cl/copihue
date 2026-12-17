@@ -1,0 +1,43 @@
+tests/errors/memfix_frame_call_place.lap:24:48: error: cannot store &x through the pointer that 'getq' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     24 | fn field() -> i64 { let x: i64 = 5; getq().p = &x; return 0; }
+        |                                                ^
+tests/errors/memfix_frame_call_place.lap:25:48: error: cannot store &x through the pointer that 'getpp' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     25 | fn deref() -> i64 { let x: i64 = 5; *getpp() = &x; return 0; }
+        |                                                ^
+tests/errors/memfix_frame_call_place.lap:26:50: error: cannot store &x through the pointer that 'getpp' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     26 | fn index() -> i64 { let x: i64 = 5; getpp()[0] = &x; return 0; }
+        |                                                  ^
+tests/errors/memfix_frame_call_place.lap:27:54: error: cannot store &x through the pointer that 'getpp' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     27 | fn arith() -> i64 { let x: i64 = 5; *(getpp() + 0) = &x; return 0; }
+        |                                                      ^
+tests/errors/memfix_frame_call_place.lap:28:50: error: cannot store &x through the pointer that 'geth' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     28 | fn chain() -> i64 { let x: i64 = 5; geth().q.p = &x; return 0; }
+        |                                                  ^
+tests/errors/memfix_frame_call_place.lap:29:61: error: cannot store &x through the pointer that 'malloc' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     29 | fn heap() -> i64 { let x: i64 = 5; *(malloc(16) as **i64) = &x; return 0; }
+        |                                                             ^
+tests/errors/memfix_frame_call_place.lap:30:75: error: cannot store &x through the pointer that 'fp' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     30 | fn pointer() -> i64 { let x: i64 = 5; let fp = &getpp; *(fp() as **i64) = &x; return 0; }
+        |                                                                           ^
+tests/errors/memfix_frame_call_place.lap:31:62: error: cannot pass &x to 'set', which stores its parameter 'v' through its parameter 'q', so it would be stored through the pointer that 'getq' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'set' copy the value instead of the pointer
+     31 | fn through_arg() -> i64 { let x: i64 = 5; return set(getq(), &x); }
+        |                                                              ^
+tests/errors/memfix_frame_call_place.lap:32:48: error: cannot pass &x to 'keep', which keeps its parameter 'v' after it returns (in a global or through one, or by passing it to a function that does): 'x' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     32 | fn kept() -> i64 { let x: i64 = 5; return keep(&x); }
+        |                                                ^
+tests/errors/memfix_frame_call_place.lap:33:59: error: cannot store &x through the parameter 'out', whose memory the caller keeps: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     33 | fn given(out: *T) -> i64 { let x: i64 = 5; first(out).p = &x; return 0; }
+        |                                                           ^
+tests/errors/memfix_frame_call_place.lap:34:63: error: cannot store &x through the pointer that 'pick' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     34 | fn mixed() -> i64 { let x: i64 = 5; let t: T; pick(&t, 0).p = &x; return 0; }
+        |                                                               ^
+tests/errors/memfix_frame_call_place.lap:35:71: error: cannot store &x through the pointer that 'pick_var' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     35 | fn mixed_var() -> i64 { let x: i64 = 5; let t: T; pick_var(&t, 1).p = &x; return 0; }
+        |                                                                       ^
+tests/errors/memfix_frame_call_place.lap:36:50: error: cannot store &x through the pointer that 'wrap' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     36 | fn wrapped() -> i64 { let x: i64 = 5; wrap().p = &x; return 0; }
+        |                                                  ^
+tests/errors/memfix_frame_call_place.lap:37:60: error: cannot store &x through the pointer that 'via_global' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     37 | fn read_global() -> i64 { let x: i64 = 5; via_global().p = &x; return 0; }
+        |                                                            ^
+14 errors, compilation failed
