@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.34** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.35** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -75,6 +75,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.32): an enum stored through a pointer copied from one that stands for a struct local (`let q = p; q.e = look(5);`), or through a pointer parameter and written again before anything can read it, is an error when no path reads it; a frame address kept by a `main` that the program calls, or set in a global and cleared before the return in a program with another thread or an interrupt function, is refused; `malloc` and `vec_push` take any negative result of `mmap` as a failure (0.45.31 wrote the size header to the address `-errno` and died); and the built-in assembler sizes a `[rel L]` with `L` further down as nasm 2.16 does in its first pass (below).
 - Values that were wrong in silence (0.45.33): an enum stored outside the frame and written again before anything can read it is an error, also through a pointer field of a struct of the frame (`h.p.e`), a slice (`xs[0].e`), a local pointer of another origin (`let p = h.p;`, `let p = &gs;`) and in a global (`gs.e`, `gl = look(5);`), which 0.45.32 counted as read; a frame address set in a global and cleared before the return is refused in a program that takes the address of a `naked` function (it may be an interrupt handler). Allowed now: `==` on `str` in a function with more than 128 `str` names (below).
 - Values that were wrong in silence (0.45.34): `*h.p = t` (a struct through a pointer that is not a name) stored the address of `t` in the first field; it copies the struct now, as `*p = t` does. A frame address set in a global and cleared before the return is refused in a program where an `asm` or `label_addr` loads the address of a `naked` function (`push isr`, `mov rax, isr`, `lea rax, [rel isr]`), as with `&isr`; and an enum written again at the same variable index (`xs[i].e = look(5); xs[i].e = Look::Near;`, `i` not assigned in between), or replaced by `*p = t`, is an error when no path reads it (below).
+- Values that were wrong in silence (0.45.35): a frame address stored through the pointer a call gives back (`slot().p = &x`, `*getpp() = &x`, `*(malloc(16) as **i64) = &x`) is refused when the call may give back something that is not one of its arguments, as through a global; 0.45.34 compiled it and the pointer was left to a dead frame. Allowed now: a whole struct stored through an index of a pointer that is not a name or through a call (`h.p[i] = t`, `*getp() = t`, `getp()[i] = t`), the same copy as `*h.p = t`. In `bits 16` and `bits 32` every whole-struct copy is an error with what to write instead (0.45.34 refused only `*h.p = t`; the other forms reached nasm as 64-bit instructions) (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -3344,7 +3345,7 @@ derefint.lap:8:5: error: cannot assign i64 to '*h.p' of type S; use a value of t
 1 error, compilation failed
 ```
 
-0.45.33 compiled it and wrote `7` in the first field. Fix: store an `S` (a literal, another `S`, or `*q`), or store the field (`h.p.a = 7;`). In a `bits 16` or `bits 32` function the copy is an error, `cannot assign a whole struct 'S' in bits 32; assign its fields` (0.45.33 emitted a 64-bit register there). `*f() = t` stays an error (`cannot assign a whole struct 'S' through a pointer expression; assign its fields`). No program of this repository stores a struct this way. Test: `tests/lang/deref_struct_store.lap`.
+0.45.33 compiled it and wrote `7` in the first field. Fix: store an `S` (a literal, another `S`, or `*q`), or store the field (`h.p.a = 7;`). In a `bits 16` or `bits 32` function the copy is an error, `cannot assign a whole struct 'S' in bits 32; assign its fields` in 0.45.34 (0.45.33 emitted a 64-bit register there; since 0.45.35 every copy in those functions is an error with another text, below). `*f() = t` stayed an error in 0.45.34 (`cannot assign a whole struct 'S' through a pointer expression; assign its fields`); since 0.45.35 it copies (below). No program of this repository stores a struct this way. Test: `tests/lang/deref_struct_store.lap`.
 
 ### An enum written again at the same variable index, or replaced by `*p = t` (0.45.34)
 
@@ -3416,6 +3417,124 @@ indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller'
 - The frame check gives the message of `&isr` (0.45.33) for an `asm` or `label_addr` that loads a `naked` function's address (`nakedasm.lap` above).
 
 Not done in 0.45.34: the three frame refusals of 0.45.31 that are safe, measured again (577 programs of `tests/`, `examples/`, `bench/` and `chronos_lib/`, none refused by the frame or R3 checks in `-O0`, `-O2`, `--freestanding` or `--flat`); two pointers on the way for R3 (no program needs it); a message that says when R3 does not follow a value (that needs a new option); and the timings of `-O2` (finding 40), which need Linux.
+
+### A whole struct through an index of a pointer that is not a name, or through a call (0.45.35)
+
+`*h.p = t` copies the whole struct since 0.45.34 (above). The same store written as an index of a pointer that is not a name (`h.p[i] = t`, `ps[1][0] = t`, `(p + 0)[i] = t`, `(b as *S)[i] = t`), or through the pointer a call gives back (`*getp() = t`, `getp()[i] = t`, `geth().p[i] = t`), was `cannot assign a whole struct 'S' through a pointer expression; assign its fields` in 0.45.34. Since 0.45.35 every one of them is the same copy as `*p = t`: exactly the struct's bytes (a `packed struct` of 17 bytes too), with the messages of `*p = t` for a value of another type. `storeok.lap` prints `2` and `3`, each on its line:
+
+```copihue
+struct S { a: i64, b: i64 }
+struct H { p: *S }
+
+let gs: [S; 2];
+
+fn getp() -> *S { return &gs[0]; }
+
+fn main() -> i32 {
+    let t: S = S { a: 1, b: 2 };
+    let h: H;
+    h.p = &gs[0];
+    h.p[1] = t;
+    *getp() = S { a: 3, b: 4 };
+    print_int(gs[1].b);
+    println("");
+    print_int(gs[0].a);
+    println("");
+    return 0;
+}
+```
+
+0.45.34 refused it: `storeok.lap:12:5: error: cannot assign a whole struct 'S' through a pointer expression; assign its fields`. A struct that holds a frame address is refused through these stores as through `*gq = t` (the frame check, and the call rule below). Measured in QEMU (`--flat`, `-O0` and `-O2`; `build/s55/mkst.sh`): 101 forms of storing a whole struct (`*x = t` with `x` a name, a field, a cast, a call, an index, a field of a field, a pointer a call gives back; an element, a field, a variable from each kind of source; an argument, a `return`, an initializer), each with a struct of three `i64` and a `packed struct` of 17 bytes, in a region filled with `0xAA` first. With 0.45.34, the 154 that compiled wrote exactly the struct and 38 were the error above; since 0.45.35, 192 compile and write exactly the struct, and the 10 left are refused on purpose (an untyped `let`, and an atomic builtin given a `*S` or a struct). Hosted `-O2`, which these runs do not execute, emits the same copy instructions as `--flat -O2` for every probe. No program of this repository changes. Tests: `tests/lang/struct_store_expr.lap`, `tests/memfix/kernel_struct_store_expr.lap` (QEMU, `MEMOK`).
+
+### A whole struct in `bits 16` and `bits 32` (0.45.35)
+
+The copy of a struct uses 64-bit registers. 0.45.34 refused it in a `bits 16` or `bits 32` function only for `*h.p = t`; `*p = t`, `p[1] = t`, `ga[1] = t`, `gh.s = t`, `gu = gt`, `gu = *p` and a `ph.s = t` compiled into `mov rax, [rbx+0]` inside the 32-bit function, and nasm refused the program (`error: instruction not supported in 32-bit mode`, on lines of `output.asm`), or with a literal the message was `cannot copy this struct value`. Since 0.45.35 every whole-struct copy in those functions is one error, in the one function that copies a struct. With `bits32copy.lap`:
+
+```copihue
+struct S { a: i32, b: i32 }
+
+let gs: S;
+let gt: S;
+
+bits 32 naked fn copy() {
+    gs = gt;
+}
+
+fn main() -> i32 { return 0; }
+```
+
+```
+bits32copy.lap:7:8: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+      7 |     gs = gt;
+        |        ^
+1 error, compilation failed
+```
+
+0.45.34 compiled it to assembly that nasm refused. Fix: copy the struct after the switch to long mode, in a 64-bit function (`fn copy() { gs = gt; }` compiles), or with `asm` (`rep movsb` with `esi`, `edi` and `ecx` set). Measured with 19 forms, each in a `bits 32` and a `bits 16` naked function (`build/s55/mkb32.sh`): 0.45.34 compiled 8 copies in each (16) that nasm refused; since 0.45.35 they are this error. Test: `tests/errors/memfix_struct_copy_bits.lap` (11 forms).
+
+### A frame address stored through the pointer a call gives back (0.45.35)
+
+Since 0.45.22 a store through what a call gives back (`*first(out) = &t`) follows the arguments the call may give back: through `out`, a parameter, it is refused. What else a call may give back was not followed: `slot().p = &x`, `*getpp() = &x`, `getpp()[0] = &x`, `*(malloc(16) as **i64) = &x`, a call through a function pointer, `set(slot(), &x)` with a `set` that stores its second parameter through the first, and a call that gives back its argument on one path and `&g` on another, compiled with no message, and the pointer outlived the frame of `x`. A function cannot give back an address of its own frame, so what it gives back that is not one of its arguments is memory outside the caller's frame. Since 0.45.35 a function's summary also says whether it may give back such a value: a `return` of something that is not a parameter, what comes from one (`q + 8`, a call that gives back `q`) or what is read through one (`*pp`); a local is counted so, since the order of its assignments is not followed there. A store whose place starts at a call that may (`*f()`, `f().next`, `f()[i]`, `f().q[i]`, `*(f() + 8)`), or at a call with no summary (a builtin such as `malloc`, a function pointer), is a store where the value outlives the function, as through a global. With `callesc.lap`:
+
+```copihue
+struct T { p: *i64 }
+
+let gt: T;
+
+fn slot() -> *T { return &gt; }
+
+fn keep() -> i64 {
+    let x: i64 = 5;
+    slot().p = &x;
+    return 0;
+}
+
+fn main() -> i64 { return keep(); }
+```
+
+```
+callesc.lap:9:16: error: cannot store &x through the pointer that 'slot' gives back, into memory outside this frame, which outlives the function: 'x' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+      9 |     slot().p = &x;
+        |                ^
+1 error, compilation failed
+```
+
+0.45.34 compiled it. Fix: store the address of a global or of heap memory, or the value. Still allowed: a store through a call that gives back its argument when that argument is in this frame (`first(&t).p = &x`), a field of a struct a call returns by value (a temporary of this frame), and every store in a `main` or a `kmain` whose frame lasts as long as the program. `callescok.lap` prints `12`:
+
+```copihue
+struct T { p: *i64 }
+
+let gt: T;
+let gk: i64;
+
+fn slot() -> *T { return &gt; }
+fn same(q: *T) -> *T { return q; }
+
+fn keep() -> i64 {
+    let x: i64 = 5;
+    let t: T;
+    same(&t).p = &x;
+    gk = 7;
+    slot().p = &gk;
+    return *t.p + *gt.p;
+}
+
+fn main() -> i32 {
+    print_int(keep());
+    println("");
+    return 0;
+}
+```
+
+Refused although safe: a function that gives back a local copy of its parameter (`let r = q; return r;`), used to store a frame address into this frame (`same(&t).p = &x`); give back the parameter itself (`return q;`). Measured with 29 probes (`build/s55/mkesc.sh`): of 21 unsafe ones, 0.45.34 refused 1 by the frame check and 9 with the error of the store itself (`through a pointer expression`), and compiled 11; since 0.45.35 the frame check refuses the 21, the 7 safe ones compile, and the one above is refused. No program of this repository changes. Tests: `tests/errors/memfix_frame_call_place.lap` (14 forms), `memfix_frame_call_struct.lap` (6 whole-struct forms), `tests/lang/frame_call_place_ok.lap`.
+
+### Messages (0.45.35)
+
+- A whole struct in `bits 16` or `bits 32`: `cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)` (0.45.34: `...; assign its fields`, and a field store does not assemble in those functions either).
+- A frame address through what a call gives back: `cannot store &x through the pointer that 'slot' gives back, into memory outside this frame, which outlives the function: ...`, and for a function that stores its parameter there, `cannot pass &x to 'set', which stores its parameter 'v' through its parameter 'q', so it would be stored through the pointer that 'slot' gives back, ...`.
+- `cannot assign a whole struct 'S' through a pointer expression; assign its fields` is gone. If a store of a whole struct through an index reaches the code that stores a number without being seen as a copy (no form of the probes does), it is `cannot assign a whole struct 'S' through this expression; name the pointer first: let p: *S = ...; p[i] = value;` rather than 8 bytes.
+
+Not done in 0.45.35: a store of a number or a field in `bits 16`/`bits 32` code (`gx = 5`, `gu.a = 5`) still emits 64-bit registers that nasm refuses (finding 123); the three frame refusals of 0.45.31 that are safe and two pointers on the way for R3 (no program needs them); a message that says why R3 does not follow a value (below the list of what it does not follow, in REFERENCE, which says it; an output for each such value would need an option); and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 
