@@ -1,0 +1,13 @@
+tests/errors/memfix_volatile_field.lap:10:31: error: return value: expected *u32, found *volatile u32
+     10 | fn give() -> *u32 { return gh.v; }
+        |                               ^
+tests/errors/memfix_volatile_field.lap:13:22: error: expected *u32, found *volatile u32
+     13 |     let q: *u32 = gh.v;
+        |                      ^
+tests/errors/memfix_volatile_field.lap:15:14: error: expected *u32, found *volatile u32
+     15 |     w.p = gh.v;
+        |              ^
+tests/errors/memfix_volatile_field.lap:16:26: error: argument 1 of 'take': expected *u32, found *volatile u32
+     16 |     let n: u32 = take(gh.v);
+        |                          ^
+4 errors, compilation failed

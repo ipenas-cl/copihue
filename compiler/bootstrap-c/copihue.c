@@ -472,6 +472,7 @@ typedef struct StructField {
     char* type_name;      // Element or scalar type (e.g., "i64", "u8", "*Token")
     int is_pointer;       // 1 if the field itself is a pointer, 0 otherwise
     int is_volatile;      // Reloaded/stored on every access; never folded or hoisted
+    int volatile_pointee; // *volatile T: the pointee access is volatile, not the field's own bytes
     int align;            // Alignment applied to this field (1, 2, 4, 8, or an explicit align)
     int is_slice;         // []T or str (0.45.0): 16 bytes, pointer then i64 length. type_name is "[]T"
     int bad;              // its declaration's type was refused (AF_BAD): a use reports nothing more
@@ -1001,8 +1002,8 @@ static void diag_zero_length(int line, int col, const char* what, const char* na
 // scalar or a pointer field. bad: the field's error is already reported, so
 // one that cannot be laid out says nothing more. Any error makes the struct bad.
 void typetab_add_field(TypeTable* tt, char* struct_name, char* field_name, char* field_type,
-                       int is_pointer, int is_volatile, int array_len, int req_align,
-                       int line, int col, int bad) {
+                       int is_pointer, int volatile_pointee, int is_volatile, int array_len,
+                       int req_align, int line, int col, int bad) {
     StructType* st = typetab_lookup(tt, struct_name);
     if (!st) return;
 
@@ -1067,6 +1068,7 @@ void typetab_add_field(TypeTable* tt, char* struct_name, char* field_name, char*
     f->array_len = stored_len;
     f->type_name = field_type ? strdup(field_type) : NULL;
     f->is_pointer = is_pointer;
+    f->volatile_pointee = volatile_pointee;
     f->is_volatile = is_volatile;
     f->is_signed = (field_type && field_type[0] == 'i' && !is_pointer);
     f->align = al;
@@ -5269,7 +5271,9 @@ AstNode* parse_struct_def(Parser* p, const char* via) {
         AstNode* field = ast_new(AST_IDENT);
         field->name = strndup(field_name.s, field_name.len);
         field->value = field_type.base_type;      // Store type name
-        field->is_pointer = field_type.is_pointer;  // Store if it's a pointer
+        // Bit 0: a pointer; bit 2: `*volatile T`, as a local's and a global's (0.45.36; before,
+        // the mark was dropped and `h.v = p` with p: *volatile T was a type error).
+        field->is_pointer = field_type.is_pointer | (field_type.is_volatile << 2);
         field->array_size = field_type.array_count;
         // The count has to survive into the type table. Dropping it is what
         // made [u8; 16] occupy one byte and the compiler still exit 0.
@@ -7715,6 +7719,13 @@ static VTy with_volatile_ptr(VTy p) {
     return n;
 }
 
+// The type of the field f: a `*volatile T` field keeps its mark, as a local and
+// a global do (0.45.36; before, the field's type was *T).
+static VTy field_vty(Codegen* cg, const StructField* f) {
+    VTy t = ty_from_spelled(cg, f->type_name);
+    return f->volatile_pointee ? with_volatile_ptr(t) : t;
+}
+
 // full=1: function return stores the complete spelling (`*u8`, `i64`, `[u8; 4]`).
 // full=0: a declaration stores the pointee in `base` and the pointer bits apart,
 // so `**u8` is base `*u8` with the pointer bit set.
@@ -7926,15 +7937,15 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
     if (array_field(cg, n)) return ty_unk();     // not a value: whole_array_field says so
     char* rec = obj_record_type(cg, n->children[0]);
     if (!rec) return ty_unk();
-    char* ft = typetab_field_type(cg->types, rec, n->name);
-    if (!ft) return ty_unk();
-    if (ft[0] == '[' && ft[1] == ']') {
+    StructField* f = typetab_field(cg->types, rec, n->name);
+    if (!f || !f->type_name) return ty_unk();
+    if (f->is_slice) {
         VTy t; memset(&t, 0, sizeof t);
         t.kind = VK_SLICE;
-        snprintf(t.disp, sizeof t.disp, "%s", ft);
+        snprintf(t.disp, sizeof t.disp, "%s", f->type_name);
         return t;
     }
-    return ty_from_spelled(cg, ft);
+    return field_vty(cg, f);
 }
 
 // The built-in functions: a call by one of these names is the builtin's,
@@ -14649,7 +14660,7 @@ static void gen_field_store_expr(Codegen* cg, AstNode* n, AstNode* obj, const ch
         int bits = 64, sg = 1;
         if (ft && ft[0] != '*') widen_to_dest(cg, value, ft);
         if (ft && (ft[0] == '*' || !typetab_lookup(cg->types, ft)))
-            check_types(value, "", ty_from_spelled(cg, ft), expr_ty(cg, value));
+            check_types(value, "", field_vty(cg, typetab_field(cg->types, (char*)stype, field)), expr_ty(cg, value));
         if (!ft || !int_name(ft, &bits, &sg)) bits = 64;
         gen_expr(cg, peel_store_cast(value, bits));
     }
@@ -19929,7 +19940,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 return;
             }
             if (ft && (ft[0] == '*' || !is_record(cg, ft)))
-                check_types(value_expr, "", ty_from_spelled(cg, ft), expr_ty(cg, value_expr));
+                check_types(value_expr, "", field_vty(cg, typetab_field(cg->types, rec, field_name)),
+                            expr_ty(cg, value_expr));
             if (ft && ft[0] != '*' && is_record(cg, ft)) {
                 AstNode* fk[1] = {obj};
                 AstNode fld = field_place(n, fk, field_name);
@@ -19956,7 +19968,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
                            rec ? rec : field_name, field_name);
                 return;
             }
-            if (sf->type_name) check_types(value_expr, "", ty_from_spelled(cg, sf->type_name), expr_ty(cg, value_expr));
+            if (sf->type_name) check_types(value_expr, "", field_vty(cg, sf), expr_ty(cg, value_expr));
             if (!sf->type_name || !int_name(sf->type_name, &bits, &sg)) bits = 64;
             gen_expr(cg, peel_store_cast(value_expr, bits));
             emit(cg, "    push rax\n");
@@ -29340,10 +29352,11 @@ static void add_one_struct(TypeTable* tt, AstNode* struct_def) {
                 AstNode* field = struct_def->children[j];
                 // field->name = field name
                 // field->value = base type (e.g., "i64", "Token", "*u8" for [*u8; N])
-                // field->is_pointer = 1 if the field itself is a pointer
+                // field->is_pointer: bit 0 if the field itself is a pointer, bit 2 for *volatile T
                 // field->struct_type == "__array__" keeps [T; N]
                 char* field_type = field->value;
-                int is_ptr = field->is_pointer;
+                int is_ptr = field->is_pointer & 1;
+                int vol_ptr = (field->is_pointer >> 2) & 1;
                 int is_array = field->struct_type && !strcmp(field->struct_type, "__array__");
                 int array_len = is_array ? (field->array_size > 0 ? field->array_size : -1) : 0;
 
@@ -29367,7 +29380,7 @@ static void add_one_struct(TypeTable* tt, AstNode* struct_def) {
                 }
 
                 if (field->file) focus_file(field->file);
-                typetab_add_field(tt, (char*)tname, field->name, full_type, is_ptr,
+                typetab_add_field(tt, (char*)tname, field->name, full_type, is_ptr, vol_ptr,
                                   (field->flags & AF_VOLATILE) ? 1 : 0, array_len,
                                   field->align, field->line, field->col, (field->flags & AF_BAD) != 0);
 
