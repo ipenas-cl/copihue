@@ -1,0 +1,20 @@
+// `*e = v` through a typed pointer that is not a bare name checks the value against the pointee
+// (0.45.36), as `*p = v` and `*f() = v` already did. Before, the store took 8 bytes whatever the
+// pointee (finding 125), so these compiled: 300 into a u8, a pointer into a u16, -1 into a u32.
+struct H { p: *u8, w: *u16, d: *u32 }
+
+let gh: H;
+
+fn put(q: *u8, h: H) {
+    *(q + 1) = 300;
+    *h.p = 256;
+    *gh.w = q;
+    *(gh.d + 4) = -1;
+    let ps: [*u8; 2];
+    ps[1] = q;
+    *ps[1] = 1000;
+    let pp: **u8 = &q;
+    **pp = 999;
+}
+
+fn main() -> i64 { return 0; }

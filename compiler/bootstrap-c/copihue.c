@@ -17358,9 +17358,12 @@ static void gen_mem_store(Codegen* cg, AstNode* n) {
         return;
     }
     int mvol = 0;
-    if (addr && addr->type == AST_CALL) {
-        // `*mem(8) = v`: a call that returns a typed pointer stores the pointee's width,
-        // and `*volatile T` keeps its mark. A call that returns an integer is an address.
+    if (addr && addr->type != AST_CAST) {
+        // `*e = v` through a typed pointer stores the pointee's width, as `*e` reads it
+        // (deref_width), and `*volatile T` keeps its mark: `*(q + 1) = v`, `*h.p = v`,
+        // `*mem(8) = v`. Before 0.45.36 only a call did, and any other pointer expression
+        // stored 8 bytes (finding 125). An integer address (`*(rbp + 136) = x`) has no
+        // pointee: the store is the mode's width.
         PtrAcc pa;
         if (ptr_expr_access(cg, addr, &pa)) {
             sz = pa.sz;

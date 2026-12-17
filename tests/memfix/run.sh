@@ -151,6 +151,9 @@
 #    struct through an index of a pointer that is not a name (h.p[i], ps[1][0], (p + 0)[0]) and
 #    through the pointer a call gives back (*getp(), getp()[i], geth().p[i]): exactly the struct,
 #    its neighbours keep 77 (a packed struct of 17 bytes too). 0.45.34 refused those stores.
+#    tests/memfix/kernel_store_width.lap (0.45.36, with and without --checked) stores through a typed
+#    pointer that is not a bare name (*(q + 1), *h.p, *ps[1], **pp, a volatile u8, u16, i16, u32):
+#    the pointee's width, its neighbours keep 170. 0.45.35 stored 8 bytes there.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -405,7 +408,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_frame_int_part_ok.lap -O0" "kernel_frame_int_part_ok.lap -O2" \
               "kernel_frame_int_part_ok.lap -O0 --checked" "kernel_frame_int_part_ok.lap -O2 --checked" \
               "kernel_struct_store_expr.lap -O0" "kernel_struct_store_expr.lap -O2" \
-              "kernel_struct_store_expr.lap -O0 --checked" "kernel_struct_store_expr.lap -O2 --checked"; do
+              "kernel_struct_store_expr.lap -O0 --checked" "kernel_struct_store_expr.lap -O2 --checked" \
+              "kernel_store_width.lap -O0" "kernel_store_width.lap -O2" \
+              "kernel_store_width.lap -O0 --checked" "kernel_store_width.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
