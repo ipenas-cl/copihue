@@ -1,3 +1,4 @@
+default abs
 section .data
 resume_rip: dq 0
 section .text

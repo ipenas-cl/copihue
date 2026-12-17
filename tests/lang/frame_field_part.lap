@@ -1,0 +1,82 @@
+// The fields of a local struct apart in the frame check (0.45.31). Each form here was refused by
+// 0.45.30 although no frame address leaves `run`: a pointer field read (stored in a global, passed,
+// copied, returned) while an integer field or another pointer field holds &t, a struct literal with
+// &t in one field, a copy of a struct, a field of a struct held in line next to a pointer field that
+// holds &t, and a function that keeps or gives back only the fields of a struct parameter that are
+// not integers (directly, passed on, a method, a literal, through another function) while an integer
+// field holds &t. The unsafe forms stay refused (tests/errors/memfix_frame_field_part.lap). Each
+// value on its line.
+struct S { p: *i64, q: *i64, v: i64 }
+struct W { s: S, r: *i64 }
+let g: i64 = 3;
+let h: i64 = 4;
+let k: i64 = 6;
+let gp: *i64 = 0;
+
+trait Keep { fn keep(a: Self) -> i64 }
+impl Keep for S { fn keep(a: Self) -> i64 { gp = a.p; return 0; } }
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn keepp(p: *i64) -> i64 { gp = p; return 0; }
+fn keepptr(b: S) -> i64 { gp = b.p; return 0; }
+fn relayp(b: S) -> i64 { return keepptr(b); }
+fn keepsp(b: S) -> i64 { return keepp(b.p); }
+fn getp(b: S) -> *i64 { return b.p; }
+
+fn firstp() -> *i64 {
+    let t: i64 = 1;
+    let s: S = S { p: &h, q: &g, v: 0 };
+    s.q = &t;
+    return s.p;
+}
+
+fn run() -> i64 {
+    let t: i64 = 5;
+    let s: S = S { p: &g, q: &g, v: 0 };
+    s.v = &t as i64;
+    gp = s.p;
+    show(*gp);                         // 3
+    s.q = &t;
+    s.p = &h;
+    keepp(s.p);
+    show(*gp);                         // 4
+    show(*s.q);                        // 5
+    s.p = &k;
+    let c: S = s;
+    gp = c.p;
+    show(*gp);                         // 6
+    let lit: S = S { p: &g, q: &t, v: &t as i64 };
+    gp = lit.p;
+    show(*gp + *lit.q);                // 8
+    let m: S = S { p: &h, q: &g, v: &t as i64 };
+    keepptr(m);
+    show(*gp + 10);                    // 14
+    relayp(S { p: &k, q: &g, v: &t as i64 });
+    show(*gp + 20);                    // 26
+    m.p = &g;
+    m.keep();
+    show(*gp + 30);                    // 33
+    m.p = &k;
+    keepsp(m);
+    show(*gp + 40);                    // 46
+    m.p = &h;
+    gp = getp(m);
+    show(*gp + 50);                    // 54
+    let w: W = W { s: S { p: &g, q: &g, v: 0 }, r: &g };
+    w.r = &t;
+    gp = w.s.p;
+    show(*gp + 60);                    // 63
+    gp = firstp();
+    show(*gp + 70);                    // 74
+    return 0;
+}
+
+fn main() -> i32 {
+    run();
+    return 0;
+}

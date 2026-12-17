@@ -1,3 +1,4 @@
+default abs
 section .data
 cell: dq 0
 section .text

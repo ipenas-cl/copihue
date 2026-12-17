@@ -1,0 +1,24 @@
+// flags: --flat 0x10000
+// The errors of a program come in the order of its lines, also across functions (0.45.31). --flat
+// generates _start first, since the image starts at its first byte, and 0.45.30 printed the errors
+// of _start (lines 21 and 22) before those of the functions above it (lines 10 and 16).
+enum Look { Near, Far }
+let gp: *i64 = 0;
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    let x: i64 = nope;
+    return Look::Near;
+}
+
+fn keep() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    return 0;
+}
+
+fn _start() {
+    let r = look(1);
+    keep(also_nope);
+    while (1) { }
+}
