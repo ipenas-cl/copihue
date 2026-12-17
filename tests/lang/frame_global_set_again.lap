@@ -1,0 +1,23 @@
+// A frame address stored in a global and set again before the return still compiles in a program with
+// no other thread and no interrupt function (0.45.19; since 0.45.32 not with them:
+// tests/errors/frame_global_thread.lap, frame_global_interrupt.lap). Each value on its line.
+let gp: *i64;
+let gz: i64;
+
+fn work() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    t = t + *gp;
+    gp = &gz;
+    return t;
+}
+
+fn main() -> i32 {
+    gz = 3;
+    gp = &gz;
+    print_int(work());
+    println("");
+    print_int(*gp);
+    println("");
+    return 0;
+}

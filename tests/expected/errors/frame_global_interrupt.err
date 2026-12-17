@@ -1,0 +1,4 @@
+tests/errors/frame_global_interrupt.lap:14:10: error: cannot store &t in the global 'gp', which outlives the function, and another thread or an interrupt function may read it at any time: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     14 |     gp = &t;
+        |          ^
+1 error, compilation failed

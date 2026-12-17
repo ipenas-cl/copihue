@@ -26294,6 +26294,17 @@ static int calls_fn(AstNode* n, const char* name) {
     return 0;
 }
 
+// 1 if code may run between two statements of a function and read a global:
+// n spawns a thread (thread_spawn) or is or holds an interrupt function.
+static int runs_beside(AstNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return 1;
+    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (runs_beside(n->children[i])) return 1;
+    return 0;
+}
+
 // What a frame message says of at, which is the frame address held->holds
 // or gives it: what, at as the source writes it; why, that the address dies
 // with the frame. at holds it (a name) or comes from it (`q + 8`, `id(&t)`,
@@ -26369,9 +26380,14 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, const FrameVal* held) 
 
 // Where a store outlives the frame: in the global root, through it, through
 // the parameter root, or through the local pointer via, which comes from root.
+// Since 0.45.32 a global says when another thread or an interrupt function may
+// read it (runs_beside): setting it again before the return does not help.
 static void frame_place_text(char* where, int len, FrameExitKind kind, const char* root, const char* via) {
     const char* holder = kind == EXIT_PARAM ? "parameter" : "global";
-    const char* outlives = kind == EXIT_PARAM ? "whose memory the caller keeps" : "which outlives the function";
+    const char* outlives = kind == EXIT_PARAM      ? "whose memory the caller keeps"
+                           : runs_beside(g_program) ? "which outlives the function, and another thread or an "
+                                                      "interrupt function may read it at any time"
+                                                    : "which outlives the function";
     if (via)
         snprintf(where, len, "through '%s', which comes from the %s '%s', %s", via, holder, root, outlives);
     else
@@ -26727,11 +26743,13 @@ static int frame_quiet(AstNode* n, const char* g) {
 
 // `g = e`, a statement, is undone before anything can read g (0.45.19): a
 // later statement of the same block sets g again, as `g = e` spells it, and
-// that value and the statements between are quiet (frame_quiet).
+// that value and the statements between are quiet (frame_quiet). Since
+// 0.45.32 not in a program with another thread or an interrupt function,
+// which may read g between the two (§7 finding 24).
 static int frame_global_cleared(FrameScan* fs, AstNode* n) {
     int d = fs->pos.depth - 1, i;
     AstNode* b;
-    if (fs->unordered || d < 0) return 0;
+    if (fs->unordered || d < 0 || runs_beside(g_program)) return 0;
     b = fs->pos.block[d];
     i = fs->pos.index[d];
     if (b->children[i] != n) return 0;

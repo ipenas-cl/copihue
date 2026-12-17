@@ -1,0 +1,38 @@
+// A frame address stored in a global and set again before the return, in a program with another thread
+// (0.45.32, DESIGN_SELFHOST_S1 §7 finding 24): since 0.45.19 that store compiles when nothing between the
+// two stores can read the global, but `reader` runs beside `work` and may read gp in between, and then
+// read t's slot after work returns. The same through a function that does it with its parameter. 0.45.31
+// compiled both. Without a thread or an interrupt function it still compiles (tests/lang/frame_global_set_again.lap).
+let gp: *i64;
+let gz: i64;
+let volatile tid0: u32 = 0;
+let stack0: [u8; 65536];
+
+fn reader() -> i64 { return *gp; }
+
+fn work() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    t = t + 1;
+    gp = &gz;
+    return t;
+}
+
+fn hold(p: *i64) -> i64 {
+    gp = p;
+    gp = &gz;
+    return 0;
+}
+
+fn work2() -> i64 {
+    let u: i64 = 5;
+    return hold(&u);
+}
+
+fn main() -> i64 {
+    gp = &gz;
+    thread_spawn(&reader, stack0 + 65536, &tid0);
+    let r: i64 = work() + work2();
+    thread_join(&tid0);
+    return r;
+}
