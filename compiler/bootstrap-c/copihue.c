@@ -12675,31 +12675,10 @@ void gen_builtin_call(Codegen* cg, AstNode* n) {
             emit(cg, "    syscall\n");
         }
     } else if (!strcmp(n->name, "malloc")) {
-        // malloc(size) -> pointer
-        // Uses mmap syscall (9) with size tracking header
-        // Layout: [8 bytes size][allocated memory]
-        // Returns pointer to allocated memory (after header)
+        // malloc(size) -> pointer after an 8-byte size header, or -1 (emit_malloc_rax)
         if (n->child_count >= 1) {
-            gen_expr(cg, n->children[0]);  // size requested by user
-            // rbx, not r12: hosted -O2 keeps locals in r12-r15 across this call.
-            emit(cg, "    mov rbx, rax\n");  // Save original size in rbx
-            emit(cg, "    add rax, 8\n");    // Add 8 bytes for size header
-            emit(cg, "    mov rsi, rax\n");  // length = size + 8
-            emit(cg, "    xor rdi, rdi\n");  // addr = 0 (let kernel choose)
-            emit(cg, "    mov rdx, 3\n");    // prot = PROT_READ | PROT_WRITE
-            emit(cg, "    mov r10, 34\n");   // flags = MAP_PRIVATE | MAP_ANONYMOUS (0x22)
-            emit(cg, "    mov r8, -1\n");    // fd = -1
-            emit(cg, "    xor r9, r9\n");    // offset = 0
-            emit(cg, "    mov rax, 9\n");    // sys_mmap
-            emit(cg, "    syscall\n");
-            // Check if mmap failed (returns -1)
-            emit(cg, "    cmp rax, -1\n");
-            emit(cg, "    je .Lmalloc_failed_%d\n", new_label(cg));
-            // Store size in header
-            emit(cg, "    mov [rax], rbx\n");  // Store original size in first 8 bytes
-            emit(cg, "    add rax, 8\n");      // Return pointer after header
-            emit(cg, ".Lmalloc_failed_%d:\n", cg->label_count - 1);
-            // Returns pointer in rax (ptr+8, or -1 on error which stays -1)
+            gen_expr(cg, n->children[0]);
+            emit_malloc_rax(cg);
         }
     } else if (!strcmp(n->name, "free")) {
         // free(ptr) -> status
@@ -13052,9 +13031,15 @@ static void emit_free_rax(Codegen* cg) {
     emit(cg, ".L%d:\n", done);
 }
 
-// mmap of `rax` user bytes. Returns the user pointer, or -1. Same header as malloc.
+// malloc: mmap of `rax` user bytes (MAP_PRIVATE | MAP_ANONYMOUS, read and
+// write) behind an 8-byte header with that size, which free reads. Returns the
+// user pointer, or -1 when mmap fails. Linux returns -errno then (-12 for
+// ENOMEM), and no user address is negative, so the sign tells; before 0.45.32
+// only -1 (-EPERM) was caught, and for any other error the header went to the
+// address -errno (DESIGN_SECURITY §2.7 point 1). rbx, not r12: hosted -O2
+// keeps locals in r12-r15 across this.
 static void emit_malloc_rax(Codegen* cg) {
-    int fail = new_label(cg);
+    int fail = new_label(cg), done = new_label(cg);
     emit(cg, "    mov rbx, rax\n");
     emit(cg, "    add rax, 8\n");
     emit(cg, "    mov rsi, rax\n");
@@ -13065,11 +13050,14 @@ static void emit_malloc_rax(Codegen* cg) {
     emit(cg, "    xor r9, r9\n");
     emit(cg, "    mov rax, 9\n");
     emit(cg, "    syscall\n");
-    emit(cg, "    cmp rax, -1\n");
-    emit(cg, "    je .L%d\n", fail);
+    emit(cg, "    test rax, rax\n");
+    emit(cg, "    js .L%d\n", fail);
     emit(cg, "    mov [rax], rbx\n");
     emit(cg, "    add rax, 8\n");
+    emit(cg, "    jmp .L%d\n", done);
     emit(cg, ".L%d:\n", fail);
+    emit(cg, "    mov rax, -1\n");
+    emit(cg, ".L%d:\n", done);
 }
 
 static int scope_has_drop(Codegen* cg, int from, int to) {
