@@ -2,7 +2,8 @@
 // address through a pointer whose origin the check does not follow (0.45.23): `*pn = &t as i64`
 // with pn = opaque(&n) may set n, so `gx = n` and `return n` store or return &t. 0.45.22 sent such a
 // store only to the locals that may hold a pointer, and all three compiled. A plain number stored
-// that way stays allowed (frame_keeps_ok.lap).
+// that way stays allowed (frame_keeps_ok.lap). Since 0.45.36 the store `*pn = &t as i64` is refused
+// itself too: pn holds what opaque gives back, which may be memory outside the frame (finding 122).
 let gx: i64 = 0;
 
 fn opaque(p: *i64) -> *i64 {

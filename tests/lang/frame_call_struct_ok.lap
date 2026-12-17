@@ -1,0 +1,49 @@
+// What the frame check (0.45.36) still allows through a pointer in a struct that a call returns by value,
+// and through a local that comes from a call: a store into this frame when the call gives back only its
+// argument (wrap(&t).p.x = &y), values and global addresses through memory a call gives back, and a
+// store into the temporary itself. Each value on its line: 7 5 9 11.
+struct T { x: *i64, k: i64 }
+struct S { p: *T, n: i64 }
+
+let gt: T;
+let gk: i64;
+
+fn wrap(p: *T) -> S { return S { p: p, n: 0 }; }
+fn first(p: *T) -> *T { return p; }
+fn getp() -> *T { return &gt; }
+fn mk() -> S { return S { p: &gt, n: 1 }; }
+
+fn own_frame() -> i64 {
+    let y: i64 = 7;
+    let t: T;
+    wrap(&t).p.x = &y;
+    return *t.x;
+}
+
+fn own_local() -> i64 {
+    let y: i64 = 5;
+    let t: T;
+    let p: *T = first(&t);
+    p.x = &y;
+    return *t.x;
+}
+
+fn values() -> i64 {
+    mk().p.k = 9;
+    let p: *T = getp();
+    gk = 11;
+    p.x = &gk;
+    return gt.k;
+}
+
+fn main() -> i64 {
+    print_int(own_frame());
+    println("");
+    print_int(own_local());
+    println("");
+    print_int(values());
+    println("");
+    print_int(*gt.x);
+    println("");
+    return 0;
+}

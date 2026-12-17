@@ -25430,7 +25430,8 @@ typedef struct { AstNode* addr; int var; } FrameSource;
 // -1), the variable whose pointer it
 // copies or derives (src), the variable whose memory it reads (reach,
 // `v = q.next`; read: in one step), or the global whose memory it points
-// into (from). opaque: a pointer this check does not follow (a call that
+// into (from), or since 0.45.36 the call that may give back memory outside the
+// frame that it comes from (from, from_kind). opaque: a pointer this check does not follow (a call that
 // does not return its argument, a pointer derived in a way not followed, a
 // frame address no variable names). ints: a read of an integer field
 // (FrameCopy.ints). part_call: e is a call that returns a struct by value, and
@@ -25443,6 +25444,7 @@ typedef struct {
     int reach;
     int read;
     const char* from;
+    FrameExitKind from_kind;  // EXIT_THROUGH_GLOBAL, or EXIT_THROUGH_CALL: from is a call (0.45.36)
     int opaque;
     int ints;
     int part_call;
@@ -25850,11 +25852,24 @@ static AstNode* place_root(AstNode* n) {
     return b && b->type == AST_IDENT ? b : NULL;
 }
 
-// The call a place starts from (place_base), when what it gives back is an
-// address (not a struct, which is a temporary of this frame), or NULL.
+static int frame_in_line(FrameScan* fs, AstNode* b);
+
+// n is the struct the call returns by value, or a part of it held in line
+// (frame_in_line): storage of that temporary of this frame.
+static int frame_temp_part(FrameScan* fs, AstNode* n, AstNode* call) {
+    n = strip_casts(n);
+    if (n == call) return 1;
+    return n && frame_in_line(fs, n) && frame_temp_part(fs, n->children[0], call);
+}
+
+// The call a place starts from (place_base), when the place is memory the call
+// gives back: what a pointer it returns points to, or since 0.45.36 what a
+// pointer in the struct it returns by value points to (`mk().p.x`); NULL for
+// none, and for that temporary itself.
 static AstNode* place_call(FrameScan* fs, AstNode* n) {
     AstNode* b = place_base(n);
-    return b && b->type == AST_CALL && b->name && !call_return_struct(fs->cg, b) ? b : NULL;
+    if (!b || b->type != AST_CALL || !b->name) return NULL;
+    return call_return_struct(fs->cg, b) && frame_temp_part(fs, n, b) ? NULL : b;
 }
 
 // The variable whose storage the frame address addr is in (0.45.21): t of
@@ -26123,6 +26138,14 @@ static int frame_gives_outside(const FrameGives* g) {
     return g->other || !(frame_gives_reads(g) || g->args);
 }
 
+// The call c may give back memory outside this frame (0.45.35): a call through
+// a function pointer, or one whose function, or builtin, may give back what is
+// not an argument (frame_gives_outside).
+static int frame_call_outside(FrameScan* fs, AstNode* c) {
+    FrameGives g = frame_call_gives(fs, c);
+    return frame_indirect(fs, c) || frame_gives_outside(&g);
+}
+
 static FrameSource frame_ints_source(FrameScan* fs, AstNode* e);
 static FrameSource frame_arg_source(FrameScan* fs, AstNode* e, FrameParamPart part);
 
@@ -26304,8 +26327,13 @@ static int frame_literal_var(FrameScan* fs, AstNode* lit);
 // 0.45.23 `&P { ... }` points into a variable of no name that holds what its
 // fields give (frame_literal_var). It may make variables of no name: one call
 // per use of e.
+static FrameFlow frame_flow_none(void) {
+    FrameFlow f = { NULL, NULL, -1, -1, -1, 0, NULL, EXIT_THROUGH_GLOBAL, 0, 0, 0, { NULL, -1 } };
+    return f;
+}
+
 static FrameFlow frame_flow(FrameScan* fs, AstNode* e) {
-    FrameFlow f = { NULL, NULL, -1, -1, -1, 0, NULL, 0, 0, 0, { NULL, -1 } };
+    FrameFlow f = frame_flow_none();
     FrameSource s = frame_derived_source(fs, e);
     AstNode* base = (s.addr || s.var >= 0) ? NULL : frame_step_base(fs, e);
     AstNode* lit = addressed_struct_literal(s.addr);
@@ -26324,6 +26352,16 @@ static FrameFlow frame_flow(FrameScan* fs, AstNode* e) {
         else if (r && r->name && (r->qual || frame_global(fs, r->name))) f.from = r->name;
     }
     f.opaque = f.addr ? (f.into < 0) : (f.src < 0 && !f.read && !f.from && !frame_plain(e));
+    if (!f.addr && !f.from) {
+        // A value a call gives back, a part of the struct it returns, or a read through what it gives
+        // back (0.45.36): where the call may give back memory outside the frame, so may this value,
+        // and a store through it outlives the frame (`let p = getp(); p.x = &y;`).
+        AstNode* c = place_base(e);
+        if (c && c->type == AST_CALL && c->name && frame_call_outside(fs, c)) {
+            f.from = c->name;
+            f.from_kind = EXIT_THROUGH_CALL;
+        }
+    }
     f.part_call = frame_call_struct(fs, strip_casts(e)) != NULL;
     if (f.part_call) f.part_ints = frame_call_ints(fs, strip_casts(e), 1);
     return f;
@@ -26434,7 +26472,7 @@ static void merge_frame_flow(FrameScan* fs, int v, FrameFlow f) {
     if (ints >= 0) frame_hold(&fs->vars[ints].any, part);
     if (f.from && !any->from) {
         any->from = f.from;
-        any->from_kind = EXIT_THROUGH_GLOBAL;
+        any->from_kind = f.from_kind;
     }
     if (f.into >= 0) add_frame_target(fs, v, f.into);
     if (f.opaque) fs->vars[v].to.unknown = 1;
@@ -26872,7 +26910,7 @@ static FrameVal frame_set_value(FrameScan* fs, int i) {
         if (s->flow.read) frame_read_value(fs, s->flow.reach, s->flow.ints, &val);
     } else if (s->flow.from) {
         val.from = s->flow.from;
-        val.from_kind = EXIT_THROUGH_GLOBAL;
+        val.from_kind = s->flow.from_kind;
     }
     fs->sets[i].val = val;
     fs->sets[i].known = 1;
@@ -27040,7 +27078,10 @@ static void frame_place_text(char* where, int len, FrameExitKind kind, const cha
     else
         snprintf(outlives, sizeof outlives, "which outlives the function, and another thread or an interrupt "
                  "function may read it at any time");
-    if (via)
+    if (via && kind == EXIT_THROUGH_CALL)
+        snprintf(where, len, "through '%s', which comes from what '%.*s' gives back, memory outside this frame, %s",
+                 via, (int)strcspn(root, "$"), root, outlives);
+    else if (via)
         snprintf(where, len, "through '%s', which comes from the %s '%s', %s", via, holder, root, outlives);
     else if (kind == EXIT_THROUGH_CALL)
         snprintf(where, len, "through the pointer that '%.*s' gives back, into memory outside this frame, %s",
@@ -27823,7 +27864,7 @@ static int check_frame_through(FrameScan* fs, AstNode* p, FrameGoing v, const Fr
     FrameExitKind kind;
     if (c) {
         FrameGives g = frame_call_gives(fs, c);
-        if (frame_indirect(fs, c) || frame_gives_outside(&g))
+        if (frame_call_outside(fs, c))
             return check_frame_exit(fs, v, EXIT_THROUGH_CALL, c->name, -1, call, sets);
         for (int j = 0; j < c->child_count && j < 64; j++) {
             if (frame_arg_part(g.args, j)) refused |= check_frame_through(fs, c->children[j], v, call, sets);
@@ -27971,7 +28012,7 @@ static void enter_frame_stmt(FrameScan* fs, AstNode* b, int i) {
 // literal there also sets v's parts, a store into v (FrameWrite) whose value
 // is read where its names are live, before v is.
 static void scan_frame(FrameScan* fs, AstNode* n, int in_loop) {
-    FrameFlow flow = { NULL, NULL, -1, -1, -1, 0, NULL, 0, 0, 0, { NULL, -1 } };
+    FrameFlow flow = frame_flow_none();
     FrameStored parts = { -1, -1, NULL, NULL };
     int mark = fs->nvars, depth = fs->pos.depth;
     int i;

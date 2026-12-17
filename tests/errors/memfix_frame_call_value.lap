@@ -1,0 +1,42 @@
+// The frame check (0.45.36, finding 122): a frame address stored through a pointer in a struct a call
+// returns by value (mk().p.x = &y, *mk().q = &y, mk().q[0] = &y, a field of a field, a call that gets
+// an argument, passed to a function that stores through it), or through a local that holds what such a
+// call gives back (let p = getp(); p.x = &y), where the call may give back memory outside the frame.
+// 0.45.35 compiled all of these: the struct a call returns was taken for a temporary of this frame
+// also past its pointers, and a local from a call was not followed out of the frame.
+struct T { x: *i64, k: i64 }
+struct S { p: *T, q: **i64, n: i64 }
+struct W { s: S }
+
+let gt: T;
+let gq: *i64;
+
+fn mk() -> S { let s: S; s.p = &gt; s.q = &gq; s.n = 0; return s; }
+fn mkw() -> W { let w: W; w.s = mk(); return w; }
+fn mkp(p: *T) -> S { let s: S; s.p = p; s.q = &gq; s.n = 0; return s; }
+fn getp() -> *T { return &gt; }
+fn keep(t: *T, v: *i64) { t.x = v; }
+
+fn through_temp(out: *T) {
+    let y: i64 = 1;
+    mk().p.x = &y;
+    *mk().q = &y;
+    mk().q[0] = &y;
+    mkw().s.p.x = &y;
+    mkp(out).p.x = &y;
+    keep(mk().p, &y);
+}
+
+fn through_local() {
+    let y: i64 = 1;
+    let p: *T = getp();
+    p.x = &y;
+    let s: S = mk();
+    s.p.x = &y;
+}
+
+fn main() -> i64 {
+    through_temp(&gt);
+    through_local();
+    return 0;
+}
