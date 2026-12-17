@@ -13081,6 +13081,20 @@ static AstNode element_place(AstNode* at, AstNode** ik) {
     return d;
 }
 
+// The field ok[0].name as a field expression at at's position, for a store into
+// it (`obj.name = v`). ok outlives the node.
+static AstNode field_place(AstNode* at, AstNode** ok, char* name) {
+    AstNode d;
+    memset(&d, 0, sizeof d);
+    d.type = AST_FIELD_ACCESS;
+    d.name = name;
+    d.line = at->line;
+    d.col = at->col;
+    d.children = ok;
+    d.child_count = 1;
+    return d;
+}
+
 static void gen_struct_assign(Codegen* cg, AstNode* dst, AstNode* src, int init);
 
 // []T is a pointer plus an i64 length. The check is hosted by default and
@@ -14360,6 +14374,8 @@ static int gen_field_addr(Codegen* cg, AstNode* obj, const char* field);
 // Helper: Generate address-of operator (&)
 typedef struct { int sz; int vol; int rec; char tn[160]; } PtrAcc;
 static int ptr_expr_access(Codegen* cg, AstNode* base, PtrAcc* a);
+static void gen_legacy_load(Codegen* cg, AstNode* p);
+static void gen_legacy_addr(Codegen* cg, AstNode* p);
 static void gen_ptr_expr_addr(Codegen* cg, AstNode* base, AstNode* index, const PtrAcc* a);
 static void diag_not_pointer(Codegen* cg, AstNode* at, AstNode* base, const char* what);
 static void gen_struct_literal_addr(Codegen* cg, AstNode* addr);
@@ -14399,12 +14415,15 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
         } else {
             // Global variable: take its static address
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, var->name);
-            if (gvar) {
+            if (gvar && legacy_bits()) {
+                gen_legacy_addr(cg, var);
+            } else if (gvar) {
                 emit(cg, "    lea rax, [%s]\n", gvar->name);
             } else if ((fn = find_func(cg, var->name))) {
                 // Address of a function, for an IDT gate or a syscall table.
                 check_fn_address(var, fn);
-                emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
+                if (legacy_bits()) emit(cg, "    mov eax, %s\n", target_nasm(cg, var));
+                else emit(cg, "    lea rax, [%s]\n", target_nasm(cg, var));
             } else if (is_data_name(cg, var->name)) {
                 // `data gdtr` is a label, not a `let`. bits 16/32 cannot `lea rax`.
                 if (legacy_bits()) emit(cg, "    mov eax, %s\n", target_nasm(cg, var));
@@ -14413,6 +14432,8 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
                 diag_error(var->line, var->col, "use of undeclared variable '%s'", var->name);
             }
         }
+    } else if (legacy_bits() && (var->type == AST_INDEX || var->type == AST_FIELD_ACCESS)) {
+        gen_legacy_addr(cg, var);
     } else if (var->type == AST_INDEX) {
         // &array[index] - compute address of element
         if (gen_slice_index(cg, var, 1)) return;
@@ -14701,6 +14722,10 @@ void gen_array_index(Codegen* cg, AstNode* n) {
         return;
     }
     check_indexable(cg, arr);
+    if (legacy_bits()) {
+        gen_legacy_load(cg, n);
+        return;
+    }
 
     // Handle field access indexing: lex.source[i], or e.name[i] for [T; N]
     if (arr->type == AST_FIELD_ACCESS) {
@@ -17296,12 +17321,254 @@ static void emit_acc_load(Codegen* cg, const char* mem, int size, int is_signed,
     else emit(cg, "    mov eax, [%s]%s\n", mem, m);
 }
 
+// ---- bits 16/32: memory with a name (0.45.36, finding 123) ----
+// A global, a field, an element and `*p` in a bits 16 or bits 32 function. Before, they were the
+// 64-bit code (`mov [gx], rax`, `lea rbx, [ga]`), which nasm refused.
+
+// How a value of type t is read and written there, where a register holds 4 bytes: 1, 2 and 4
+// bytes at their width. A pointer is 8 bytes in memory: its low 4, and a store zeroes the high 4,
+// so 64-bit code reads the same address. A scalar global (slot) is 8 bytes that 64-bit code reads
+// whole: its low 4, and a store writes the high 4 with the value's extension, as a 64-bit store
+// does. 0 for an 8-byte integer, which has no register here.
+enum { HIGH_NONE, HIGH_ZERO, HIGH_SIGN };
+typedef struct { int sz; int sg; int high; } LegacyAcc;
+
+static int legacy_access(VTy t, int slot, LegacyAcc* a) {
+    int bytes = t.kind == VK_PTR ? 8 : t.kind == VK_INT ? t.bits / 8 : 0;
+    a->sz = bytes;
+    a->sg = t.kind == VK_INT && t.sg;
+    a->high = HIGH_NONE;
+    if (t.kind == VK_PTR) {
+        a->sz = 4;
+        a->high = HIGH_ZERO;
+    } else if (bytes < 1 || bytes > 4) {
+        return 0;
+    } else if (slot) {
+        a->sz = 4;
+        a->high = a->sg ? HIGH_SIGN : HIGH_ZERO;
+    }
+    return 1;
+}
+
+static void refuse_legacy_wide(AstNode* at, VTy t, int store) {
+    diag_error(at->line, at->col, store
+               ? "cannot store a %s in bits %d: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function"
+               : "cannot read a %s in bits %d: a register holds 4 bytes here; use a 32-bit type, or read it in a 64-bit function",
+               t.disp[0] ? t.disp : "value", g_fn_bits);
+}
+
+// eax into mem, as legacy_access says.
+static void emit_legacy_store(Codegen* cg, const char* mem, const LegacyAcc* a, int line, int col) {
+    emit_acc_store(cg, mem, a->sz, line, col);
+    if (a->high == HIGH_ZERO) emit(cg, "    mov dword [%s+4], 0\n", mem);
+    else if (a->high == HIGH_SIGN) emit(cg, "    push eax\n    sar eax, 31\n    mov dword [%s+4], eax\n    pop eax\n", mem);
+}
+
+// The name n is the accumulator of bits 16/32: a naked parameter that lives in eax or ax, or that
+// register (eax, ax, al, ah) by name. NULL if not; else the register.
+static const char* acc_name(Codegen* cg, AstNode* n) {
+    Symbol* s;
+    const MachReg* mr;
+    if (!n || n->type != AST_IDENT || !n->name) return NULL;
+    s = symtab_lookup_symbol(cg->symtab, n->name);
+    if (s) return s->hwreg && (!strcmp(s->hwreg, "eax") || !strcmp(s->hwreg, "ax")) ? s->hwreg : NULL;
+    if (global_symtab_lookup(cg->global_symtab, n->name)) return NULL;
+    mr = mach_reg(n->name);
+    if (!mr || mr->seg) return NULL;
+    return (!strcmp(mr->name, "eax") || !strcmp(mr->name, "ax") || !strcmp(mr->name, "al") ||
+            !strcmp(mr->name, "ah")) ? mr->name : NULL;
+}
+
+// The first name in e that is the accumulator, or NULL.
+static AstNode* reads_acc(Codegen* cg, AstNode* e) {
+    if (!e) return NULL;
+    if (acc_name(cg, e)) return e;
+    for (int i = 0; i < e->child_count; i++) {
+        AstNode* hit = reads_acc(cg, e->children[i]);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+// A store through the address addr in bits 16/32 computes addr in eax before the value. A value
+// that reads the accumulator would read the address instead, unless addr is that name itself:
+// an error that says what to write.
+static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
+    AstNode* hit = reads_acc(cg, value);
+    const char* reg;
+    if (!hit || acc_name(cg, addr)) return 0;
+    reg = acc_name(cg, hit);
+    if (!strcmp(reg, hit->name))
+        diag_error(hit->line, hit->col, "this store writes the address into %s before it reads %s; "
+                   "copy %s to a local first: let t = %s;", reg, reg, reg, reg);
+    else
+        diag_error(hit->line, hit->col, "'%s' is in %s, which this store overwrites with the address before "
+                   "it reads the value; copy it to a local first: let t = %s;", hit->name, reg, hit->name);
+    return 1;
+}
+
+// A place in bits 16/32: its address is sym+off (a global, a field of a global struct, an element
+// of a global array) or the value of the pointer ptr plus off. slot: a scalar global.
+typedef struct { char sym[128]; AstNode* ptr; long long off; int slot; int vol; } LegacyPlace;
+
+static int legacy_addr(Codegen* cg, AstNode* p, LegacyPlace* lp);
+
+static GlobalVar* legacy_global(Codegen* cg, AstNode* id) {
+    if (!id || id->type != AST_IDENT || !id->name) return NULL;
+    if (!id->qual && symtab_lookup_symbol(cg->symtab, id->name)) return NULL;
+    return global_symtab_lookup(cg->global_symtab, id->name);
+}
+
+// The place starts at the value of the pointer ptr; a `*volatile T` keeps its mark.
+static int legacy_through(Codegen* cg, AstNode* ptr, LegacyPlace* lp) {
+    VTy t = expr_ty(cg, ptr);
+    lp->ptr = ptr;
+    lp->vol |= t.disp[0] == '*' && !strncmp(t.disp + 1, "volatile ", 9);
+    return 1;
+}
+
+// Where the address of a part of obj starts: obj's own address when it is a struct or an array in
+// memory, the value of obj when it is a pointer.
+static int legacy_base(Codegen* cg, AstNode* obj, LegacyPlace* lp) {
+    GlobalVar* g = legacy_global(cg, obj);
+    if (!array_field(cg, obj) && !(g && g->is_array) && expr_ty(cg, obj).kind == VK_PTR)
+        return legacy_through(cg, obj, lp);
+    return legacy_addr(cg, obj, lp);
+}
+
+// A constant index of an array of known length is in range (const_index_ok's error if not).
+static int legacy_index_ok(Codegen* cg, AstNode* base, AstNode* ix) {
+    int is_const;
+    StructField* f = array_field(cg, base);
+    GlobalVar* g = legacy_global(cg, base);
+    if (f) return const_index_ok(base, f->type_name, f->array_len, ix, &is_const);
+    if (g && g->is_array) return const_index_ok(base, g->elem_type, g->array_count, ix, &is_const);
+    return 1;
+}
+
+// 1: lp is p's address. 0: p is not a place this resolves. -1: refused here, with the message.
+static int legacy_addr(Codegen* cg, AstNode* p, LegacyPlace* lp) {
+    if (p->type == AST_IDENT) {
+        GlobalVar* g = legacy_global(cg, p);
+        if (!g) return 0;
+        snprintf(lp->sym, sizeof lp->sym, "%s", g->name);
+        lp->slot = !g->is_array && !g->is_pointer;
+        lp->vol = g->is_volatile;
+        return 1;
+    }
+    if (p->type == AST_FIELD_ACCESS && p->child_count == 1) {
+        char* rec = obj_record_type(cg, p->children[0]);
+        StructField* f = rec ? typetab_field(cg->types, rec, p->name) : NULL;
+        int r = f ? legacy_base(cg, p->children[0], lp) : 0;
+        if (r <= 0) return r;
+        lp->off += f->offset;
+        lp->slot = 0;
+        lp->vol |= f->is_volatile;
+        return 1;
+    }
+    if (p->type == AST_INDEX && p->child_count == 2) {
+        AstNode* ix = p->children[1];
+        AstNode* stop = ix;
+        long long k = 0;
+        VTy et = expr_ty(cg, p);
+        int es = et.kind == VK_PTR ? 8 : known_type_size(cg, et.disp, 0);
+        int r;
+        if (const_eval(ix, &k, &stop) != 1) {
+            diag_error(ix->line, ix->col, "an element at a variable index is not available in bits %d; "
+                       "use a constant index, or write the element with asm", g_fn_bits);
+            return -1;
+        }
+        if (!legacy_index_ok(cg, p->children[0], ix)) return -1;
+        r = es > 0 ? legacy_base(cg, p->children[0], lp) : 0;
+        if (r <= 0) return r;
+        lp->off += k * es;
+        lp->slot = 0;
+        return 1;
+    }
+    if (p->type == AST_DEREF && p->child_count == 1) return legacy_through(cg, p->children[0], lp);
+    return 0;
+}
+
+// legacy_addr, with the message when it does not resolve p.
+static int legacy_place(Codegen* cg, AstNode* p, LegacyPlace* lp) {
+    int r;
+    memset(lp, 0, sizeof *lp);
+    r = legacy_addr(cg, p, lp);
+    if (!r) diag_error(p->line, p->col, "this memory is not reachable in bits %d; use a global, a field, "
+                       "an element at a constant index or *p, or asm", g_fn_bits);
+    return r > 0;
+}
+
+// The operand of lp once its pointer, if any, is in reg.
+static void legacy_operand(const LegacyPlace* lp, const char* reg, char* mem, int n) {
+    mem_base_disp(mem, n, lp->ptr ? reg : lp->sym, (int)lp->off);
+}
+
+// The address of the place p in eax: `&p`, and an array or a struct used as a value.
+static void gen_legacy_addr(Codegen* cg, AstNode* p) {
+    LegacyPlace lp;
+    char mem[160];
+    if (!legacy_place(cg, p, &lp)) return;
+    if (lp.ptr) gen_expr(cg, lp.ptr);
+    legacy_operand(&lp, "eax", mem, sizeof mem);
+    if (!lp.ptr) emit(cg, "    mov eax, %s\n", mem);
+    else if (lp.off) emit(cg, "    lea eax, [%s]\n", mem);
+}
+
+// The place p as a value in eax.
+static void gen_legacy_load(Codegen* cg, AstNode* p) {
+    LegacyPlace lp;
+    LegacyAcc a;
+    char mem[160];
+    VTy t = expr_ty(cg, p);
+    GlobalVar* g = legacy_global(cg, p);
+    if (t.kind == VK_STRUCT || (g && g->is_array)) {
+        gen_legacy_addr(cg, p);
+        return;
+    }
+    if (!legacy_place(cg, p, &lp)) return;
+    if (!legacy_access(t, lp.slot, &a)) {
+        refuse_legacy_wide(p, t, 0);
+        return;
+    }
+    if (lp.ptr) gen_expr(cg, lp.ptr);
+    legacy_operand(&lp, "eax", mem, sizeof mem);
+    emit_acc_load(cg, mem, a.sz, a.sg, lp.vol, p->line, p->col);
+}
+
+// place = value. The pointer the place goes through first, then the value, as `*e = v` orders them
+// in these modes: the first parameter lives in eax, the accumulator, which the value overwrites.
+// ebx, a naked lvalue, is kept.
+static void gen_legacy_store(Codegen* cg, AstNode* place, AstNode* value) {
+    LegacyPlace lp;
+    LegacyAcc a;
+    char mem[160];
+    VTy t = expr_ty(cg, place);
+    if (!legacy_place(cg, place, &lp)) return;
+    if (!legacy_access(t, lp.slot, &a)) {
+        refuse_legacy_wide(place, t, 1);
+        return;
+    }
+    if (lp.ptr && legacy_acc_clash(cg, lp.ptr, value)) return;
+    if (lp.ptr) {
+        gen_expr(cg, lp.ptr);
+        emit(cg, "    push ebx\n    push eax\n");
+    }
+    gen_expr(cg, (t.kind == VK_INT && !lp.slot) ? peel_store_cast(value, t.bits) : value);
+    if (lp.slot) emit_store_trunc(cg, t.disp, value);
+    if (lp.ptr) emit(cg, "    pop ebx\n");
+    legacy_operand(&lp, "ebx", mem, sizeof mem);
+    emit_legacy_store(cg, mem, &a, place->line, place->col);
+    if (lp.ptr) emit(cg, "    pop ebx\n");
+}
+
 // Width, sign and volatile mark of the load `*addr` (0.45.14): the pointee's,
 // as for an element, whatever gives the pointer (a name, `p + k`, a call, a
 // cast, `*pp`). A pointer, a 64-bit pointee, a struct and an address with no
 // pointer type (an integer, a register) read 8 bytes; a volatile struct reads
-// its size, up to 8. In bits 16/32 a register holds 4 bytes, the widest load,
-// except through a cast to an 8-byte pointee, which emit_acc_load refuses.
+// its size, up to 8. In bits 16/32 a typed pointer is gen_legacy_load's; an
+// address with no pointer type reads 4 bytes, the widest load there, and a
+// cast to an 8-byte pointee is emit_acc_load's error.
 static void deref_width(Codegen* cg, AstNode* addr, int* sz, int* sg, int* vol) {
     PtrAcc a;
     int cast_sz = 0;
@@ -17323,7 +17590,13 @@ static void gen_deref_load(Codegen* cg, AstNode* n) {
     int sz, sg, vol;
     char mem[80];
     long long wide_v = 0;
-    int wide = abs_addr_wide(addr, &wide_v);
+    int wide;
+    PtrAcc pa;
+    if (legacy_bits() && addr->type != AST_CAST && ptr_expr_access(cg, addr, &pa)) {
+        gen_legacy_load(cg, n);
+        return;
+    }
+    wide = abs_addr_wide(addr, &wide_v);
     deref_width(cg, addr, &sz, &sg, &vol);
     if (wide < 0) {
         emit(cg, "    xor rax, rax\n");
@@ -17370,6 +17643,10 @@ static void gen_mem_store(Codegen* cg, AstNode* n) {
             mvol = pa.vol;
             widen_to_dest(cg, val, pa.tn);
             if (val) check_types(val, "", ty_from_spelled(cg, pa.tn), expr_ty(cg, val));
+            if (legacy_bits() && val) {
+                gen_legacy_store(cg, deref, val);
+                return;
+            }
         }
     }
     char mem[80];
@@ -17401,6 +17678,7 @@ static void gen_mem_store(Codegen* cg, AstNode* n) {
         }
         return;
     }
+    if (legacy_bits() && val && legacy_acc_clash(cg, addr, val)) return;
     if (addr) gen_expr(cg, addr);
     if (legacy_bits()) {
         // ebx is a naked lvalue. The address uses it only for the store.
@@ -18686,7 +18964,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     emit(cg, "    xor rax, rax\n");
                     return;
                 }
-                if (gvar->is_array) {
+                if (legacy_bits()) {
+                    gen_legacy_load(cg, n);
+                } else if (gvar->is_array) {
                     emit(cg, "    lea rax, [%s]\n", gvar->name);
                 } else if (gvar->is_volatile) {
                     // Volatile: this load must stay a memory operand. Do not
@@ -18818,6 +19098,15 @@ void gen_expr(Codegen* cg, AstNode* n) {
             if (refuse_built_struct(cg, &dst, NULL, n->children[0], 0)) return;
         }
         widen_assign(cg, n);
+        if (legacy_bits() && n->name) {
+            AstNode dst = assigned_name(n);
+            dst.qual = n->qual;
+            if (legacy_global(cg, &dst)) {
+                check_assign_types(cg, n);
+                gen_legacy_store(cg, &dst, n->children[0]);
+                return;
+            }
+        }
         if (!assign_dest_narrow(cg, n) &&
             (assign_direct(cg, n) || assign_index(cg, n))) {
             Symbol* sym = n->name ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
@@ -19113,6 +19402,10 @@ void gen_expr(Codegen* cg, AstNode* n) {
             emit(cg, "    xor rax, rax\n");
             return;
         }
+        if (legacy_bits()) {
+            gen_legacy_load(cg, n);
+            return;
+        }
 
         if (try_ptr_field_load(cg, obj, field_name)) return;
 
@@ -19260,7 +19553,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
         AstNode* arr = n->children[0];
         AstNode* index_expr = n->children[1];
         AstNode* value_expr = n->children[2];
-        if (arr && arr->type == AST_FIELD_ACCESS &&
+        if (arr && arr->type == AST_FIELD_ACCESS && !legacy_bits() &&
             gen_embedded_array(cg, arr, index_expr, value_expr))
             return;
         check_indexable(cg, arr);
@@ -19275,6 +19568,11 @@ void gen_expr(Codegen* cg, AstNode* n) {
             AstNode idx = element_place(n, ik);
             if (struct_value_type(cg, &idx)) {
                 gen_struct_assign(cg, &idx, value_expr, 0);
+                return;
+            }
+            if (legacy_bits()) {
+                check_types(value_expr, "", expr_ty(cg, &idx), expr_ty(cg, value_expr));
+                gen_legacy_store(cg, &idx, value_expr);
                 return;
             }
         }
@@ -19576,17 +19874,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
             return;
         }
         {
-            AstNode fld;
-            AstNode* fk[1];
+            AstNode* fk[1] = {obj};
+            AstNode fld = field_place(n, fk, field_name);
             StructField* tf;
-            memset(&fld, 0, sizeof fld);
-            fld.type = AST_FIELD_ACCESS;
-            fld.name = field_name;
-            fld.line = n->line;
-            fld.col = n->col;
-            fk[0] = obj;
-            fld.children = fk;
-            fld.child_count = 1;
             if (whole_array_field(cg, &fld, 1)) return;
             tf = access_field(cg, &fld);
             if (tf && tf->is_slice) {
@@ -19624,20 +19914,12 @@ void gen_expr(Codegen* cg, AstNode* n) {
             EnumType* ee = (ft && ft[0] != '*') ? enum_lookup(ft) : NULL;
             if (ee) {
                 EnumLoc loc;
-                AstNode fld;
-                AstNode* fk[1];
+                AstNode* fk[1] = {obj};
+                AstNode fld = field_place(n, fk, field_name);
                 if (legacy_bits() || (g_fn_flags & AF_NAKED)) {
                     diag_error(n->line, n->col, "an enum is a 64-bit value");
                     return;
                 }
-                memset(&fld, 0, sizeof fld);
-                fld.type = AST_FIELD_ACCESS;
-                fld.name = field_name;
-                fld.line = n->line;
-                fld.col = n->col;
-                fk[0] = obj;
-                fld.children = fk;
-                fld.child_count = 1;
                 if (!enum_loc_of(cg, &fld, &loc, NULL)) {
                     diag_error(n->line, n->col, "cannot take the address of field '%s'", field_name);
                     return;
@@ -19649,19 +19931,17 @@ void gen_expr(Codegen* cg, AstNode* n) {
             if (ft && (ft[0] == '*' || !is_record(cg, ft)))
                 check_types(value_expr, "", ty_from_spelled(cg, ft), expr_ty(cg, value_expr));
             if (ft && ft[0] != '*' && is_record(cg, ft)) {
-                AstNode fld;
-                AstNode* fk[1];
-                memset(&fld, 0, sizeof(fld));
-                fld.type = AST_FIELD_ACCESS;
-                fld.name = field_name;
-                fld.line = n->line;
-                fld.col = n->col;
-                fk[0] = obj;
-                fld.children = fk;
-                fld.child_count = 1;
+                AstNode* fk[1] = {obj};
+                AstNode fld = field_place(n, fk, field_name);
                 gen_struct_assign(cg, &fld, value_expr, 0);
                 return;
             }
+        }
+        if (legacy_bits()) {
+            AstNode* fk[1] = {obj};
+            AstNode fld = field_place(n, fk, field_name);
+            gen_legacy_store(cg, &fld, value_expr);
+            return;
         }
 
         // x.items[i].f = v and f()[i].f = v, a slice of structs that has no name

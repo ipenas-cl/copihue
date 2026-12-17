@@ -1,0 +1,131 @@
+default abs
+section .data
+section .bss
+g8: resq 1
+gi32: resq 1
+gp: resq 1
+rec: resb 16
+ga: resw 4
+gps: resq 1
+section .text
+bits 32
+stores:
+    movzx eax, al
+    mov [__loc_stores_0], eax
+    mov eax, [__loc_stores_0]
+    movzx eax, al
+    mov dword [g8], eax
+    mov dword [g8+4], 0
+    mov eax, 5
+    neg eax
+    mov dword [gi32], eax
+    push eax
+    sar eax, 31
+    mov dword [gi32+4], eax
+    pop eax
+    mov eax, ga+2
+    mov dword [gp], eax
+    mov dword [gp+4], 0
+    mov eax, 4660
+    mov word [rec+2], ax
+    mov eax, [gp]
+    mov dword [rec+8], eax
+    mov dword [rec+8+4], 0
+    mov eax, 7
+    mov word [ga+4], ax
+    mov eax, [gps]
+    push ebx
+    push eax
+    mov eax, 9
+    pop ebx
+    mov dword [ebx+4], eax
+    pop ebx
+    mov eax, ecx
+    push ebx
+    push eax
+    mov eax, [__loc_stores_0]
+    pop ebx
+    mov byte [ebx], al
+    pop ebx
+    ret
+__loc_stores_0: dd 0
+bits 64
+bits 32
+reads:
+    mov eax, [g8]
+    push ebx
+    push eax
+    push edx
+    mov eax, [gi32]
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
+    push ebx
+    push eax
+    push edx
+    movzx eax, word [rec+2]
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
+    push ebx
+    push eax
+    push edx
+    movzx eax, word [ga+4]
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
+    push ebx
+    push eax
+    push edx
+    mov eax, [gps]
+    mov eax, [eax+4]
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
+    push ebx
+    push eax
+    push edx
+    mov eax, [eax+4]
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
+    push ebx
+    push eax
+    push edx
+    mov eax, [gp]
+    movzx eax, byte [eax]
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
+    ret
+    ret
+bits 64
+bits 16
+store16:
+    movzx eax, ax
+    mov word [ga+6], ax
+    mov eax, 65538
+    mov dword [rec+4], eax
+    ret
+bits 64
+bits 32
+addrs:
+    mov eax, rec
+    mov dword [gps], eax
+    mov dword [gps+4], 0
+    mov eax, ga+6
+    ret
+    ret
+bits 64

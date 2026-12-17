@@ -154,6 +154,10 @@
 #    tests/memfix/kernel_store_width.lap (0.45.36, with and without --checked) stores through a typed
 #    pointer that is not a bare name (*(q + 1), *h.p, *ps[1], **pp, a volatile u8, u16, i16, u32):
 #    the pointee's width, its neighbours keep 170. 0.45.35 stored 8 bytes there.
+#    tests/memfix/kernel_bits32_place.lap (0.45.36, with and without --checked) stores and reads, in
+#    bits 32 functions called before long mode, scalar globals (their whole 8-byte slot), fields,
+#    an element and memory through pointers; kmain checks them in 64-bit code. 0.45.35 emitted
+#    64-bit registers there, which nasm refused.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -410,7 +414,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_struct_store_expr.lap -O0" "kernel_struct_store_expr.lap -O2" \
               "kernel_struct_store_expr.lap -O0 --checked" "kernel_struct_store_expr.lap -O2 --checked" \
               "kernel_store_width.lap -O0" "kernel_store_width.lap -O2" \
-              "kernel_store_width.lap -O0 --checked" "kernel_store_width.lap -O2 --checked"; do
+              "kernel_store_width.lap -O0 --checked" "kernel_store_width.lap -O2 --checked" \
+              "kernel_bits32_place.lap -O0" "kernel_bits32_place.lap -O2" \
+              "kernel_bits32_place.lap -O0 --checked" "kernel_bits32_place.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
