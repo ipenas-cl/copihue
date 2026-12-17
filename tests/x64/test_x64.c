@@ -9,14 +9,15 @@
 // must be equal. Symbols are renamed symN so that nasm sees them as extern.
 // Exit status 1 when an instruction the encoder claims to cover differs, or
 // nasm rejects the batch. Instructions the encoder does not cover are counted,
-// not failed.
+// not failed. With nasm 3 a register-register movsxd goes to nasm as its 2.x
+// bytes (nasmfix.h), as in test_asm, test_elf and test_obj.
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../compiler/native/x64.h"
+#include "nasmfix.h"
 
 #define MARK 0x7A3C91E5D2B84F06ULL
 
@@ -265,6 +266,7 @@ static int run_reject(const char* work, const char* path) {
 int main(int argc, char** argv) {
     if (argc < 3) { fprintf(stderr, "usage: test_x64 WORKDIR corpus|vectors|branches|reject [FILE...]\n"); return 2; }
     const char* work = argv[1]; const char* mode = argv[2];
+    detect_nasm();
     if (!strcmp(mode, "reject")) return argc > 3 ? run_reject(work, argv[3]) : 2;
     if (!strcmp(mode, "corpus") || !strcmp(mode, "vectors")) {
         for (int i = 3; i < argc; i++) if (!load_asm(argv[i])) return 2;
@@ -296,8 +298,12 @@ int main(int argc, char** argv) {
     fprintf(f, "bits 64\n");
     for (int i = 0; i < nsyms; i++) fprintf(f, "extern sym%d\n", i);
     fprintf(f, "section .text\n");
-    for (size_t i = 0; i < nitems; i++)
-        if (items[i].enc_ok) fprintf(f, "%s\ndq 0x%llX\n", items[i].text, (unsigned long long)MARK);
+    for (size_t i = 0; i < nitems; i++) {
+        char line[512];
+        if (!items[i].enc_ok) continue;
+        for_nasm(items[i].text, line, sizeof line);
+        fprintf(f, "%sdq 0x%llX\n", line, (unsigned long long)MARK);
+    }
     fclose(f);
     snprintf(cmd, sizeof cmd, "nasm -f elf64 -w-all '%s' -o '%s' 2>'%s'", asmp, objp, errp);
     if (system(cmd) != 0 || !read_obj(objp)) {
