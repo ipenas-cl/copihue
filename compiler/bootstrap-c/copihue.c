@@ -24759,16 +24759,33 @@ static AstNode* hoist_str_cmp(AstNode* n, AstNode** stmts, int* ns, char** names
     return n;
 }
 
-static void lower_str_block(AstNode* block, char** names, int* nn);
+// The str names in scope while lower_str walks a function: its parameters
+// and the `let`s of the blocks around. As many as the function has (0.45.33;
+// before, 128, and `==` on the 129th was refused as a slice that is not a
+// scalar: DESIGN_SECURITY §2.7 point 6).
+typedef struct {
+    char** v;
+    int n, cap;
+} StrNames;
 
-static void lower_str_walk(AstNode* n, char** names, int* nn) {
+static void str_names_push(StrNames* s, char* name) {
+    if (s->n == s->cap) {
+        s->cap = s->cap ? 2 * s->cap : 32;
+        s->v = safe_realloc(s->v, sizeof *s->v * (size_t)s->cap);
+    }
+    s->v[s->n++] = name;
+}
+
+static void lower_str_block(AstNode* block, StrNames* s);
+
+static void lower_str_walk(AstNode* n, StrNames* s) {
     int i;
     if (!n) return;
     if (n->type == AST_BLOCK) {
-        lower_str_block(n, names, nn);
+        lower_str_block(n, s);
         return;
     }
-    for (i = 0; i < n->child_count; i++) lower_str_walk(n->children[i], names, nn);
+    for (i = 0; i < n->child_count; i++) lower_str_walk(n->children[i], s);
 }
 
 static int try_lower_str_stmt(AstNode* block, int idx, char** names, int nn) {
@@ -24800,40 +24817,40 @@ static int try_lower_str_stmt(AstNode* block, int idx, char** names, int nn) {
     return 0;
 }
 
-static void lower_str_block(AstNode* block, char** names, int* nn) {
+static void lower_str_block(AstNode* block, StrNames* s) {
     int saved, i;
     if (!block || block->type != AST_BLOCK) return;
-    saved = *nn;
+    saved = s->n;
     for (i = 0; i < block->child_count; i++) {
-        int nnew = try_lower_str_stmt(block, i, names, *nn);
+        int nnew = try_lower_str_stmt(block, i, s->v, s->n);
         AstNode* st;
         if (nnew > 0) {
             i += nnew - 1;
             continue;
         }
         st = block->children[i];
-        lower_str_walk(st, names, nn);
-        if (str_u8_let(st) && *nn < 128) names[(*nn)++] = st->name;
+        lower_str_walk(st, s);
+        if (str_u8_let(st)) str_names_push(s, st->name);
     }
-    *nn = saved;
+    s->n = saved;
 }
 
 static void lower_str(AstNode* fn) {
-    char* names[128];
-    int nn = 0;
+    StrNames s = { 0 };
     int i, pc;
     AstNode* body;
     g_str_seq = 0;
     if (!fn || fn->child_count < 1) return;
     pc = fn->child_count - 1;
-    for (i = 0; i < pc && nn < 128; i++) {
+    for (i = 0; i < pc; i++) {
         AstNode* p = fn->children[i];
         if (p && p->name && p->struct_type && !strcmp(p->struct_type, "__slice__") &&
             p->value && !strcmp(p->value, "u8"))
-            names[nn++] = p->name;
+            str_names_push(&s, p->name);
     }
     body = fn->children[pc];
-    if (body && body->type == AST_BLOCK) lower_str_block(body, names, &nn);
+    if (body && body->type == AST_BLOCK) lower_str_block(body, &s);
+    free(s.v);
 }
 
 // The literal of `&P { ... }`; NULL for anything else.
