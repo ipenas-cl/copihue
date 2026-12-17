@@ -1,0 +1,17 @@
+// malloc gives -1 when mmap fails (0.45.32, DESIGN_SECURITY §2.7 point 1). The raw Linux call returns
+// -errno (-12 for ENOMEM), not -1; 0.45.31 compared with -1 only, wrote the size header to the address
+// -12 and the program died with SIGSEGV. 2^62 bytes is more than a process can map. A small block
+// still works and free gives 0. Each value on its line.
+fn main() -> i32 {
+    let big: i64 = 4611686018427387904;
+    let p: i64 = malloc(big);
+    print_int(p);
+    println("");
+    let q: *i64 = malloc(16);
+    *q = 7;
+    print_int(*q);
+    println("");
+    print_int(free(q));
+    println("");
+    return 0;
+}

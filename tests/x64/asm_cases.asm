@@ -2577,3 +2577,27 @@ element_loops:
 F equ 144
 section .data
 str_1: db 120
+;---
+; nasm 2: a forward [rel L] is one byte longer in nasm 2.16's first pass: L is unknown there, so it has
+; no segment and nasm drops rel (absolute disp32 with a SIB byte; 8 bytes for the lea, 9 for the cmp).
+; Both forward jumps are measured in pass 2 against that layout and go long: jz sees 128 (7 + 1 + 120);
+; jnz, measured from 4 bytes further on (jz is long now), sees six such instructions and 84 bytes (130).
+; With 7 bytes in pass 1 both would be short (127 each). nasm 3.02 keeps 7 bytes there.
+section .text
+global _start
+_start:
+    jz .a
+    lea rsi, [rel msg]
+    times 120 db 0x90
+.a: jnz .b
+    lea rsi, [rel msg]
+    lea rdi, [rel msg]
+    mov rax, [rel cnt]
+    cmp qword [rel cnt], 0
+    lea rsi, [rel msg+8]
+    lea rdi, [rel msg]
+    times 84 db 0x90
+.b: ret
+section .data
+msg: db 1
+cnt: dq 0

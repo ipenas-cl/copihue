@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.31"
+#define LANG_VERSION  "0.45.32"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -10811,14 +10811,19 @@ static void place_text(AstNode* n, char* buf, int len);
 // call returns (R3): a local, since 0.45.29 a field of a struct local (h.e),
 // and since 0.45.30 a field down a chain of fields and elements in the frame
 // (h.s.e, a[i].e), and since 0.45.31 one down a chain from a local pointer
-// that stands for a struct local (p.e with `let p: *H = &h;`, kept_alias).
-// at is that statement; live is kept_value_read's answer.
+// that stands for a struct local (p.e with `let p: *H = &h;`), since 0.45.32
+// also one copied from another (`let q = p;`), and the struct a pointer
+// parameter points to (kept_aliases). at is that statement; live is
+// kept_value_read's answer.
+#define KEPT_VIA 8
 typedef struct {
-    const char* name;    // the local
-    AstNode* part;       // the field written, a chain from the local or from via; NULL: the local itself
+    const char* name;    // the local, or a pointer parameter whose struct is the place (outside)
+    AstNode* part;       // the field written, a chain from the local or from a pointer of via; NULL: the local itself
     AstNode* at;
     int live;            // its value may be read before it is written again or out of scope
-    AstNode* via;        // the `let p = &name;` whose p stands for the local (kept_alias); NULL for none
+    AstNode* via[KEPT_VIA];  // the `let` of each local pointer that stands for name (kept_aliases)
+    int nvia;
+    int outside;         // the place is the caller's: read after the return, and maybe by any call or other pointer
 } KeptPlace;
 
 // Whether the kept place is live where a `break` and a `continue` go.
@@ -10834,9 +10839,19 @@ static int ast_contains(AstNode* n, AstType t) {
     return 0;
 }
 
-// s names the kept local, or the pointer that stands for it (KeptPlace.via).
+// n is the `let` of a pointer that stands for the kept local (KeptPlace.via).
+static int is_via_let(AstNode* n, const KeptPlace* k) {
+    for (int i = 0; i < k->nvia; i++)
+        if (n == k->via[i]) return 1;
+    return 0;
+}
+
+// s names the kept local, or a pointer that stands for it (KeptPlace.via).
 static int kept_name(const char* s, const KeptPlace* k) {
-    return s && (!strcmp(s, k->name) || (k->via && !strcmp(s, k->via->name)));
+    if (!s) return 0;
+    for (int i = 0; i < k->nvia; i++)
+        if (!strcmp(s, k->via[i]->name)) return 1;
+    return !strcmp(s, k->name);
 }
 
 static int is_kept_name(AstNode* n, const KeptPlace* k) {
@@ -10902,6 +10917,24 @@ static int part_read(AstNode* n, int depth, const KeptPlace* k) {
 }
 
 static int kept_read_in(AstNode* n, const KeptPlace* k);
+static int fn_name_decls(AstNode* fn, const char* name);
+
+// For a place the caller owns (KeptPlace.outside), 1 if n may read it other
+// than by the place's own names: a call (the callee may reach the caller's
+// struct), `*x`, a field or an element of anything else (a pointer may point
+// there; also of a struct local, which only makes this larger than needed), or
+// a name this function does not declare (a global; not an enum variant).
+static int reads_beyond_frame(AstNode* n) {
+    switch (n->type) {
+    case AST_CALL: case AST_DEREF: case AST_FIELD_ACCESS: case AST_INDEX:
+        return 1;
+    case AST_IDENT:
+        if (n->qual) return !enum_lookup(n->qual);
+        return n->name && fn_name_decls(g_cur_fn, n->name) == 0;
+    default:
+        return 0;
+    }
+}
 
 // 1 if an index along the chain n reads the kept place (a[r.k].e).
 static int part_index_reads(AstNode* n, const KeptPlace* k) {
@@ -10915,18 +10948,22 @@ static int part_index_reads(AstNode* n, const KeptPlace* k) {
 // name`, the target of `name.f = e` and of `x.f = e` down a chain from it, a
 // match arm that binds the name, and, for a part, a chain from the local that
 // names other storage (h.x, h.s.k, a[1].e for a[0].e). A shadowing `let`
-// counts as a read, so this never finds too few. A chain from the pointer
-// that stands for the local (KeptPlace.via) is one from the local, and the
-// `let` of that pointer only takes the address.
+// counts as a read, so this never finds too few. A chain from a pointer that
+// stands for the local (KeptPlace.via) is one from the local, and the `let`
+// of that pointer only takes the address or copies it. For a place the caller
+// owns (outside), a chain of more than one step from it may go through a
+// pointer field back to the place, and reads_beyond_frame counts too.
 static int kept_read_in(AstNode* n, const KeptPlace* k) {
     int i, depth;
     AstNode* root;
-    if (!n || n == k->via) return 0;
+    if (!n || is_via_let(n, k)) return 0;
     if (n->type == AST_MATCH_ARM && arm_hides_kept(n, k)) return 0;
     if (n->type == AST_FIELD_ASSIGN && n->child_count == 2 && is_kept_name(part_root(n->children[0], &depth), k))
         return part_index_reads(n->children[0], k) || kept_read_in(n->children[1], k);
     root = k->part ? part_root(n, &depth) : NULL;
-    if (is_kept_name(root, k)) return part_read(n, depth, k) || part_index_reads(n, k);
+    if (is_kept_name(root, k))
+        return (k->outside && depth > 1) || part_read(n, depth, k) || part_index_reads(n, k);
+    if (k->outside && reads_beyond_frame(n)) return 1;
     if (n->type != AST_ASSIGN && n->type != AST_LET && kept_name(n->name, k)) return 1;
     for (i = 0; i < n->child_count; i++)
         if (kept_read_in(n->children[i], k)) return 1;
@@ -10934,14 +10971,16 @@ static int kept_read_in(AstNode* n, const KeptPlace* k) {
 }
 
 // 1 if n takes the address of the kept local or of a part of it (also
-// through the pointer that stands for it, `&p.e`): a pointer may then read it
+// through a pointer that stands for it, `&p.e`): a pointer may then read it
 // anywhere after, so its stores are not followed. The `let p = &h;` that
-// makes that pointer (KeptPlace.via) is followed instead.
+// makes such a pointer (KeptPlace.via) is followed instead.
 static int kept_address_taken(AstNode* n, const KeptPlace* k) {
     int i;
-    if (!n || n == k->via) return 0;
+    if (!n || is_via_let(n, k)) return 0;
     if (n->type == AST_ADDR_OF) {
-        KeptPlace whole = { k->name, NULL, NULL, 0, k->via };
+        KeptPlace whole = *k;
+        whole.part = NULL;
+        whole.outside = 0;
         return kept_read_in(n, &whole);
     }
     for (i = 0; i < n->child_count; i++)
@@ -10955,7 +10994,7 @@ static int name_decls(AstNode* n, const char* name) {
     if (!n) return 0;
     if (n->type == AST_LET && n->name && !strcmp(n->name, name)) count++;
     if (n->type == AST_MATCH_ARM) {
-        KeptPlace binding = { name, NULL, NULL, 0, NULL };
+        KeptPlace binding = { .name = name };
         count += arm_hides_kept(n, &binding);
     }
     for (i = 0; i < n->child_count; i++) count += name_decls(n->children[i], name);
@@ -10981,38 +11020,114 @@ static AstNode* find_let(AstNode* n, const char* name) {
 }
 
 // 1 if every use of the pointer name under n starts a chain of fields (p.e,
-// p.s.e, `p.e = v`): no `p` alone, `*p`, `p[i]`, `p + k`, `p = e`, a call or
+// p.s.e, `p.e = v`), outside the `let`s of k's pointers (one of them may copy
+// it: `let q = p;`): no `p` alone, `*p`, `p[i]`, `p + k`, `p = e`, a call or
 // another `let p` that could copy, move or keep it.
-static int fields_only(AstNode* n, const char* name, AstNode* let) {
+static int fields_only(AstNode* n, const char* name, const KeptPlace* k) {
     int field = n && (n->type == AST_FIELD_ACCESS || n->type == AST_FIELD_ASSIGN);
     AstNode* base = field && n->child_count >= 1 ? n->children[0] : NULL;
-    if (!n || n == let) return 1;
+    if (!n || is_via_let(n, k)) return 1;
     if (base && base->type == AST_IDENT && base->name && !strcmp(base->name, name))
-        return n->child_count < 2 || fields_only(n->children[1], name, let);
+        return n->child_count < 2 || fields_only(n->children[1], name, k);
     if (!field && n->name && !strcmp(n->name, name)) return 0;
     for (int i = 0; i < n->child_count; i++)
-        if (!fields_only(n->children[i], name, let)) return 0;
+        if (!fields_only(n->children[i], name, k)) return 0;
     return 1;
 }
 
-// R3 through a local pointer (0.45.31): the `let p: *H = &h;` whose p stands
-// for the struct local h, so that `p.e = f();` is a store into h.e, or NULL.
-// Only where nothing else can reach h through p: p and h are each declared
-// once in fn (no shadowing to tell apart), p is `&h` itself (not a cast to
-// another type), and every other use of p starts a chain of fields
-// (fields_only). Any other `&h` makes the check give up (kept_address_taken),
-// as before.
-static AstNode* kept_alias(AstNode* fn, AstNode* root) {
-    AstNode* let;
-    AstNode* addr;
-    if (!fn || fn->child_count < 1 || !root || root->type != AST_IDENT || root->qual || !root->name) return NULL;
-    let = find_let(fn->children[fn->child_count - 1], root->name);
-    if (!let || let->child_count < 1 || fn_name_decls(fn, root->name) != 1) return NULL;
-    addr = let->children[0];
-    if (!addr || addr->type != AST_ADDR_OF || addr->child_count != 1 || addr->children[0]->type != AST_IDENT ||
-        addr->children[0]->qual || !addr->children[0]->name || fn_name_decls(fn, addr->children[0]->name) != 1)
-        return NULL;
-    return fields_only(fn->children[fn->child_count - 1], root->name, let) ? let : NULL;
+// The `let` or the parameter that declares name, when fn declares it once;
+// NULL otherwise.
+static AstNode* sole_decl(AstNode* fn, const char* name) {
+    if (!name || fn_name_decls(fn, name) != 1) return NULL;
+    for (int i = 0; i + 1 < fn->child_count; i++)
+        if (fn->children[i] && fn->children[i]->name && !strcmp(fn->children[i]->name, name)) return fn->children[i];
+    return find_let(fn->children[fn->child_count - 1], name);
+}
+
+// The plain name e is (`p`, not `M::p`), or NULL.
+static const char* plain_name(AstNode* e) {
+    return e && e->type == AST_IDENT && !e->qual ? e->name : NULL;
+}
+
+// What the pointer `let` d starts from: the name it copies (`let q = p;`), or
+// with addr the local whose address it takes (`let p = &h;`). No cast: a
+// pointer to another type does not stand for the struct.
+static const char* let_source(AstNode* d, int addr) {
+    AstNode* init = d && d->type == AST_LET && d->child_count == 1 ? d->children[0] : NULL;
+    if (!addr) return plain_name(init);
+    return init && init->type == AST_ADDR_OF && init->child_count == 1 ? plain_name(init->children[0]) : NULL;
+}
+
+// 1 if n assigns name as a whole (`name = e;`).
+static int name_assigned(AstNode* n, const char* name) {
+    if (!n) return 0;
+    if (n->type == AST_ASSIGN && !n->qual && n->name && !strcmp(n->name, name)) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (name_assigned(n->children[i], name)) return 1;
+    return 0;
+}
+
+// What the local pointer root stands for (R3 through a pointer): following
+// `let q = p;` back, the `h` of `let p = &h;` (its identifier node), or since
+// 0.45.32 a pointer parameter that is never assigned (its node, with *outside
+// set: the place is the caller's struct). NULL for anything else. Each name on
+// the way is declared once in fn, so no shadowing has to be told apart.
+static AstNode* kept_origin(AstNode* fn, AstNode* root, int* outside) {
+    AstNode* d = sole_decl(fn, plain_name(root));
+    for (int steps = 0; d && let_source(d, 0) && steps < KEPT_VIA; steps++) d = sole_decl(fn, let_source(d, 0));
+    *outside = 0;
+    if (!d) return NULL;
+    if (d->type == AST_LET)
+        return let_source(d, 1) && sole_decl(fn, let_source(d, 1)) ? d->children[0]->children[0] : NULL;
+    if (!(d->is_pointer & 1) || name_assigned(fn->children[fn->child_count - 1], d->name)) return NULL;
+    *outside = 1;
+    return d;
+}
+
+// 1 if the `let` d makes a pointer that stands for k's place: `let p = &h;`
+// for the local h, or `let q = p;` from a pointer that does (from the pointer
+// parameter itself when outside; `let q = h;` copies the struct instead).
+static int stands_for_kept(AstNode* d, const KeptPlace* k) {
+    const char* copied = let_source(d, 0);
+    const char* addr = let_source(d, 1);
+    if (copied && kept_name(copied, k)) return k->outside || strcmp(copied, k->name);
+    return !k->outside && addr && !strcmp(addr, k->name);
+}
+
+// Adds to k->via each `let` under n that fn declares once and that stands for
+// k's place. Returns 1 if it added one, 0 if none, -1 past KEPT_VIA.
+static int add_via_lets(AstNode* fn, AstNode* n, KeptPlace* k) {
+    int added = 0, r;
+    if (!n) return 0;
+    if (n->type == AST_LET && !is_via_let(n, k) && sole_decl(fn, n->name) == n && stands_for_kept(n, k)) {
+        if (k->nvia == KEPT_VIA) return -1;
+        k->via[k->nvia++] = n;
+        added = 1;
+    }
+    for (int i = 0; i < n->child_count; i++) {
+        if ((r = add_via_lets(fn, n->children[i], k)) < 0) return -1;
+        added |= r;
+    }
+    return added;
+}
+
+// The local pointers of fn that stand for origin (0.45.31; since 0.45.32 also
+// copies of them, and of a pointer parameter origin when outside), in k. Only
+// where nothing else can reach the place through them: every other use of each
+// starts a chain of fields (fields_only). 0 when one of them is used another
+// way or there are more than KEPT_VIA. Any other `&origin` makes the check give
+// up (kept_address_taken), as before.
+static int kept_aliases(AstNode* fn, const char* origin, int outside, KeptPlace* k) {
+    AstNode* body = fn->children[fn->child_count - 1];
+    int r;
+    memset(k, 0, sizeof *k);
+    k->name = origin;
+    k->outside = outside;
+    while ((r = add_via_lets(fn, body, k)) > 0) {}
+    if (r < 0) return 0;
+    for (int i = 0; i < k->nvia; i++)
+        if (!fields_only(body, k->via[i]->name, k)) return 0;
+    return 1;
 }
 
 // Live before an expression statement e: it reads the place, the place is
@@ -11116,7 +11231,7 @@ static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k) {
     case AST_MATCH:
         return kept_live_match(s, live, j, k);
     case AST_RETURN:
-        return kept_read_in(s, k);
+        return k->outside || kept_read_in(s, k);
     case AST_BREAK:
         return j.brk;
     case AST_CONTINUE:
@@ -11134,24 +11249,45 @@ static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k) {
 // written again on every path, hidden by another `let` of its name, or out of
 // scope (R3 by assignment, 0.45.29). A function with a label or a `jmp`, or one
 // that takes the place's address, is not followed: every value counts as read.
+// A place the caller owns is live at the end of the function.
 static int kept_value_read(AstNode* fn, KeptPlace* k) {
     LiveJumps none = { 0, 0 };
     if (!fn || fn->child_count < 1) return 1;
     if (ast_contains(fn, AST_LABEL) || ast_contains(fn, AST_JMP) || kept_address_taken(fn, k)) return 1;
     k->live = 1;
-    kept_live_stmt(fn->children[fn->child_count - 1], 0, none, k);
+    kept_live_stmt(fn->children[fn->child_count - 1], k->outside, none, k);
     return k->live;
+}
+
+// Where a store through a pointer went (0.45.32), for refuse_dropped_enum:
+// " (that is h.e: 'p' points to 'h')" for a pointer that stands for the local
+// h, " (in the caller's struct: 'p' is a parameter)" for a pointer parameter
+// or a copy of one; empty for a store that names the place itself. place is
+// the part as the source writes it.
+static void kept_through_text(const KeptPlace* k, const char* place, char* buf, int len) {
+    int depth;
+    AstNode* root = k->part ? part_root(k->part, &depth) : NULL;
+    buf[0] = 0;
+    if (!root || (!k->outside && !strcmp(root->name, k->name))) return;
+    if (k->outside && !strcmp(root->name, k->name))
+        snprintf(buf, len, " (in the caller's struct: '%.60s' is a parameter)", root->name);
+    else if (k->outside)
+        snprintf(buf, len, " (in the caller's struct: '%.60s' comes from the parameter '%.60s')", root->name, k->name);
+    else
+        snprintf(buf, len, " (that is %.60s%.150s: '%.60s' points to '%.60s')", k->name, place + strlen(root->name),
+                 root->name, k->name);
 }
 
 // A call n to fn that returns an enum and drops that decision (R3): the whole
 // statement (every enum since 0.45.25, an Ok/Err one since 0.45.17), or the
 // value kept in a place (into) that is never read (0.45.26), or since 0.45.29
 // not read before it is written again, hidden or out of scope (since 0.45.31
-// "hidden" only when the function declares that name again). The call is
-// named as the source writes it (k.get, not the impl's symbol); `?` is offered
-// only for the shape it takes.
+// "hidden" only when the function declares that name again; since 0.45.32 a
+// struct the caller owns is only "written again"). The call is named as the
+// source writes it (k.get, not the impl's symbol); `?` is offered only for the
+// shape it takes.
 static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) {
-    char call[160], place[160];
+    char call[160], place[160], why[200], through[400];
     int name_len = (int)strcspn(n->name, "$");
     const char* try_it = result_shaped(enum_lookup(fn->value)) ? ", use '?'" : "";
     place_text(n, call, sizeof call);
@@ -11163,28 +11299,30 @@ static void refuse_dropped_enum(AstNode* n, AstNode* fn, const KeptPlace* into) 
     }
     if (into->part) place_text(into->part, place, sizeof place);
     else snprintf(place, sizeof place, "%s", into->name);
-    if (!kept_read_in(g_cur_fn, into))
-        diag_error(STMT_POS(into->at),
-                   "the result of '%.*s' is kept in '%s', which is never read; match it%s, or write "
-                   "'let _ = %s;' to drop it on purpose", name_len, n->name, place, try_it, call);
+    if (into->outside)
+        snprintf(why, sizeof why, "is not read before it is written again");
+    else if (!kept_read_in(g_cur_fn, into))
+        snprintf(why, sizeof why, "is never read");
     else if (fn_name_decls(g_cur_fn, into->name) > 1)
-        diag_error(STMT_POS(into->at),
-                   "the result of '%.*s' is kept in '%s', which is not read before it is written again, "
-                   "hidden by another 'let %s' or out of scope; match it%s, or write 'let _ = %s;' to drop "
-                   "it on purpose", name_len, n->name, place, into->name, try_it, call);
+        snprintf(why, sizeof why, "is not read before it is written again, hidden by another 'let %.80s' or out of "
+                 "scope", into->name);
     else
-        diag_error(STMT_POS(into->at),
-                   "the result of '%.*s' is kept in '%s', which is not read before it is written again or out "
-                   "of scope; match it%s, or write 'let _ = %s;' to drop it on purpose", name_len, n->name, place,
-                   try_it, call);
+        snprintf(why, sizeof why, "is not read before it is written again or out of scope");
+    kept_through_text(into, place, through, sizeof through);
+    diag_error(STMT_POS(into->at), "the result of '%.*s' is kept in '%s'%s, which %s; match it%s, or write "
+               "'let _ = %s;' to drop it on purpose", name_len, n->name, place, through, why, try_it, call);
 }
 
 // R3 for a statement s that keeps the enum a call (value) returns in a place,
-// the local name or a part of it (down a chain from the pointer of via, the
-// `let` of kept_alias, if not NULL): an error if no path reads that value.
+// the local name or a part of it, or one through pointers (through, from
+// kept_aliases, if not NULL; its name is the place's): an error if no path
+// reads that value.
 static void check_kept_enum(Codegen* cg, AstNode* s, const char* name, AstNode* part, AstNode* value,
-                            AstNode* via) {
-    KeptPlace k = { name, part, s, 1, via };
+                            const KeptPlace* through) {
+    KeptPlace k = { .name = name };
+    if (through) k = *through;
+    k.part = part;
+    k.at = s;
     if (!kept_value_read(g_cur_fn, &k)) refuse_dropped_enum(value, find_func(cg, value->name), &k);
 }
 
@@ -12557,31 +12695,10 @@ void gen_builtin_call(Codegen* cg, AstNode* n) {
             emit(cg, "    syscall\n");
         }
     } else if (!strcmp(n->name, "malloc")) {
-        // malloc(size) -> pointer
-        // Uses mmap syscall (9) with size tracking header
-        // Layout: [8 bytes size][allocated memory]
-        // Returns pointer to allocated memory (after header)
+        // malloc(size) -> pointer after an 8-byte size header, or -1 (emit_malloc_rax)
         if (n->child_count >= 1) {
-            gen_expr(cg, n->children[0]);  // size requested by user
-            // rbx, not r12: hosted -O2 keeps locals in r12-r15 across this call.
-            emit(cg, "    mov rbx, rax\n");  // Save original size in rbx
-            emit(cg, "    add rax, 8\n");    // Add 8 bytes for size header
-            emit(cg, "    mov rsi, rax\n");  // length = size + 8
-            emit(cg, "    xor rdi, rdi\n");  // addr = 0 (let kernel choose)
-            emit(cg, "    mov rdx, 3\n");    // prot = PROT_READ | PROT_WRITE
-            emit(cg, "    mov r10, 34\n");   // flags = MAP_PRIVATE | MAP_ANONYMOUS (0x22)
-            emit(cg, "    mov r8, -1\n");    // fd = -1
-            emit(cg, "    xor r9, r9\n");    // offset = 0
-            emit(cg, "    mov rax, 9\n");    // sys_mmap
-            emit(cg, "    syscall\n");
-            // Check if mmap failed (returns -1)
-            emit(cg, "    cmp rax, -1\n");
-            emit(cg, "    je .Lmalloc_failed_%d\n", new_label(cg));
-            // Store size in header
-            emit(cg, "    mov [rax], rbx\n");  // Store original size in first 8 bytes
-            emit(cg, "    add rax, 8\n");      // Return pointer after header
-            emit(cg, ".Lmalloc_failed_%d:\n", cg->label_count - 1);
-            // Returns pointer in rax (ptr+8, or -1 on error which stays -1)
+            gen_expr(cg, n->children[0]);
+            emit_malloc_rax(cg);
         }
     } else if (!strcmp(n->name, "free")) {
         // free(ptr) -> status
@@ -12934,9 +13051,15 @@ static void emit_free_rax(Codegen* cg) {
     emit(cg, ".L%d:\n", done);
 }
 
-// mmap of `rax` user bytes. Returns the user pointer, or -1. Same header as malloc.
+// malloc: mmap of `rax` user bytes (MAP_PRIVATE | MAP_ANONYMOUS, read and
+// write) behind an 8-byte header with that size, which free reads. Returns the
+// user pointer, or -1 when mmap fails. Linux returns -errno then (-12 for
+// ENOMEM), and no user address is negative, so the sign tells; before 0.45.32
+// only -1 (-EPERM) was caught, and for any other error the header went to the
+// address -errno (DESIGN_SECURITY §2.7 point 1). rbx, not r12: hosted -O2
+// keeps locals in r12-r15 across this.
 static void emit_malloc_rax(Codegen* cg) {
-    int fail = new_label(cg);
+    int fail = new_label(cg), done = new_label(cg);
     emit(cg, "    mov rbx, rax\n");
     emit(cg, "    add rax, 8\n");
     emit(cg, "    mov rsi, rax\n");
@@ -12947,11 +13070,14 @@ static void emit_malloc_rax(Codegen* cg) {
     emit(cg, "    xor r9, r9\n");
     emit(cg, "    mov rax, 9\n");
     emit(cg, "    syscall\n");
-    emit(cg, "    cmp rax, -1\n");
-    emit(cg, "    je .L%d\n", fail);
+    emit(cg, "    test rax, rax\n");
+    emit(cg, "    js .L%d\n", fail);
     emit(cg, "    mov [rax], rbx\n");
     emit(cg, "    add rax, 8\n");
+    emit(cg, "    jmp .L%d\n", done);
     emit(cg, ".L%d:\n", fail);
+    emit(cg, "    mov rax, -1\n");
+    emit(cg, ".L%d:\n", done);
 }
 
 static int scope_has_drop(Codegen* cg, int from, int to) {
@@ -15218,8 +15344,8 @@ static StructField* array_field(Codegen* cg, AstNode* n) {
 // What n is, as storage of a local in this frame (R3 for a part, 0.45.30): a
 // struct (a struct local, h.s, a[i] of structs) or an array (an array local,
 // h.xs); PART_NONE through a pointer, a slice, a vec, a call or a global.
-// alias: a local pointer that stands for a struct local (0.45.31,
-// kept_alias), taken as that struct; NULL for none.
+// alias: a pointer that stands for a struct (0.45.31, kept_origin), taken as
+// that struct; NULL for none.
 enum { PART_NONE, PART_RECORD, PART_ARRAY };
 static int frame_part_kind(Codegen* cg, AstNode* n, AstNode* alias) {
     if (!n) return PART_NONE;
@@ -15247,21 +15373,26 @@ static int frame_part_kind(Codegen* cg, AstNode* n, AstNode* alias) {
 
 // R3 for the store s of the enum a call (value) returns into the field part
 // of obj: when obj is a struct in this frame, down a chain from a struct
-// local (0.45.29, 0.45.30), or since 0.45.31 from a local pointer that
-// stands for one (kept_alias: `p.e = f();`, `p.s.e = f();`).
+// local (0.45.29, 0.45.30), or since 0.45.31 from a local pointer that stands
+// for one (`p.e = f();`, `p.s.e = f();`), and since 0.45.32 from one copied
+// from another (`let q = p;`) or from a pointer parameter: a struct the caller
+// owns (kept_origin, kept_aliases). The pointers that stand for a struct local
+// are followed also when the store names the local (`h.e = f(); ... p.e`).
 static void check_kept_part(Codegen* cg, AstNode* s, AstNode* obj, AstNode* part, AstNode* value) {
-    int depth;
+    int depth, outside = 0;
     AstNode* root = part_root(obj, &depth);
-    AstNode* via;
-    AstNode* local;
+    AstNode* origin;
+    KeptPlace k;
     if (frame_part_kind(cg, obj, NULL) == PART_RECORD) {
-        check_kept_enum(cg, s, root->name, part, value, NULL);
+        int aliases = sole_decl(g_cur_fn, root->name) && kept_aliases(g_cur_fn, root->name, 0, &k);
+        check_kept_enum(cg, s, root->name, part, value, aliases ? &k : NULL);
         return;
     }
-    via = kept_alias(g_cur_fn, root);
-    local = via ? via->children[0]->children[0] : NULL;
-    if (local && frame_part_kind(cg, local, NULL) == PART_RECORD && frame_part_kind(cg, obj, root) == PART_RECORD)
-        check_kept_enum(cg, s, local->name, part, value, via);
+    origin = kept_origin(g_cur_fn, root, &outside);
+    if (!origin || frame_part_kind(cg, obj, root) != PART_RECORD) return;
+    if (!outside && frame_part_kind(cg, origin, NULL) != PART_RECORD) return;
+    if (kept_aliases(g_cur_fn, origin->name, outside, &k) && kept_name(root->name, &k))
+        check_kept_enum(cg, s, origin->name, part, value, &k);
 }
 
 // Appends to buf (len bytes, NUL-terminated); stops quietly when full.
@@ -26164,6 +26295,36 @@ static FrameVal frame_held(AstNode* addr) {
     return h;
 }
 
+// fn is where the program starts: main, or _start (the entry of
+// --freestanding and --flat).
+static int frame_entry(AstNode* fn) {
+    return !fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"));
+}
+
+// 1 if n calls the function named name, or takes its address (a call through
+// that pointer may run it).
+static int calls_fn(AstNode* n, const char* name) {
+    if (!n) return 0;
+    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, name)) return 1;
+    if (n->type == AST_ADDR_OF && n->child_count == 1 && plain_name(n->children[0]) &&
+        !strcmp(plain_name(n->children[0]), name))
+        return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (calls_fn(n->children[i], name)) return 1;
+    return 0;
+}
+
+// 1 if code may run between two statements of a function and read a global:
+// n spawns a thread (thread_spawn) or is or holds an interrupt function.
+static int runs_beside(AstNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_FUNCTION && (n->flags & AF_INTERRUPT)) return 1;
+    if (n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, "thread_spawn")) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (runs_beside(n->children[i])) return 1;
+    return 0;
+}
+
 // What a frame message says of at, which is the frame address held->holds
 // or gives it: what, at as the source writes it; why, that the address dies
 // with the frame. at holds it (a name) or comes from it (`q + 8`, `id(&t)`,
@@ -26173,18 +26334,23 @@ static FrameVal frame_held(AstNode* addr) {
 // or struct (part). Since 0.45.23 a value read through a pointer
 // (held->read) says so instead of the order, and read_arg says that held is
 // what is read through at, which a function keeps or stores (FrameCall.read).
-static void frame_reason(AstNode* at, const FrameVal* held, int read_arg, char* what, int wlen, char* why,
-                         int ylen) {
-    char shown[128], owner[80], stored[160] = "";
+// frame_fn is the function whose frame it is: main called in the program
+// says so (0.45.32).
+static void frame_reason(AstNode* frame_fn, AstNode* at, const FrameVal* held, int read_arg, char* what,
+                         int wlen, char* why, int ylen) {
+    char shown[128], owner[80], stored[160] = "", gone[120] = "which is gone after the return";
     const char* verb = read_arg ? "what is read through it holds" : at->type == AST_IDENT ? "it holds"
                                                                                        : "it comes from";
     AstNode* addr = held->holds;
     size_t n;
+    if (frame_entry(frame_fn) && calls_fn(g_program, frame_fn->name))
+        snprintf(gone, sizeof gone, "which is gone after the return ('%s' is called in this program, so it returns "
+                 "like any function)", frame_fn->name);
     frame_address_text(addr, shown, sizeof shown);
     frame_owner_text(addr, owner, sizeof owner);
     if (at == addr && !read_arg) {
         snprintf(what, wlen, "%s", shown);
-        snprintf(why, ylen, "%s lives in this function's frame, which is gone after the return", owner);
+        snprintf(why, ylen, "%s lives in this function's frame, %s", owner, gone);
         return;
     }
     if (held->part) snprintf(stored, sizeof stored, ", stored in an element or a field of '%s'", held->part);
@@ -26194,15 +26360,9 @@ static void frame_reason(AstNode* at, const FrameVal* held, int read_arg, char* 
         snprintf(stored + n, sizeof stored - n, "%s",
                  n ? " and read back through a pointer" : ", read through a pointer");
     frame_address_text(at, what, wlen);
-    snprintf(why, ylen, "%s %s (line %d%s), and %s lives in this function's frame, which is gone after the return%s",
-             verb, shown, addr->line, stored, owner,
-             held->ordered || held->read ? "" : " (this check does not follow which assignment runs last)");
-}
-
-// fn is where the program starts: main, or _start (the entry of
-// --freestanding and --flat). Nothing of the program calls it.
-static int frame_entry(AstNode* fn) {
-    return !fn->mod && (!strcmp(fn->name, "main") || !strcmp(fn->name, "_start"));
+    snprintf(why, ylen, "%s %s (line %d%s), and %s lives in this function's frame, %s%s", verb, shown, addr->line,
+             stored, owner, gone, held->ordered || held->read ? "" : " (this check does not follow which assignment "
+             "runs last)");
 }
 
 // `return at` gives back held->holds, a frame address (frame_reason). The
@@ -26218,7 +26378,7 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, const FrameVal* held) 
     int ptr_fn = fs->fn->is_pointer & 1;
     const char* t = (lit && lit->struct_type) ? lit->struct_type : ptr_fn ? after_star(fs->fn->value)
                                                                          : held->holds_type;
-    frame_reason(at, held, 0, what, sizeof what, why, sizeof why);
+    frame_reason(fs->fn, at, held, 0, what, sizeof what, why, sizeof why);
     if (!frame_entry(fs->fn) && t)
         snprintf(caller, sizeof caller, ", or take a pointer from the caller (fn %s(out: *%s)) and fill it",
                  fs->fn->name, t);
@@ -26240,9 +26400,14 @@ static void diag_frame_return(FrameScan* fs, AstNode* at, const FrameVal* held) 
 
 // Where a store outlives the frame: in the global root, through it, through
 // the parameter root, or through the local pointer via, which comes from root.
+// Since 0.45.32 a global says when another thread or an interrupt function may
+// read it (runs_beside): setting it again before the return does not help.
 static void frame_place_text(char* where, int len, FrameExitKind kind, const char* root, const char* via) {
     const char* holder = kind == EXIT_PARAM ? "parameter" : "global";
-    const char* outlives = kind == EXIT_PARAM ? "whose memory the caller keeps" : "which outlives the function";
+    const char* outlives = kind == EXIT_PARAM      ? "whose memory the caller keeps"
+                           : runs_beside(g_program) ? "which outlives the function, and another thread or an "
+                                                      "interrupt function may read it at any time"
+                                                    : "which outlives the function";
     if (via)
         snprintf(where, len, "through '%s', which comes from the %s '%s', %s", via, holder, root, outlives);
     else
@@ -26252,18 +26417,28 @@ static void frame_place_text(char* where, int len, FrameExitKind kind, const cha
 // What the function of call keeps or stores, as a message says it: its
 // parameter, since 0.45.23 what it reads through it (FrameCall.read), since
 // 0.45.30 the integer fields of it, since 0.45.31 its other fields
-// (FrameCall.part). fix: how the caller avoids it, for the argument what.
-static void frame_call_text(const FrameCall* call, const char* what, char* kept, int klen, char* fix, int flen) {
+// (FrameCall.part). fix: how the caller avoids it, for the argument at,
+// written what; since 0.45.32 a struct literal is built with what goes there.
+static void frame_call_text(const FrameCall* call, AstNode* at, const char* what, char* kept, int klen, char* fix,
+                            int flen) {
     int shown = (int)strcspn(call->fn, "$");
+    int literal = at && at->type == AST_STRUCT_LITERAL;
     if (call->part == PARAM_INTS) {
         snprintf(kept, klen, "the integer fields of its parameter '%s'", call->param);
-        snprintf(fix, flen, "keep in the integer fields of %s a number, or the address of a global or of heap memory",
-                 what);
+        if (literal)
+            snprintf(fix, flen, "build %s with a number, or the address of a global or of heap memory, in its "
+                     "integer fields", what);
+        else
+            snprintf(fix, flen, "keep a number, or the address of a global or of heap memory, in the integer fields "
+                     "of %s", what);
         return;
     }
     if (call->part == PARAM_PTRS) {
         snprintf(kept, klen, "the fields of its parameter '%s' that are not integers", call->param);
-        snprintf(fix, flen, "keep in those fields of %s the address of a global or of heap memory", what);
+        if (literal)
+            snprintf(fix, flen, "build %s with the address of a global or of heap memory in those fields", what);
+        else
+            snprintf(fix, flen, "keep the address of a global or of heap memory in those fields of %s", what);
         return;
     }
     if (!call->read) {
@@ -26280,13 +26455,13 @@ static void frame_call_text(const FrameCall* call, const char* what, char* kept,
 // A frame address (frame_reason) stored where it outlives the frame
 // (frame_place_text), by the function itself or, since 0.45.19, by the
 // function of the call, through its parameter call->by.
-static void diag_frame_store(AstNode* at, const FrameVal* held, FrameExitKind kind, const char* root,
-                             const char* via, const FrameCall* call) {
+static void diag_frame_store(AstNode* frame_fn, AstNode* at, const FrameVal* held, FrameExitKind kind,
+                             const char* root, const char* via, const FrameCall* call) {
     char what[128], why[512], where[240], kept[160], fix[320];
     frame_place_text(where, sizeof where, kind, root, via);
-    frame_reason(at, held, call->read, what, sizeof what, why, sizeof why);
+    frame_reason(frame_fn, at, held, call->read, what, sizeof what, why, sizeof why);
     if (call->fn) {
-        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        frame_call_text(call, at, what, kept, sizeof kept, fix, sizeof fix);
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which stores %s through its parameter '%s', so it "
                    "would be stored %s: %s; %s", what, (int)strcspn(call->fn, "$"), call->fn, kept, call->by, where,
                    why, fix);
@@ -26301,10 +26476,10 @@ static void diag_frame_store(AstNode* at, const FrameVal* held, FrameExitKind ki
 // NULL: fn is a function pointer (0.45.20), whose function is not known here;
 // indirect: fn keeps it only by passing it to one (0.45.21). Since 0.45.23
 // fn may keep what it reads through param (FrameCall.read).
-static void diag_frame_call(AstNode* at, const FrameVal* held, const FrameCall* call) {
+static void diag_frame_call(AstNode* frame_fn, AstNode* at, const FrameVal* held, const FrameCall* call) {
     char what[128], why[512], kept[160], fix[320];
     int shown = (int)strcspn(call->fn, "$");
-    frame_reason(at, held, call->read, what, sizeof what, why, sizeof why);
+    frame_reason(frame_fn, at, held, call->read, what, sizeof what, why, sizeof why);
     if (!call->param)
         diag_error(at->line, at->col, "cannot pass %s to '%s', a function pointer: the function it calls is not "
                    "known here and may keep it after it returns: %s; pass the address of a global or of heap memory, "
@@ -26315,12 +26490,12 @@ static void diag_frame_call(AstNode* at, const FrameVal* held, const FrameCall* 
                    "address of a global or of heap memory, or make '%.*s' call that function by its name",
                    what, shown, call->fn, call->param, why, shown, call->fn);
     else if (call->has_asm) {
-        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        frame_call_text(call, at, what, kept, sizeof kept, fix, sizeof fix);
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which has an asm, and the frame check does not "
                    "read assembly: it may keep %s after it returns: %s; pass the value itself, or the address of a "
                    "global or of heap memory", what, shown, call->fn, kept, why);
     } else {
-        frame_call_text(call, what, kept, sizeof kept, fix, sizeof fix);
+        frame_call_text(call, at, what, kept, sizeof kept, fix, sizeof fix);
         diag_error(at->line, at->col, "cannot pass %s to '%.*s', which keeps %s after it returns (in a global or "
                    "through one, or by passing it to a function that does): %s; %s", what, shown, call->fn, kept,
                    why, fix);
@@ -26352,8 +26527,8 @@ static void diag_frame_exit(FrameScan* fs, FrameExit* x, const FrameVal* held) {
     const char* via;
     if (!frame_exit_place(fs, x, &kind, &root, &via)) return;
     if (kind == EXIT_RETURN) diag_frame_return(fs, x->at, held);
-    else if (kind == EXIT_CALL) diag_frame_call(x->at, held, &x->call);
-    else diag_frame_store(x->at, held, kind, root, via, &x->call);
+    else if (kind == EXIT_CALL) diag_frame_call(fs->fn, x->at, held, &x->call);
+    else diag_frame_store(fs->fn, x->at, held, kind, root, via, &x->call);
 }
 
 static FrameExit frame_exit_at(FrameScan* fs, AstNode* at, FrameSource s, FrameExitKind kind, const char* root,
@@ -26553,15 +26728,17 @@ static int breaks_loop(AstNode* n) {
 }
 
 // The frame of fn lives until the program ends: fn is main (the program exits
-// when it returns) or _start (the entry of --freestanding and --flat; nothing
-// called it), or it never returns: a statement of its body is
-// `while (N)`, N a nonzero literal, with no break, and no `return` comes
-// before it (a kernel's kmain ends in `while (1) { hlt(); }`). Its locals may
-// be stored in a global or through a pointer, or passed to a function that
+// when it returns) or _start (the entry of --freestanding and --flat), and
+// since 0.45.32 nothing in the program calls it or takes its address (main
+// called from another function, or from itself, returns to its caller while
+// the program goes on: §7 finding 24); or it never returns: a statement of its
+// body is `while (N)`, N a nonzero literal, with no break, and no `return`
+// comes before it (a kernel's kmain ends in `while (1) { hlt(); }`). Its locals
+// may be stored in a global or through a pointer, or passed to a function that
 // keeps them.
 static int frame_lasts_program(AstNode* fn) {
     AstNode* body = fn->children[fn->child_count - 1];
-    if (frame_entry(fn)) return 1;
+    if (frame_entry(fn) && !calls_fn(g_program, fn->name)) return 1;
     for (int i = 0; body && body->type == AST_BLOCK && i < body->child_count; i++) {
         AstNode* s = body->children[i];
         AstNode* c = (s && s->type == AST_WHILE && s->child_count == 2) ? s->children[0] : NULL;
@@ -26596,11 +26773,13 @@ static int frame_quiet(AstNode* n, const char* g) {
 
 // `g = e`, a statement, is undone before anything can read g (0.45.19): a
 // later statement of the same block sets g again, as `g = e` spells it, and
-// that value and the statements between are quiet (frame_quiet).
+// that value and the statements between are quiet (frame_quiet). Since
+// 0.45.32 not in a program with another thread or an interrupt function,
+// which may read g between the two (§7 finding 24).
 static int frame_global_cleared(FrameScan* fs, AstNode* n) {
     int d = fs->pos.depth - 1, i;
     AstNode* b;
-    if (fs->unordered || d < 0) return 0;
+    if (fs->unordered || d < 0 || runs_beside(g_program)) return 0;
     b = fs->pos.block[d];
     i = fs->pos.index[d];
     if (b->children[i] != n) return 0;

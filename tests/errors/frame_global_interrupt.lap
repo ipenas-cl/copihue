@@ -1,0 +1,24 @@
+// flags: --freestanding
+// A frame address stored in a global and set again before the return, in a program with an interrupt
+// function (0.45.32, DESIGN_SELFHOST_S1 §7 finding 24): `tick` may run between the two stores and keep
+// what gp points to. 0.45.31 compiled it (the store is allowed since 0.45.19 when nothing between can
+// read the global). The same with a thread: frame_global_thread.lap.
+let gp: *i64;
+let gz: i64;
+let gseen: i64;
+
+interrupt fn tick() { gseen = *gp; }
+
+fn work() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    t = t + 1;
+    gp = &gz;
+    return t;
+}
+
+fn _start() {
+    gp = &gz;
+    let r: i64 = work() + gseen;
+    while (1) { }
+}

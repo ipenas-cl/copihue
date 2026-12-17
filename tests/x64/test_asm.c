@@ -207,6 +207,11 @@ static int case_fn(int idx, const char* block, void* ctx) {
         if (*q && *q != ';' && *q != '\n') code = 1;
     }
     if (!code) return 0;
+    // A block that starts with "; nasm 2:" checks a layout of nasm 2.x (the CI's) that nasm 3 does not share.
+    if (nasm_major >= 3 && !strncmp(block, "; nasm 2:", 9)) {
+        printf("  case %d: not compared, it is a layout of nasm 2.x and this nasm is %d.x\n", idx, nasm_major);
+        return 0;
+    }
     snprintf(name, sizeof name, "case %d", idx);
     return compare((const char*)ctx, name, block);
 }

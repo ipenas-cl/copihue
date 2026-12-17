@@ -1,0 +1,222 @@
+// R3 through a pointer copied from another one and through a pointer parameter (0.45.32): each value
+// here may be read, so it compiles. Through copies of `let p: *H = &h;`: read through h, p or a third
+// pointer, by a function that gets the copy, as the whole struct through it, in a loop, and a store
+// that names h read through the copy; a `let q` in two blocks is not followed. Through `fn f(p: *H)`:
+// the caller reads after the return (also an early return), and a call, a global, another pointer
+// parameter, p itself, a copy of p, a pointer field (p.next may be p) or another struct read from a
+// global may read it before it is written again; a loop. The values no path reads are refused
+// (tests/errors/memfix_enum_via_copy.lap). Each value on its line.
+enum Look { Near, Far }
+struct H { x: i64, e: Look, f: Look }
+struct N { e: Look, next: *N }
+
+let gh: H;
+let gx: i64;
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn show(v: i64) -> i64 {
+    print_int(v);
+    println("");
+    return 0;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+fn use_hp(p: *H) -> i64 { return use_look(p.e); }
+fn bump() { gx = gx + 1; }
+
+fn read_h() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(5);
+    return use_look(h.e);
+}
+
+fn read_p() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(1);
+    return use_look(p.e) + 10;
+}
+
+fn read_third() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    let r: *H = q;
+    p.e = look(5);
+    return use_look(r.e) + 20;
+}
+
+fn passed() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(1);
+    return use_hp(q) + 30;
+}
+
+fn copied_whole() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(5);
+    let c: H = *q;
+    return use_look(c.e) + 40;
+}
+
+fn in_loop() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    let i: i64 = 0;
+    let t: i64 = 0;
+    while (i < 3) {
+        q.e = look(i * 2);
+        t = t + use_look(h.e);
+        i = i + 1;
+    }
+    return t + 50;
+}
+
+fn direct_read_q() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    h.e = look(5);
+    return use_look(q.e) + 60;
+}
+
+fn set_end(p: *H) {
+    p.e = look(5);
+}
+
+fn set_early(p: *H, n: i64) {
+    p.e = look(5);
+    if (n > 1) { return; }
+    p.e = Look::Near;
+}
+
+fn set_call(p: *H) {
+    p.e = look(5);
+    bump();
+    p.e = Look::Near;
+}
+
+fn set_twice(p: *H) {
+    p.e = look(5);
+    p.e = look(1);
+}
+
+fn set_global(p: *H) -> i64 {
+    p.e = look(5);
+    gx = use_look(gh.e);
+    p.e = Look::Near;
+    return gx;
+}
+
+fn set_other(p: *H, o: *H) -> i64 {
+    p.e = look(5);
+    let r: i64 = use_look(o.e);
+    p.e = Look::Near;
+    return r;
+}
+
+fn set_read(p: *H) -> i64 {
+    p.e = look(1);
+    let r: i64 = use_look(p.e);
+    p.e = Look::Far;
+    return r;
+}
+
+fn set_copy_read(p: *H) -> i64 {
+    let q: *H = p;
+    q.e = look(5);
+    let r: i64 = use_look(p.e);
+    q.e = Look::Near;
+    return r;
+}
+
+fn set_cycle(p: *N) -> i64 {
+    p.e = look(5);
+    let r: i64 = use_look(p.next.e);
+    p.e = Look::Near;
+    return r;
+}
+
+fn set_if(p: *H, n: i64) -> i64 {
+    let r: i64 = 0;
+    p.e = look(5);
+    if (n > 1) { r = use_look(p.e); }
+    p.e = Look::Near;
+    return r;
+}
+
+fn set_global_copy(p: *H) -> i64 {
+    p.e = look(5);
+    let c: H = gh;
+    p.e = Look::Near;
+    return use_look(c.e);
+}
+
+fn two_blocks() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let t: i64 = 0;
+    if (t == 0) {
+        let q: *H = p;
+        q.e = look(5);
+    } else {
+        let q: *H = p;
+        q.e = look(1);
+    }
+    return use_look(h.e) + 180;
+}
+
+fn set_loop(p: *H) -> i64 {
+    let i: i64 = 0;
+    let t: i64 = 0;
+    while (i < 3) {
+        p.e = look(i * 2);
+        t = t + use_look(p.e);
+        i = i + 1;
+    }
+    return t + 190;
+}
+
+fn main() -> i32 {
+    let h: H;
+    let n: N;
+    n.next = &n;
+    show(read_h());                        // 2
+    show(read_p());                        // 11
+    show(read_third());                    // 22
+    show(passed());                        // 31
+    show(copied_whole());                  // 42
+    show(in_loop());                       // 54
+    show(direct_read_q());                 // 62
+    set_end(&h);
+    show(use_look(h.e) + 70);              // 72
+    set_early(&h, 2);
+    show(use_look(h.e) + 80);              // 82
+    set_call(&gh);
+    show(use_look(gh.e) + 90);             // 91
+    set_twice(&h);
+    show(use_look(h.e) + 100);             // 101
+    show(set_global(&gh) + 110);           // 112
+    show(set_other(&h, &h) + 120);         // 122
+    show(set_read(&h) + 130);              // 131
+    show(set_copy_read(&h) + 140);         // 142
+    show(set_cycle(&n) + 150);             // 152
+    show(set_if(&h, 2) + 160);             // 162
+    show(set_global_copy(&gh) + 170);      // 172
+    show(two_blocks());                    // 182
+    show(set_loop(&h));                    // 194
+    show(gx);                              // 2
+    return 0;
+}

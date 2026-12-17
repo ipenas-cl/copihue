@@ -1,0 +1,145 @@
+// R3 through a pointer copied from another one, and through a pointer parameter (0.45.32). With
+// `let p: *H = &h; let q: *H = p;`, `q.e = look(5);` stores into h.e: never read (also in another
+// field, through three pointers, a field of a field, h a parameter, a `let q` without a type), or
+// written again through q, p or h directly; a store that names h is followed through p too. With
+// `fn set(p: *H)`, `p.e = look(5);` stores into the caller's struct, which the caller may read after
+// the return, so only a value written again before anything can read it is refused: with no call,
+// `*x` read, field or element of anything else, or global in between (a store through another
+// pointer, an integer local and a field of p that is not e do not read it), also through
+// `let q = p;` and in a field of a field. 0.45.31 compiled each of these. The forms where the value
+// may be read are in tests/lang/enum_via_copy.lap.
+enum Look { Near, Far }
+struct S { k: i64, e: Look }
+struct H { x: i64, e: Look, f: Look, s: S }
+
+fn look(n: i64) -> Look {
+    if (n > 3) { return Look::Far; }
+    return Look::Near;
+}
+
+fn use_look(l: Look) -> i64 { return match l { Near => 1, Far => 2 }; }
+
+fn never() -> i64 {
+    let h: H;
+    h.x = 1;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(5);
+    return h.x;
+}
+
+fn other_field() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    h.f = look(1);
+    q.e = look(5);
+    return use_look(p.f);
+}
+
+fn three() -> i64 {
+    let h: H;
+    h.x = 1;
+    let p: *H = &h;
+    let q: *H = p;
+    let r: *H = q;
+    r.e = look(5);
+    return h.x;
+}
+
+fn nested() -> i64 {
+    let h: H;
+    h.x = 1;
+    let p: *H = &h;
+    let q: *H = p;
+    q.s.e = look(5);
+    return h.s.k;
+}
+
+fn untyped() -> i64 {
+    let h: H;
+    h.x = 1;
+    let p = &h;
+    let q = p;
+    q.e = look(5);
+    return h.x;
+}
+
+fn struct_param(h: H) -> i64 {
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(5);
+    return h.x;
+}
+
+fn again_q() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(5);
+    q.e = look(1);
+    return use_look(h.e);
+}
+
+fn again_p() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(5);
+    p.e = look(1);
+    return use_look(q.e);
+}
+
+fn again_h() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    let q: *H = p;
+    q.e = look(5);
+    h.e = look(1);
+    return use_look(h.e);
+}
+
+fn direct_again_p() -> i64 {
+    let h: H;
+    let p: *H = &h;
+    h.e = look(5);
+    p.e = look(1);
+    return use_look(h.e);
+}
+
+fn set_again(p: *H) {
+    p.e = look(5);
+    p.e = Look::Near;
+}
+
+fn set_copy(p: *H) {
+    let q: *H = p;
+    q.e = look(5);
+    q.e = Look::Far;
+}
+
+fn set_between(p: *H, o: *i64) -> i64 {
+    p.e = look(5);
+    let t: H;
+    t.x = 4;
+    *o = 3;
+    p.x = 7;
+    p.e = Look::Near;
+    return t.x;
+}
+
+fn set_nested(p: *H) {
+    p.s.e = look(5);
+    p.s.k = 3;
+    p.s.e = Look::Near;
+}
+
+fn main() -> i64 {
+    let h: H;
+    let k: i64 = 0;
+    set_again(&h);
+    set_copy(&h);
+    set_nested(&h);
+    return never() + other_field() + three() + nested() + untyped() + struct_param(h) + again_q() + again_p() +
+           again_h() + direct_again_p() + set_between(&h, &k) + use_look(h.e);
+}

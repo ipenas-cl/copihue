@@ -1,0 +1,24 @@
+// main called from another function (0.45.32): its frame then lasts only until that call returns, so
+// the frame check treats it as any function; keeping values, not addresses of its locals, compiles and
+// runs. The forms that keep an address are refused (tests/errors/frame_main_called.lap,
+// frame_main_addr.lap). Each value on its line.
+let depth: i64;
+let gx: i64;
+
+fn again() -> i64 {
+    depth = depth + 1;
+    main();
+    return gx;
+}
+
+fn main() -> i32 {
+    let t: i64 = 5 + depth;
+    gx = gx + t;
+    print_int(gx);
+    println("");
+    if (depth == 0) {
+        print_int(again());
+        println("");
+    }
+    return 0;
+}
