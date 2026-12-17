@@ -10901,19 +10901,69 @@ static int literal_index(AstNode* n, long long* v) {
     return n && n->type == AST_NUMBER && const_eval(n, v, &stop) == 1;
 }
 
-// Two chains of as many steps from the same local: 1 if they may name the
-// same storage, or with must, only if they surely do. Two indexes differ
-// surely only as two different numbers, and are the same surely only as the
-// same number.
-static int same_part(AstNode* a, AstNode* b, int must) {
+// Where a sure comparison of two chains holds (same_part): the first at the
+// store at, the second at the store s.
+typedef struct { AstNode* at; AstNode* s; } KeptSpan;
+
+static int fn_name_decls(AstNode* fn, const char* name);
+static const char* plain_name(AstNode* e);
+static int name_assigned(AstNode* n, const char* name);
+static int name_addr_taken(AstNode* n, const char* name);
+static AstNode* find_global_var(AstNode* prog, const char* name, const char* mod);
+
+// The block of which stmt is a statement, under n, with its position in *at;
+// NULL when stmt is not one.
+static AstNode* stmt_block(AstNode* n, AstNode* stmt, int* at) {
+    AstNode* b;
+    if (!n) return NULL;
+    for (int i = 0; i < n->child_count; i++) {
+        if (n->type == AST_BLOCK && n->children[i] == stmt) {
+            *at = i;
+            return n;
+        }
+        if ((b = stmt_block(n->children[i], stmt, at))) return b;
+    }
+    return NULL;
+}
+
+// 1 if the local name has at span->s the value it had at span->at (0.45.34):
+// the function declares it once and no global has its name (a call may change
+// a global), never takes its address, and s is a later statement of the block
+// of at with none in between that assigns name, or that has a break or a
+// continue (which may go round a loop and come back to s with another value).
+static int index_kept(const char* name, const KeptSpan* span) {
+    AstNode* body = g_cur_fn->children[g_cur_fn->child_count - 1];
+    int at, i;
+    AstNode* b = stmt_block(body, span->at, &at);
+    if (!b || fn_name_decls(g_cur_fn, name) != 1 || find_global_var(g_program, name, g_cur_fn->mod) ||
+        name_addr_taken(g_cur_fn, name))
+        return 0;
+    for (i = at + 1; i < b->child_count && b->children[i] != span->s; i++) {
+        AstNode* t = b->children[i];
+        if (name_assigned(t, name) || ast_contains(t, AST_BREAK) || ast_contains(t, AST_CONTINUE)) return 0;
+    }
+    return i < b->child_count;
+}
+
+// Two indexes of two chains: 1 if they may name the same element, or with
+// must, only if they surely do: the same number, or since 0.45.34 the same
+// name that keeps its value from must->at to must->s (index_kept). Two
+// indexes differ surely only as two different numbers.
+static int same_index(AstNode* a, AstNode* b, const KeptSpan* must) {
     long long x, y;
+    const char* name = plain_name(a);
+    if (literal_index(a, &x) && literal_index(b, &y)) return x == y;
+    if (!must) return 1;
+    return name && plain_name(b) && !strcmp(name, plain_name(b)) && index_kept(name, must);
+}
+
+// Two chains of as many steps from the same local: 1 if they may name the
+// same storage (must NULL), or only if they surely do (same_index).
+static int same_part(AstNode* a, AstNode* b, const KeptSpan* must) {
     if (a->type != b->type) return !must;
     if (a->type == AST_IDENT) return 1;
     if (a->type == AST_FIELD_ACCESS && strcmp(a->name, b->name)) return 0;
-    if (a->type == AST_INDEX) {
-        int known = literal_index(a->children[1], &x) && literal_index(b->children[1], &y);
-        if (known ? x != y : must) return 0;
-    }
+    if (a->type == AST_INDEX && !same_index(a->children[1], b->children[1], must)) return 0;
     return same_part(a->children[0], b->children[0], must);
 }
 
@@ -10922,8 +10972,8 @@ static int same_part(AstNode* a, AstNode* b, int must) {
 static int part_read(AstNode* n, int depth, const KeptPlace* k) {
     int part_depth;
     part_root(k->part, &part_depth);
-    if (depth <= part_depth) return same_part(n, part_prefix(k->part, part_depth - depth), 0);
-    return same_part(part_prefix(n, depth - part_depth), k->part, 0);
+    if (depth <= part_depth) return same_part(n, part_prefix(k->part, part_depth - depth), NULL);
+    return same_part(part_prefix(n, depth - part_depth), k->part, NULL);
 }
 
 // For a place outside the frame (KeptPlace.outside), 1 if the chain n of
@@ -10939,11 +10989,10 @@ static int outside_part_read(AstNode* n, int depth, const KeptPlace* k) {
     part_root(k->part, &part_depth);
     if (depth == 0 || depth > part_depth) return 1;
     level = part_prefix(k->part, part_depth - depth);
-    return same_part(n, level, 0) || !same_part(n->children[0], level->children[0], 0);
+    return same_part(n, level, NULL) || !same_part(n->children[0], level->children[0], NULL);
 }
 
 static int kept_read_in(AstNode* n, const KeptPlace* k);
-static int fn_name_decls(AstNode* fn, const char* name);
 
 // For a place outside the frame (KeptPlace.outside), 1 if n may read it other
 // than by the place's own names: a call (the callee may reach the caller's
@@ -11189,15 +11238,51 @@ static AstNode* stored_level(AstNode* s, const KeptPlace* k, int* depth) {
     return level->type == AST_FIELD_ACCESS && !strcmp(level->name, s->name) ? level : NULL;
 }
 
+// The pointer x of a store `*x = e` (the parser makes `*p = e` with p a name
+// `p[0] = e`); NULL when s is not one.
+static AstNode* pointee_store(AstNode* s) {
+    long long v;
+    if (s->type == AST_MEM_STORE && s->child_count == 2 && s->children[0]->type == AST_DEREF &&
+        s->children[0]->child_count == 1)
+        return s->children[0]->children[0];
+    if (s->type == AST_ARRAY_ASSIGN && s->child_count == 3 && literal_index(s->children[1], &v) && v == 0)
+        return s->children[0];
+    return NULL;
+}
+
+// For a place reached through a pointer (KeptPlace.deref), 1 if s stores the
+// whole struct that pointer points to (0.45.34): `*p = t` for p.e, `*h.p = t`
+// for h.p.e or h.p.s.e, with each index the same (same_part).
+static int kept_pointee_store(AstNode* s, const KeptPlace* k, const KeptSpan* span) {
+    AstNode* x = pointee_store(s);
+    int depth, part_depth;
+    if (!x || !k->outside || k->deref < 0 || !is_kept_name(part_root(x, &depth), k) || depth != k->deref)
+        return 0;
+    part_root(k->part, &part_depth);
+    return part_prefix(k->part, part_depth - k->deref - 1)->type == AST_FIELD_ACCESS &&
+           same_part(part_prefix(k->part, part_depth - k->deref), x, span);
+}
+
 // 1 if s surely writes the whole kept place: `name = e`, or for a part a
-// field store to it or to a struct that holds it (h.s.e = e, h.s = t), with
-// each index the same number.
+// field store to it or to a struct that holds it (h.s.e = e, h.s = t), or
+// since 0.45.34 a store of the struct a pointer on the way points to
+// (kept_pointee_store), with each index the same (same_part from k->at to s).
 static int kept_store(AstNode* s, const KeptPlace* k) {
     int depth;
     AstNode* level;
+    KeptSpan span = { k->at, s };
     if (s->type == AST_ASSIGN) return !s->qual && s->name && !strcmp(s->name, k->name);
+    if (kept_pointee_store(s, k, &span)) return 1;
     level = stored_level(s, k, &depth);
-    return level && same_part(level->children[0], s->children[0], 1);
+    return level && same_part(level->children[0], s->children[0], &span);
+}
+
+// Whether a store s that writes the whole kept place (kept_store) reads it:
+// in its value, or in an index of its target.
+static int kept_store_reads(AstNode* s, const KeptPlace* k) {
+    AstNode* x = pointee_store(s);
+    if (!x) return kept_read_in(s, k);
+    return part_index_reads(x, k) || kept_read_in(s->children[s->child_count - 1], k);
 }
 
 // For a place reached through a pointer or a slice (KeptPlace.deref), 1 if s
@@ -11210,7 +11295,7 @@ static int kept_retargets(AstNode* s, const KeptPlace* k) {
     if (!k->outside || k->deref < 0) return 0;
     if (s->type == AST_ASSIGN) return !s->qual && kept_name(s->name, k);
     level = stored_level(s, k, &depth);
-    return level && depth <= k->deref && same_part(level->children[0], s->children[0], 0);
+    return level && depth <= k->deref && same_part(level->children[0], s->children[0], NULL);
 }
 
 static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k);
@@ -11297,8 +11382,10 @@ static int kept_live_stmt(AstNode* s, int live, LiveJumps j, KeptPlace* k) {
         return j.cont;
     case AST_ASSIGN:
     case AST_FIELD_ASSIGN:
+    case AST_ARRAY_ASSIGN:
+    case AST_MEM_STORE:
         if (kept_retargets(s, k)) return 1;
-        if (kept_store(s, k)) return kept_read_in(s, k);
+        if (kept_store(s, k)) return kept_store_reads(s, k);
         return kept_live_expr(s, live, j, k);
     default:
         return kept_live_expr(s, live, j, k);

@@ -1,0 +1,34 @@
+tests/errors/memfix_enum_kept_index.lap:23:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     23 |     xs[i].e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:29:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     29 |     xs[i].e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:38:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     38 |     xs[i].e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:45:9: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     45 |         xs[i].e = look(5);
+        |         ^
+tests/errors/memfix_enum_kept_index.lap:53:5: error: the result of 'look' is kept in 'a[i].e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+     53 |     a[i].e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:59:5: error: the result of 'look' is kept in 'ga[i].e' (in the global 'ga', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     59 |     ga[i].e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:65:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     65 |     p.e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:71:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     71 |     p.e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:77:5: error: the result of 'look' is kept in 'p.s.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     77 |     p.s.e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:83:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     83 |     h.p.e = look(5);
+        |     ^
+tests/errors/memfix_enum_kept_index.lap:90:5: error: the result of 'look' is kept in 'p.e' (in the memory 'p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+     90 |     p.e = look(5);
+        |     ^
+11 errors, compilation failed
