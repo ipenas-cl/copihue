@@ -1,0 +1,31 @@
+// flags: --freestanding
+// A frame address stored in a global and set again before the return, in a program that takes the
+// address of a naked function (0.45.33, DESIGN_SELFHOST_S1 §7 finding 24): the program may put `isr`
+// in the IDT (set_gate(32, &isr)), where it runs between any two statements and may read what gp
+// points to. 0.45.32 saw only thread_spawn and an interrupt fn, and compiled it. Without &isr, or with
+// the address of a function that is not naked, it compiles (tests/lang/frame_global_set_again.lap).
+let gp: *i64;
+let gz: i64;
+let gate: i64;
+
+naked fn isr() { asm("iretq"); }
+
+fn set_gate(n: i64, handler: i64) -> i64 {
+    gate = handler + n;
+    return 0;
+}
+
+fn work() -> i64 {
+    let t: i64 = 5;
+    gp = &t;
+    t = t + 1;
+    gp = &gz;
+    return t;
+}
+
+fn _start() {
+    gp = &gz;
+    set_gate(32, &isr);
+    let r: i64 = work();
+    while (1) { }
+}
