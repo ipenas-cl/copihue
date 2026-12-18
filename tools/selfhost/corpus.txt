@@ -112,6 +112,7 @@ tests/lang/fn_pointer.lap
 tests/lang/frame_align_arr.lap
 tests/lang/frame_align.lap
 tests/lang/frame_call_place_ok.lap
+tests/lang/frame_call_struct_ok.lap
 tests/lang/frame_escape_ok.lap
 tests/lang/frame_field_part.lap
 tests/lang/frame_global_set_again.lap
@@ -198,6 +199,7 @@ tests/lang/slice_neg.lap
 tests/lang/slice_oob.lap
 tests/lang/slice_return.lap
 tests/lang/slice.lap
+tests/lang/store_width.lap
 tests/lang/str_many_locals.lap
 tests/lang/str_oob.lap
 tests/lang/str_range_oob.lap
@@ -237,6 +239,7 @@ tests/lang/unsigned_widths.lap
 tests/lang/vec_oob.lap
 tests/lang/vec_own.lap
 tests/lang/vec_struct.lap
+tests/lang/volatile_field.lap
 tests/lang/volatile_global.lap
 tests/lang/volatile_mmio.lap
 tests/lang/widen_arith.lap
