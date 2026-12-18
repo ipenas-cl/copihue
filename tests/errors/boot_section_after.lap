@@ -1,0 +1,14 @@
+// flags: --boot
+// With _start outside any section block, the sector is the default .text (0.45.38, finding 133): a
+// section block after it is written past the signature, where the BIOS does not load it. 0.45.37
+// wrote a 544-byte file without a message.
+bits 16 naked fn _start() {
+    outb(0x3F8, 67);
+    while (1) { hlt(); }
+}
+
+section ".extra" @ 0x7E00 {
+    data more {
+        db 1, 2, 3;
+    }
+}

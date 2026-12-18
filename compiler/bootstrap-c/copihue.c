@@ -30080,6 +30080,38 @@ static void emit_section_switch(Codegen* cg, const char* name) {
     }
 }
 
+// The end of a boot sector: zeros up to 510 bytes and the signature.
+static const char BOOT_PAD[] = "\ntimes 510-($-$$) db 0\ndw 0xAA55\n";
+
+// --boot writes one sector: the section of _start, from its first byte, padded to 510 bytes and the
+// signature. A function, a data block or a global in another section was in front of the entry
+// (nasm -f bin puts .text first) or past the signature, with no message (0.45.38, finding 133).
+static int same_section(const char* a, const char* b) {
+    return !strcmp(a && a[0] ? a : ".text", b && b[0] ? b : ".text");
+}
+
+static void check_boot_sections(AstNode* ast, AstNode* entry) {
+    char where[160];
+    if (entry->section && entry->section[0])
+        snprintf(where, sizeof where, "section \"%s\"", entry->section);
+    else
+        snprintf(where, sizeof where, "the default .text, outside any section block");
+    for (int i = 0; i < ast->child_count; i++) {
+        AstNode* it = ast->children[i];
+        const char* what = it->type == AST_FUNCTION ? "function" : it->type == AST_DATA ? "data block"
+                         : it->type == AST_GLOBAL_VAR ? "global" : NULL;
+        if (!what || it == entry || same_section(it->section, entry->section)) continue;
+        if (it->type == AST_FUNCTION && (it->is_forward_decl || it->ntparams)) continue;
+        // A global outside any section is 132's error; an extern one has no bytes here.
+        if (it->type == AST_GLOBAL_VAR && (!it->section || (it->flags & AF_EXTERN))) continue;
+        if (it->file) focus_file(it->file);
+        diag_error(it->line, it->col, "--boot writes one sector, the section of _start (%s); %s '%s' is in "
+                   "section '%s', which would land outside it, in front of _start or past the signature; move "
+                   "it into the section of _start", where, what, it->name ? it->name : "?",
+                   it->section && it->section[0] ? it->section : ".text");
+    }
+}
+
 static int global_in_code(GlobalVar* gv) {
     if (!gv->section || gv->is_extern) return 0;
     if (g_boot) return 1;
@@ -30440,6 +30472,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
             diag_error(flat_entry->line, flat_entry->col,
                        "--boot _start must be 'bits 16 naked fn' (real mode, no 64-bit frame)");
         else {
+            if (g_boot) check_boot_sections(ast, flat_entry);
             if (flat_entry->section) emit_section_switch(&cg, flat_entry->section);
             g_inst_disp = flat_entry->inst_disp;
             emit_fn_align(&cg, flat_entry);
@@ -30523,7 +30556,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
     if (g_boot) {
         if (flat_entry && flat_entry->section)
             emit_section_switch(&cg, flat_entry->section);
-        emit(&cg, "\ntimes 510-($-$$) db 0\ndw 0xAA55\n");
+        emit(&cg, "%s", BOOT_PAD);
     }
 
     // No path: the text stays in memory (g_asm_mem/g_asm_len, set by fclose).
@@ -31078,6 +31111,78 @@ static int run_cmd(const char* fmt, const char* a, const char* b) {
     int n = snprintf(cmd, sizeof cmd, "cd '%s' && ", work_dir());
     snprintf(cmd + n, sizeof cmd - (size_t)n, fmt, a, b);
     return system(cmd);
+}
+
+// The size of a file of the work directory; -1 if it cannot be read.
+static long work_size(const char* name) {
+    char p[WORK_PATH_MAX + 64];
+    FILE* f;
+    long len = -1;
+    work_path(p, sizeof p, name);
+    f = fopen(p, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) == 0) len = ftell(f);
+    fclose(f);
+    return len;
+}
+
+// The text of a file of the work directory, NUL-terminated; NULL if it cannot be read.
+static char* work_read(const char* name) {
+    char p[WORK_PATH_MAX + 64];
+    long len = work_size(name);
+    char* text = len >= 0 ? malloc((size_t)len + 1) : NULL;
+    FILE* f;
+    if (!text) return NULL;
+    work_path(p, sizeof p, name);
+    f = fopen(p, "rb");
+    if (!f || fread(text, 1, (size_t)len, f) != (size_t)len) {
+        if (f) fclose(f);
+        free(text);
+        return NULL;
+    }
+    fclose(f);
+    text[len] = 0;
+    return text;
+}
+
+// --boot (0.45.38, finding 133): the code of the sector, assembled without the pad, must fit in front
+// of the signature. Past 510 bytes nasm stops at the negative `times` of the pad with a message
+// that does not say what is wrong. 1 if it fits (or cannot be measured: nasm reports the rest).
+static int boot_code_fits(void) {
+    char* text = work_read(WORK_ASM);
+    char* pad = NULL;
+    char path[WORK_PATH_MAX + 64];
+    long code;
+    FILE* f;
+    for (char* s = text; s && (s = strstr(s, BOOT_PAD)) != NULL; s++) pad = s;
+    if (!pad) {
+        free(text);
+        return 1;
+    }
+    work_path(path, sizeof path, "boot_code.asm");
+    f = fopen(path, "wb");
+    if (f) {
+        fwrite(text, 1, (size_t)(pad - text), f);
+        fputs(pad + strlen(BOOT_PAD), f);
+        fclose(f);
+    }
+    free(text);
+    if (!f || run_cmd("nasm -f bin %s -o %s 2>/dev/null", "boot_code.asm", "boot_code.bin") != 0) return 1;
+    code = work_size("boot_code.bin");
+    if (code <= 510) return 1;
+    fprintf(stderr, COMPILER_BIN ": error: --boot: the code of the sector is %ld bytes, and a boot sector holds 510 "
+            "in front of its signature (0xAA55); move code into a second stage that the sector loads\n", code);
+    return 0;
+}
+
+// --boot (finding 133): the sector nasm wrote is 512 bytes. A section that asm("...") opens is
+// written in front of the entry or past the signature.
+static int boot_sector_whole(void) {
+    long size = work_size("output.bin");
+    if (size == 512) return 1;
+    fprintf(stderr, COMPILER_BIN ": error: --boot: the sector is %ld bytes, not 512: bytes outside the section of "
+            "_start are in front of the entry or past the signature; keep every byte in the section of _start\n", size);
+    return 0;
 }
 
 // --flat --elf. nasm -f bin is the image AtomicOS already loads: sections are
@@ -32215,6 +32320,7 @@ int main(int argc, char** argv) {
     remove(exe_out);
     if (g_flat_org) {
         int plain = !g_flat_elf && !g_axe1 && !g_axe2 && !g_sizes && !g_pe_efi;
+        if (g_boot && !boot_code_fits()) return 1;
         int rc = g_pe_efi ? emit_pe_efi(exe_out)
                : g_flat_elf ? emit_flat_elf(exe_out)
                : !plain ? emit_flat_measured(exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
@@ -32223,6 +32329,7 @@ int main(int argc, char** argv) {
             if (plain) report_nasm_failure("");
             return 1;
         }
+        if (g_boot && !boot_sector_whole()) return 1;
         if (plain && work_publish("output.bin", exe_out) != 0) return 1;
         if (verbose) fprintf(stderr, "  wrote %s (%s, org %s)\n", exe_out,
                              g_pe_efi ? "pe32+ efi application" : g_flat_elf ? "flat elf" : g_axe1 ? "axe1 image" : g_axe2 ? "axe2 image" : "flat binary", g_flat_org);

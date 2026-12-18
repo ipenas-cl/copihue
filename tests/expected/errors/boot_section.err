@@ -1,0 +1,10 @@
+tests/errors/boot_section.lap:6:6: error: --boot writes one sector, the section of _start (section ".boot"); data block 'msg' is in section '.text', which would land outside it, in front of _start or past the signature; move it into the section of _start
+      6 | data msg {
+        |      ^
+tests/errors/boot_section.lap:17:18: error: --boot writes one sector, the section of _start (section ".boot"); function 'helper' is in section '.text', which would land outside it, in front of _start or past the signature; move it into the section of _start
+     17 | bits 16 naked fn helper() {
+        |                  ^
+tests/errors/boot_section.lap:22:9: error: --boot writes one sector, the section of _start (section ".boot"); global 'count' is in section '.tail', which would land outside it, in front of _start or past the signature; move it into the section of _start
+     22 |     let count: u16;
+        |         ^
+3 errors, compilation failed
