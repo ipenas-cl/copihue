@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.36** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.37** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -77,6 +77,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.34): `*h.p = t` (a struct through a pointer that is not a name) stored the address of `t` in the first field; it copies the struct now, as `*p = t` does. A frame address set in a global and cleared before the return is refused in a program where an `asm` or `label_addr` loads the address of a `naked` function (`push isr`, `mov rax, isr`, `lea rax, [rel isr]`), as with `&isr`; and an enum written again at the same variable index (`xs[i].e = look(5); xs[i].e = Look::Near;`, `i` not assigned in between), or replaced by `*p = t`, is an error when no path reads it (below).
 - Values that were wrong in silence (0.45.35): a frame address stored through the pointer a call gives back (`slot().p = &x`, `*getpp() = &x`, `*(malloc(16) as **i64) = &x`) is refused when the call may give back something that is not one of its arguments, as through a global; 0.45.34 compiled it and the pointer was left to a dead frame. Allowed now: a whole struct stored through an index of a pointer that is not a name or through a call (`h.p[i] = t`, `*getp() = t`, `getp()[i] = t`), the same copy as `*h.p = t`. In `bits 16` and `bits 32` every whole-struct copy is an error with what to write instead (0.45.34 refused only `*h.p = t`; the other forms reached nasm as 64-bit instructions) (below).
 - Values that were wrong in silence (0.45.36): `*e = v` through a typed pointer that is not a bare name (`*(q + 1) = v`, `*h.p = v`, `**pp = v`) stored 8 bytes whatever the pointee; it stores the pointee's width now, as the read does. In `bits 16`/`bits 32` a global, a field, an element and `*p` are read and stored with `eax` at their width (they were 64-bit code that nasm refused); an 8-byte integer, a variable index and a store that would overwrite the first parameter in `eax` are errors that say what to write. A `*volatile T` field keeps its mark. A frame address stored through a pointer of a struct a call returns (`mk().p.x = &y`) or through a local that holds what a call gives back (`let p = getp(); p.x = &y;`) is refused as through the call. An `i16` parameter of a `bits 16` function is read with its sign, and a naked pointer parameter is its register (it was `[rbp0]`) (below).
+- Values that were wrong in silence (0.45.37): a `u8`, `i8`, `u16`, `i16`, `u32` or `i32` local, parameter or global whose address is taken is read at its width (a store through `&x` writes only those bytes, and the whole 8-byte slot kept the old high bytes: `*(&x) = -2` with `x: i8` read 254). An atomic on a `*volatile i32` gives back the value with its sign (it was zero-extended: -5 read 4294967291). `compare_exchange` on a 32-bit cell assembles (it emitted `pop eax`), and `--boot` says where a global or a string goes instead of leaving nasm a `symbol not defined` (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -3769,6 +3770,111 @@ Measured: 16 probes of each integer type as a `bits 16` and a `bits 32` paramete
 - A store `*e = v` through a typed pointer checks the value against the pointee: `expected u8, found integer literal 300`.
 
 Not done in 0.45.36: a naked parameter wider than its register (`i32` in `bits 16`) keeps only the register's bits, as the repository's kernels use `i64` there; making it an error would refuse them (a decision for later). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, and the order of the assignments of a returned local (no program needs them); and the timings of `-O2` (finding 40), which need Linux.
+
+### A narrow scalar whose address is taken is read at its width (0.45.37)
+
+A `u8`, `i8`, `u16`, `i16`, `u32` or `i32` local, parameter or global lives in an 8-byte slot. A store by name writes the whole slot with the value's extension, and a read by name read the whole slot. A store through its address (`*p = v` with `p = &x`, a function that writes through the pointer it gets, an atomic) writes only the type's width, so the read by name kept the old high bytes, with no message: with `x: i8` holding 1, `*p = -2` left `00 .. 00 FE` and `x` read 254. Since 0.45.37 a name whose address is taken (`&x` in its function, `&g` anywhere in the program) is read at its width, with its sign (`movsx rax, byte [rbp-8]`), in 64-bit code and in `bits 16`/`bits 32`. `slotok.lap` prints `-2` and `5`, each on its line (0.45.36: `254` and `5`):
+
+```copihue
+fn set(p: *i8, v: i8) -> i64 {
+    *p = v;
+    return 0;
+}
+
+fn main() -> i64 {
+    let x: i8 = 1;
+    let p: *i8 = &x;
+    *p = -2;
+    print_int(x);
+    println("");
+    set(&x, 5);
+    print_int(x);
+    println("");
+    return 0;
+}
+```
+
+There is no error to show: the rule changes what the name reads. A name whose address is never taken is read as before, the whole slot, which only a store by name writes. An `asm` that writes part of a slot by its name is not seen (take the address, or write the whole slot). Measured in QEMU with 2754 probes (`build/s57/wp/gen.sh`: 70 kinds of place, a name, `*p`, `p[i]`, `*(p + k)`, a cast, a field, a field of a field, an element, a field of an element, a field through a pointer, `**pp`, a call, a volatile pointer, a global or local struct or array, each stored with a variable and an immediate and read in a `let`, a comparison, a wider sum and a read-modify-write, and 39 more of slots, narrow arithmetic, parameters, literals and atomics, for `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, at `-O0` and `-O2`, with and without `--checked`): with 0.45.36 every store and read of a field, an element and memory through a pointer wrote and read exactly its width; the 7 forms of a slot written through its address (a local, a callee, a sum, a global, a parameter) failed for `i8`, `i16` and `i32`, 21 probes, and passed for the unsigned types, whose high bytes stay zero. The same probes in hosted `-O2` code (each probe's hosted function put in place of the flat one and booted) give the same results. In `bits 32` (330 probes, `gen32.sh`), 0.45.36 failed the slot of an `i8` and an `i16`; its other 30 failures, the same with both compilers, are the first parameter read after a store (finding 131, below). One program of this repository reads such a slot and changes its `-S`, with the same results: `tests/memfix/kernel_bits32_place.lap` (`&gi8`, `&g32`). Tests: `tests/lang/slot_addr_width.lap`, `tests/memfix/kernel_slot_width.lap` (QEMU, also `bits 32`; `FAIL01` with 0.45.36).
+
+### An atomic on a `*volatile i32` gives back an `i32`; `compare_exchange` on 32 bits (0.45.37)
+
+The result of an atomic has its pointee's type. On a 32-bit cell the instruction leaves `eax`, which the processor zero-extends, and an `i32` was left that way: `atomic_load_acquire`, `atomic_load_seq_cst`, `swap`, `fetch_add`, `atomic_add` and `compare_exchange` gave 4294967291 for -5, and `atomic_load_acquire(p) < 0` was false, with no message. Since 0.45.37 an `i32` is sign-extended (`movsxd rax, eax`); a `u32` stays zero-extended. And `compare_exchange` on a `*volatile u32` or `*volatile i32` did not assemble: the expected value was pushed as `rax` and popped as `eax`, which 64-bit code does not have. `atomok.lap` prints `-5`, `-5` and `3`, each on its line:
+
+```copihue
+let cell: i32;
+
+fn main() -> i64 {
+    let p: *volatile i32 = &cell as *volatile i32;
+    atomic_store_release(p, -5);
+    print_int(atomic_load_acquire(p));
+    println("");
+    print_int(compare_exchange(p, -5, 3));
+    println("");
+    print_int(atomic_load_acquire(p));
+    println("");
+    return 0;
+}
+```
+
+0.45.36 did not build it:
+
+```
+copihue: warning: the built-in assembler does not take this program (line 157: instruction not covered (pop operand shape): 'pop eax'); falling back to nasm and ld
+output.asm:124: warning: implicit DEFAULT ABS is deprecated [-w+implicit-abs-deprecated]
+output.asm:157: error: instruction not valid with 32-bit operand size
+copihue: error: assembler (nasm) failed; this is a compiler bug, please report it
+```
+
+Without `compare_exchange`, it printed `4294967291` for the first value. Nothing to change in a program, unless it compensated the zero extension of an `i32` by hand (`& 0xFFFFFFFF` is no longer needed). `tests/lang/atomics.lap` changes its `-S` (one `movsxd`), with the same output. Tests: `tests/lang/atomic_i32.lap`, `tests/lang/atomic_cx32.lap`, `tests/memfix/kernel_atomic32.lap` (QEMU; with 0.45.36 `FAIL01` without `compare_exchange`, and it does not assemble with it).
+
+### `--boot` has no data section: a global goes in the section of `_start` (0.45.37)
+
+`--boot` writes the code of the sector and nothing else: no `.data`, no `.bss`, no string literals. A global outside a section and a string literal had no bytes, and nasm refused the sector with `symbol `count' not defined`, which does not say what to do. Since 0.45.37 each is a compiler error. `bootbad.lap`:
+
+```copihue
+let count: u16;
+
+bits 16 naked fn _start() {
+    count = 67;
+    outb(0x3F8, count);
+    hlt();
+}
+```
+
+```
+bootbad.lap:1:5: error: --boot writes no data section, so global 'count' would not exist; declare it in the section of _start: section ".boot" @ 0x7C00 { let count ... }
+      1 | let count: u16;
+        |     ^
+1 error, compilation failed
+```
+
+Fix: the global inside the section that holds `_start`, as the message says. `bootok.lap` boots in QEMU and writes `CO` to COM1:
+
+```copihue
+section ".boot" @ 0x7C00 {
+    let count: u16;
+
+    bits 16 naked fn _start() {
+        count = 67;
+        outb(0x3F8, count);
+        outb(0x3F8, count + 12);
+        outb(0xF4, 0);
+        hlt();
+    }
+}
+```
+
+A string literal is `--boot writes no data section, so this string literal would not exist; put its bytes in a data block (data msg { db 104, 105, 0; }) and use &msg`. nasm warns `uninitialized space declared in .boot section: zeroing` for such a global: it takes 8 zero bytes of the sector. No program that built with `--boot` changes (577 programs of `tests/`, `examples/` and `bench/`). Tests: `tests/errors/boot_data.lap`, `tests/boot/section_let.lap`.
+
+### A naked parameter wider than its register, measured (0.45.37)
+
+Not changed, measured: in `bits 16` a call passes each argument in a 16-bit register (`push ax` / `pop`), and the callee reads it zero-extended. An `i32` parameter gets the low 16 bits of the argument: booted in QEMU, `take32(-1)` stored 65535 and `take32(70000)` stored 4464; an `i16` gets -1. In `bits 32` an `i64` parameter is its 32-bit register, and an `i64` cannot be stored or compared beyond that there (`cannot store a i64 in bits 32: ...`; `constant 0x100000000 does not fit in 32 bits (bits 32)`). Ten programs of this repository take an `i64` (or, in `tests/freestanding/div_raw.lap`, an `i32`) in `bits 16` or `bits 32` and pass small values. Pass a value that fits the register (`i16`/`u16` in `bits 16`), or split a wider one into two parameters.
+
+### Messages (0.45.37)
+
+- `--boot writes no data section, so global 'count' would not exist; declare it in the section of _start: section ".boot" @ 0x7C00 { let count ... }` and `--boot writes no data section, so this string literal would not exist; put its bytes in a data block (data msg { db 104, 105, 0; }) and use &msg` (before, nasm's `symbol not defined`).
+
+Not done in 0.45.37: in `bits 16`/`bits 32` the first parameter lives in `eax`, which every expression overwrites; reading it after a statement that computed something (`*p = 90; o = *p;` with `p` the first parameter) reads what the statement left there, with no message (the rule is documented in REFERENCE; an error needs to follow `eax` through the function, finding 131). In `--boot`, a `data` block outside the section of `_start` lands in front of it and the sector grows past 512 bytes with no message (finding 133). A naked parameter wider than its register (above). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local (no program needs them), and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 
