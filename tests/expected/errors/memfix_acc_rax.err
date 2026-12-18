@@ -1,0 +1,22 @@
+tests/errors/memfix_acc_rax.lap:9:11: error: 'rax' is the accumulator, which line 8 overwrites before this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+      9 |     rax = rax + 1;
+        |           ^
+tests/errors/memfix_acc_rax.lap:16:12: error: 'rax' is the accumulator, which line 15 overwrites before this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+     16 |     return rax;
+        |            ^
+tests/errors/memfix_acc_rax.lap:22:11: error: 'al' is part of rax, the accumulator, which line 21 overwrites before this read; write al after that line, or push(rax) before that line and pop(rax) after it
+     22 |     rax = al;
+        |           ^
+tests/errors/memfix_acc_rax.lap:28:15: error: 'rax' is the accumulator, which the code in front of it on this line overwrites before this read; put rax first in the expression, or copy it before this line: rsi = rax;
+     28 |     rsi = n + rax;
+        |               ^
+tests/errors/memfix_acc_rax.lap:36:5: error: syscall() takes its number from rax, which line 35 overwrites before this read; write rax after that line, right before syscall()
+     36 |     syscall();
+        |     ^
+tests/errors/memfix_acc_rax.lap:40:12: error: 'rax' is the accumulator, which line 40 overwrites before the loop comes back to this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+     40 |     while (rax != 0) { n = n + 1; }
+        |            ^
+tests/errors/memfix_acc_rax.lap:48:12: error: 'rax' is the accumulator, which line 46 overwrites before this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+     48 |     return rax;
+        |            ^
+7 errors, compilation failed

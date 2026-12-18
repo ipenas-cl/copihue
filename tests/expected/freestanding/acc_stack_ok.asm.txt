@@ -1,0 +1,55 @@
+default abs
+section .data
+section .text
+bits 32
+around:
+    push ecx
+    pop ecx
+    push ebx
+    push eax
+    mov eax, 1
+    pop ebx
+    mov dword [ebx], eax
+    pop ebx
+    ret
+bits 64
+bits 16
+around16:
+    push dx
+    pop dx
+    movzx eax, ax
+    push ebx
+    push eax
+    push edx
+    mov eax, 1
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
+    movzx eax, ax
+    ret
+    ret
+bits 64
+kept:
+    mov rax, 5
+    push rax
+    mov rax, rdi
+    push rax
+    mov rax, 0
+    mov rbx, rax
+    pop rax
+    cmp rax, rbx
+    jne .L0
+    mov rsi, 1
+    jmp .L1
+.L0:
+.L1:
+    pop rax
+    push rax
+    mov rax, 1
+    mov rbx, rax
+    pop rax
+    add rax, rbx
+    ret
+    ret

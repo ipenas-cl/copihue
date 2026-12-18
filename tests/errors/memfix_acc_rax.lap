@@ -1,0 +1,54 @@
+// In a 64-bit naked function rax is the accumulator, where every expression leaves its value (0.45.39).
+// Reading rax (or eax, ax, al, ah) by name, or a bare syscall(), after code that overwrote it is an
+// error with the line; before, it read what that code left, with no message. Called with 5, 0.45.38
+// gave 6, 10, 5 and 10 below instead of 25, 7, 52 and 12; the syscall took 0 or 5 as its number. An
+// asm that does not write rax leaves it overwritten.
+naked fn after_if(n) {
+    rax = 24;
+    if (n == 0) { rsi = 1; }
+    rax = rax + 1;
+    return;
+}
+
+naked fn after_expr(n) {
+    rax = 7;
+    rdx = n * 2;
+    return rax;
+}
+
+naked fn low_byte(n) {
+    rax = 0x1234;
+    if (n == 0) { rsi = 1; }
+    rax = al;
+    return;
+}
+
+naked fn right_operand(n) {
+    rax = 7;
+    rsi = n + rax;
+    rax = rsi;
+    return;
+}
+
+naked fn bare_syscall(n) {
+    rax = 39;
+    if (n == 0) { rsi = 1; }
+    syscall();
+}
+
+naked fn loop_back(n) {
+    while (rax != 0) { n = n + 1; }
+    return n;
+}
+
+naked fn asm_other(n) {
+    rax = 3;
+    if (n == 0) { rsi = 1; }
+    asm("mov rdi, 1");
+    return rax;
+}
+
+fn main() -> i64 {
+    return after_if(5) + after_expr(5) + low_byte(5) + right_operand(5) + bare_syscall(5) + loop_back(5) +
+        asm_other(5);
+}
