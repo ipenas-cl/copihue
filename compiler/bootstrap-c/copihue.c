@@ -865,23 +865,24 @@ static const MachReg* mach_reg(const char* n) {
     return NULL;
 }
 
-// The register name that this function does not have, with what to write instead (0.45.39; before,
-// the message stopped at the mode): the same register in this mode (rax is ax in bits 16 and eax in
-// bits 32; esi is rsi in 64-bit code), except bx and bp in 64-bit code, where rbx is the scratch and
-// rbp the frame, and r8 to r15, which bits 16/32 do not have.
-static void refuse_reg_mode(AstNode* at, const char* name) {
+// The register name that this function does not have, named or given to op (push, pop; NULL when
+// named), with what to write instead (0.45.39; push and pop 0.45.40; before, the message stopped at
+// the mode): the same register in this mode (rax is ax in bits 16 and eax in bits 32; esi is rsi in
+// 64-bit code), except bx and bp named in 64-bit code, where rbx is the scratch and rbp the frame,
+// and r8 to r15, which bits 16/32 do not have.
+static void refuse_reg_mode(AstNode* at, const char* name, const char* op) {
     int bits = g_fn_bits ? g_fn_bits : 64;
     const char* base = name[0] == 'r' || name[0] == 'e' ? name + 1 : name;
     const char* p = bits == 64 ? "r" : bits == 32 ? "e" : "";
+    const char* verb = !op ? "is not available" : !strcmp(op, "push") ? "cannot be pushed" : "cannot be popped";
     if (isdigit((unsigned char)base[0]))
-        diag_error(at->line, at->col, "register '%s' is not available in bits %d; use %sax, %sbx, %scx, %sdx, "
-                   "%ssi or %sdi", name, bits, p, p, p, p, p, p);
-    else if (bits == 64 && (!strcmp(base, "bx") || !strcmp(base, "bp")))
+        diag_error(at->line, at->col, "register '%s' %s in bits %d; use %sax, %sbx, %scx, %sdx, %ssi or %sdi",
+                   name, verb, bits, p, p, p, p, p, p);
+    else if (!op && bits == 64 && (!strcmp(base, "bx") || !strcmp(base, "bp")))
         diag_error(at->line, at->col, "register '%s' is not available in bits 64: rbx is the scratch and rbp "
                    "the frame of 64-bit code; use rsi, rdi or rdx", name);
     else
-        diag_error(at->line, at->col, "register '%s' is not available in bits %d; write '%s%s'", name, bits, p,
-                   base);
+        diag_error(at->line, at->col, "register '%s' %s in bits %d; write '%s%s'", name, verb, bits, p, base);
 }
 
 // 1 if this naked function may name the register. Diagnoses and returns 0
@@ -893,7 +894,7 @@ static int mach_here(AstNode* at, const MachReg* r) {
         return 0;
     }
     if ((r->bits == 64 && legacy_bits()) || (r->legacy_only && !legacy_bits())) {
-        refuse_reg_mode(at, r->name);
+        refuse_reg_mode(at, r->name, NULL);
         return 0;
     }
     return 1;
@@ -4441,37 +4442,53 @@ static void refuse_shift_count(AstNode* n, int max) {
                max == 63 ? 6 : 5, k & max, max);
 }
 
+static AstNode* as_written(AstNode* e);
+static int is_binary_text(AstNode* e);
+static char* expr_text(AstNode* e, int to_i64);
+
+// left op operand, op just read, for a shift or a bitwise operator. `x >>= 1`, `x <<= 1`, `x &= m`,
+// `x |= m`, `x ^= m` ('=' right after op) is an error that says what to write (0.45.40; before, op read
+// '=' as its operand: `expected an expression, found '='`): the compound assignments are +=, -=, *=,
+// /= and %= only. The operation after it is parsed and marked AF_BAD, so it reports nothing more.
+static AstNode* parse_bit_binop(Parser* p, Tok op, AstNode* left, AstNode* (*operand)(Parser*)) {
+    Tok eq = peek_tok(p);
+    int op_assign = eq.t == T_EQ && eq.line == op.line && eq.col == op.col + op.len;
+    AstNode* n;
+    if (op_assign) advance_tok(p);
+    n = make_binop(op, left, operand(p));
+    if (op_assign) {
+        char* x = expr_text(left, 0);
+        char* v = expr_text(n->children[1], 0);
+        diag_error(op.line, op.col, "'%.*s=' is not an operator: the compound assignments are +=, -=, *=, /= and "
+                   "%%=; write '%s = %s %.*s %s'", op.len, op.s, x, x, op.len, op.s, v);
+        free(x);
+        free(v);
+        n->flags |= AF_BAD;
+    }
+    return n;
+}
+
 AstNode* parse_shift(Parser* p) {
     AstNode* left = parse_additive(p);
     while (check_tok(p, T_SHL) || check_tok(p, T_SHR)) {
-        Tok op = advance_tok(p);
-        left = make_binop(op, left, parse_additive(p));
+        left = parse_bit_binop(p, advance_tok(p), left, parse_additive);
         refuse_shift_count(left, 63);
     }
     return left;
 }
 AstNode* parse_bitand(Parser* p) {
     AstNode* left = parse_shift(p);
-    while (check_tok(p, T_AMP)) {
-        Tok op = advance_tok(p);
-        left = make_binop(op, left, parse_shift(p));
-    }
+    while (check_tok(p, T_AMP)) left = parse_bit_binop(p, advance_tok(p), left, parse_shift);
     return left;
 }
 AstNode* parse_bitxor(Parser* p) {
     AstNode* left = parse_bitand(p);
-    while (check_tok(p, T_CARET)) {
-        Tok op = advance_tok(p);
-        left = make_binop(op, left, parse_bitand(p));
-    }
+    while (check_tok(p, T_CARET)) left = parse_bit_binop(p, advance_tok(p), left, parse_bitand);
     return left;
 }
 AstNode* parse_bitor(Parser* p) {
     AstNode* left = parse_bitxor(p);
-    while (check_tok(p, T_PIPE)) {
-        Tok op = advance_tok(p);
-        left = make_binop(op, left, parse_bitxor(p));
-    }
+    while (check_tok(p, T_PIPE)) left = parse_bit_binop(p, advance_tok(p), left, parse_bitxor);
     return left;
 }
 
@@ -8529,6 +8546,42 @@ static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) 
     return 1;
 }
 
+// The literal or constant value lit (what: "integer literal", "constant value") does not fit the
+// integer type dst: the range dst holds, and the two ways to write it (0.45.40; before, the message
+// did not say what to write).
+static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what) {
+    char spelled[32], lo[24], hi[24], low_bits[24], kept[32];
+    long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
+    lit_spelling(lit, spelled, sizeof spelled);
+    if (dst.sg) {
+        snprintf(lo, sizeof lo, "%lld", dst.bits >= 64 ? LLONG_MIN : -(1LL << (dst.bits - 1)));
+        snprintf(hi, sizeof hi, "%lld", dst.bits >= 64 ? LLONG_MAX : (1LL << (dst.bits - 1)) - 1);
+        snprintf(kept, sizeof kept, "%lld", w);
+    } else {
+        snprintf(lo, sizeof lo, "0");
+        snprintf(hi, sizeof hi, "%llu", dst.bits >= 64 ? ULLONG_MAX : (1ULL << dst.bits) - 1);
+        snprintf(kept, sizeof kept, "%llu", (unsigned long long)w);
+    }
+    if (dst.bits >= 64) snprintf(low_bits, sizeof low_bits, "its 64 bits");
+    else snprintf(low_bits, sizeof low_bits, "its low %d bits", dst.bits);
+    diag_error(line, col, "%s%sexpected %s, found %s %s; %s holds %s to %s: write a value in that range, or "
+               "'%s as %s' for %s (%s)", ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, what,
+               spelled, dst.disp, lo, hi, spelled, dst.disp, low_bits, kept);
+}
+
+// The integer at, of type src, is wider than dst: `as` keeps its low bits (0.45.40; before, the
+// message did not say what to write).
+static void diag_int_wider(AstNode* at, const char* ctx, VTy dst, VTy src) {
+    char* text = expr_text(at, 0);
+    // A match or a block has no text of its own here (append_place): `(...) as T`.
+    const char* shown = strcmp(text, "this expression") ? text : "...";
+    int paren = shown != text || is_binary_text(as_written(at));
+    diag_error(at->line, at->col, "%s%sexpected %s, found %s; write '%s%s%s as %s' for its low %d bits",
+               ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, src.disp, paren ? "(" : "", shown,
+               paren ? ")" : "", dst.disp, dst.bits);
+    free(text);
+}
+
 static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (!at) return;
     if (src.kind == VK_SLICE) {
@@ -8549,22 +8602,13 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_MEM) return;
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
-            if (!lit_value_fits(dst.bits, dst.sg, src)) {
-                char lit[32];
-                lit_spelling(src, lit, sizeof lit);
-                if (ctx && ctx[0])
-                    diag_error(at->line, at->col, "%s: expected %s, found integer literal %s", ctx, dst.disp, lit);
-                else
-                    diag_error(at->line, at->col, "expected %s, found integer literal %s", dst.disp, lit);
-            }
+            if (!lit_value_fits(dst.bits, dst.sg, src))
+                diag_lit_range(at->line, at->col, ctx, dst, src, "integer literal");
             return;
         }
         // A wider integer does not narrow by itself. `as` is that conversion.
         // Same width (i64 and u64, i8 and u8) and a narrower source still match.
-        if (src.bits > dst.bits) {
-            mismatch(at, ctx, dst.disp, src.disp);
-            return;
-        }
+        if (src.bits > dst.bits) diag_int_wider(at, ctx, dst, src);
         return;
     }
     if (dst.kind == VK_INT && src.kind == VK_PTR && src.addr_int) return;
@@ -12585,9 +12629,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
         if (a && a->type == AST_IDENT && a->name) {
             int cls = stack_reg_class(a->name);
             if (cls) {
-                if (!stack_reg_here(cls))
-                    diag_error(a->line, a->col, "register '%s' cannot be pushed in bits %d",
-                               a->name, g_fn_bits ? g_fn_bits : 64);
+                if (!stack_reg_here(cls)) refuse_reg_mode(a, a->name, "push");
                 else emit(cg, "    push %s\n", a->name);
                 return 1;
             }
@@ -12607,9 +12649,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             return 1;
         }
         const char* rn = n->children[0]->name;
-        if (!stack_reg_here(stack_reg_class(rn)))
-            diag_error(n->children[0]->line, n->children[0]->col,
-                       "register '%s' cannot be popped in bits %d", rn, g_fn_bits ? g_fn_bits : 64);
+        if (!stack_reg_here(stack_reg_class(rn))) refuse_reg_mode(n->children[0], rn, "pop");
         else emit(cg, "    pop %s\n", rn);
         return 1;
     }
@@ -21257,7 +21297,7 @@ static void gen_jmp(Codegen* cg, AstNode* n) {
                 return;
             }
             if (!stack_reg_here(cls)) {
-                refuse_reg_mode(n, n->name);
+                refuse_reg_mode(n, n->name, NULL);
                 return;
             }
             emit(cg, "    jmp %s\n", n->name);
@@ -30669,17 +30709,14 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         // global [u64; N] was `expected u64, found integer literal -1`).
         VTy lit = ty_lit(atoll(e->value ? e->value : "0"));
         if (e->flags & AF_WIDE_LIT) lit.lit = 2;
-        if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit)) {
-            char spelled[32];
-            lit_spelling(lit, spelled, sizeof spelled);
-            diag_error(line, col, "expected %s, found integer literal %s", tname, spelled);
-        }
+        if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit))
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal");
         return 0;
     }
     if (e->type == AST_UNARY && is_numeral(e, &v) && !(e->children[0]->flags & AF_FOLDED)) {
         // -5: the same rule as a literal, so `-1` is refused for u64 as in a local let.
         if (is_int && !lit_fits(bits, sg, v)) {
-            diag_error(line, col, "expected %s, found integer literal %lld", tname, v);
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), ty_lit(v), "integer literal");
             return 1;
         }
     } else {
@@ -30696,7 +30733,7 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
                 int_name(e->value, &cb, &cs) && cb == bits)
                 v = wrap_to_int(bits, sg, v);
             else if (bits < 64 && !lit_fits(bits, sg, v)) {
-                diag_error(line, col, "expected %s, found constant value %lld", tname, v);
+                diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), ty_lit(v), "constant value");
                 return 1;
             }
         }

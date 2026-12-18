@@ -1,16 +1,16 @@
-tests/errors/literal_range.lap:4:17: error: expected u8, found integer literal 300
+tests/errors/literal_range.lap:4:17: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       4 |     let a: u8 = 300;
         |                 ^
-tests/errors/literal_range.lap:5:17: error: expected i8, found integer literal 200
+tests/errors/literal_range.lap:5:17: error: expected i8, found integer literal 200; i8 holds -128 to 127: write a value in that range, or '200 as i8' for its low 8 bits (-56)
       5 |     let b: i8 = 200;
         |                 ^
-tests/errors/literal_range.lap:6:18: error: expected u16, found integer literal 65536
+tests/errors/literal_range.lap:6:18: error: expected u16, found integer literal 65536; u16 holds 0 to 65535: write a value in that range, or '65536 as u16' for its low 16 bits (0)
       6 |     let c: u16 = 65536;
         |                  ^
-tests/errors/literal_range.lap:7:18: error: expected i32, found integer literal 3000000000
+tests/errors/literal_range.lap:7:18: error: expected i32, found integer literal 3000000000; i32 holds -2147483648 to 2147483647: write a value in that range, or '3000000000 as i32' for its low 32 bits (-1294967296)
       7 |     let d: i32 = 3000000000;
         |                  ^
-tests/errors/literal_range.lap:9:11: error: expected u8, found integer literal 300
+tests/errors/literal_range.lap:9:11: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       9 |     s.b = 300;
         |           ^
 5 errors, compilation failed

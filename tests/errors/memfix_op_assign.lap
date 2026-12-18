@@ -1,0 +1,14 @@
+// The compound assignments are +=, -=, *=, /= and %=. A shift or a bitwise operator right before '='
+// (`x >>= 1`, `x <<= 2`, `x &= 7`, `x |= 1`, `x ^= 3`) is an error that writes the assignment out
+// (0.45.40). Before, the operator read '=' as its operand: `expected an expression, found '='`, one
+// message for the first, which did not say what to write.
+fn main() -> i64 {
+    let x: u64 = 0xFFFFFFFFFFFFFFFF;
+    let m: i64 = 12;
+    x >>= 1;
+    m <<= 2;
+    m &= 7;
+    m |= 1;
+    m ^= 3;
+    return m + (x >> 60) as i64;
+}

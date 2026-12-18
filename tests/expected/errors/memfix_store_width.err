@@ -1,19 +1,19 @@
-tests/errors/memfix_store_width.lap:9:16: error: expected u8, found integer literal 300
+tests/errors/memfix_store_width.lap:9:16: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       9 |     *(q + 1) = 300;
         |                ^
-tests/errors/memfix_store_width.lap:10:12: error: expected u8, found integer literal 256
+tests/errors/memfix_store_width.lap:10:12: error: expected u8, found integer literal 256; u8 holds 0 to 255: write a value in that range, or '256 as u8' for its low 8 bits (0)
      10 |     *h.p = 256;
         |            ^
 tests/errors/memfix_store_width.lap:11:13: error: expected u16, found *u8
      11 |     *gh.w = q;
         |             ^
-tests/errors/memfix_store_width.lap:12:19: error: expected u32, found integer literal -1
+tests/errors/memfix_store_width.lap:12:19: error: expected u32, found integer literal -1; u32 holds 0 to 4294967295: write a value in that range, or '-1 as u32' for its low 32 bits (4294967295)
      12 |     *(gh.d + 4) = -1;
         |                   ^
-tests/errors/memfix_store_width.lap:15:14: error: expected u8, found integer literal 1000
+tests/errors/memfix_store_width.lap:15:14: error: expected u8, found integer literal 1000; u8 holds 0 to 255: write a value in that range, or '1000 as u8' for its low 8 bits (232)
      15 |     *ps[1] = 1000;
         |              ^
-tests/errors/memfix_store_width.lap:17:12: error: expected u8, found integer literal 999
+tests/errors/memfix_store_width.lap:17:12: error: expected u8, found integer literal 999; u8 holds 0 to 255: write a value in that range, or '999 as u8' for its low 8 bits (231)
      17 |     **pp = 999;
         |            ^
 6 errors, compilation failed

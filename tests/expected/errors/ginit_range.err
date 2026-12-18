@@ -1,19 +1,19 @@
-tests/errors/ginit_range.lap:3:14: error: expected u32, found constant value -1
+tests/errors/ginit_range.lap:3:14: error: expected u32, found constant value -1; u32 holds 0 to 4294967295: write a value in that range, or '-1 as u32' for its low 32 bits (4294967295)
       3 | let a: u32 = 0 - 1;
         |              ^
-tests/errors/ginit_range.lap:4:14: error: expected i32, found integer literal 2147483648
+tests/errors/ginit_range.lap:4:14: error: expected i32, found integer literal 2147483648; i32 holds -2147483648 to 2147483647: write a value in that range, or '2147483648 as i32' for its low 32 bits (-2147483648)
       4 | let b: i32 = BIG;
         |              ^
-tests/errors/ginit_range.lap:5:13: error: expected u8, found constant value 300
+tests/errors/ginit_range.lap:5:13: error: expected u8, found constant value 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       5 | let c: u8 = 200 + 100;
         |             ^
-tests/errors/ginit_range.lap:6:14: error: expected u64, found integer literal -1
+tests/errors/ginit_range.lap:6:14: error: expected u64, found integer literal -1; u64 holds 0 to 18446744073709551615: write a value in that range, or '-1 as u64' for its 64 bits (18446744073709551615)
       6 | let d: u64 = -1;
         |              ^
-tests/errors/ginit_range.lap:7:14: error: expected i16, found integer literal 32768
+tests/errors/ginit_range.lap:7:14: error: expected i16, found integer literal 32768; i16 holds -32768 to 32767: write a value in that range, or '32768 as i16' for its low 16 bits (-32768)
       7 | let e: i16 = 32768;
         |              ^
-tests/errors/ginit_range.lap:8:25: error: expected u8, found integer literal 256
+tests/errors/ginit_range.lap:8:25: error: expected u8, found integer literal 256; u8 holds 0 to 255: write a value in that range, or '256 as u8' for its low 8 bits (0)
       8 | let f: [u8; 3] = [1, 2, 256];
         |                         ^
 6 errors, compilation failed

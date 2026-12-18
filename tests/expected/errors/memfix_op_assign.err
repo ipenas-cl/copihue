@@ -1,0 +1,16 @@
+tests/errors/memfix_op_assign.lap:8:7: error: '>>=' is not an operator: the compound assignments are +=, -=, *=, /= and %=; write 'x = x >> 1'
+      8 |     x >>= 1;
+        |       ^
+tests/errors/memfix_op_assign.lap:9:7: error: '<<=' is not an operator: the compound assignments are +=, -=, *=, /= and %=; write 'm = m << 2'
+      9 |     m <<= 2;
+        |       ^
+tests/errors/memfix_op_assign.lap:10:7: error: '&=' is not an operator: the compound assignments are +=, -=, *=, /= and %=; write 'm = m & 7'
+     10 |     m &= 7;
+        |       ^
+tests/errors/memfix_op_assign.lap:11:7: error: '|=' is not an operator: the compound assignments are +=, -=, *=, /= and %=; write 'm = m | 1'
+     11 |     m |= 1;
+        |       ^
+tests/errors/memfix_op_assign.lap:12:7: error: '^=' is not an operator: the compound assignments are +=, -=, *=, /= and %=; write 'm = m ^ 3'
+     12 |     m ^= 3;
+        |       ^
+5 errors, compilation failed
