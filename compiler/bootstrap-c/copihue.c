@@ -8625,9 +8625,11 @@ static int ty_is_u64(VTy t) {
     return t.kind == VK_INT && t.bits == 64 && !t.sg && !t.lit;
 }
 
-// The comparison, / or % n is unsigned. In bits 16/32, a 32-bit unsigned one: a zero-extended u8/u16
-// still compares correctly with signed jl, because bit 31 is clear; u32 does not. In 64-bit code,
-// one with a u64 operand (0.45.39, finding 140; before, u64 took the signed instructions: with
+// The comparison, / or % n is unsigned. One with a pointer operand: an address is unsigned
+// (0.45.40, finding 141; before, p < q was jl/jge, and an address of 2^63 or more, the upper half
+// a kernel lives in, was below a low one). In bits 16/32, a 32-bit unsigned one: a zero-extended
+// u8/u16 still compares correctly with signed jl, because bit 31 is clear; u32 does not. In 64-bit
+// code, one with a u64 operand (0.45.39, finding 140; before, u64 took the signed instructions: with
 // x = -1 as u64, x / 2 was 0, x % 10 was -1 and 1 < x was false). A u32 is zero-extended into 64
 // bits, so with an i64 it stays signed.
 static int op_unsigned(Codegen* cg, AstNode* n) {
@@ -8635,6 +8637,7 @@ static int op_unsigned(Codegen* cg, AstNode* n) {
     if (!n || n->child_count < 2) return 0;
     L = expr_ty(cg, n->children[0]);
     R = expr_ty(cg, n->children[1]);
+    if (L.kind == VK_PTR || R.kind == VK_PTR) return 1;
     if (!legacy_bits()) return ty_is_u64(L) || ty_is_u64(R);
     t = ty_int_result(L, R, 0);
     return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
