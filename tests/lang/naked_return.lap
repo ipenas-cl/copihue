@@ -1,0 +1,25 @@
+// A bare `return;` in a naked function is the one `ret`, as falling off the end (0.45.38, finding
+// 134): the caller gets what the function left in rax. 0.45.37 wrote `xor rax, rax` before it, so
+// early(0) and plain() gave back 0 (and in bits 16/32 nasm refused that 64-bit instruction).
+naked fn early(n: i64) {
+    if (n == 0) {
+        rax = 24;
+        return;
+    }
+    rax = 25;
+}
+
+naked fn plain() {
+    rax = 7;
+    return;
+}
+
+fn main() -> i64 {
+    print_int(early(0));
+    println("");
+    print_int(early(1));
+    println("");
+    print_int(plain());
+    println("");
+    return 0;
+}

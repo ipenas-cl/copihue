@@ -23592,8 +23592,11 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
             if (keep_rax) emit(cg, "    push rax\n");
         }
         emit_drops(cg, 0, cg->symtab ? cg->symtab->count : 0);
+        // A naked `return;` is the one ret, as falling off the end: the caller gets what the
+        // function left in rax (0.45.38, finding 134; before, `xor rax, rax`, which also has no
+        // encoding in bits 16/32).
         if (keep_rax) emit(cg, "    pop rax\n");
-        else if (n->child_count == 0) emit(cg, "    xor rax, rax\n");
+        else if (n->child_count == 0 && !(g_fn_flags & AF_NAKED)) emit(cg, "    xor rax, rax\n");
         // Eliminated frames added their expr into acc. A value return is
         // acc + value. Acc is 0 on the first entry, so this is the old value.
         if (g_tail_acc && !(g_fn_flags & (AF_INTERRUPT | AF_SYSCALL | AF_NAKED)))
