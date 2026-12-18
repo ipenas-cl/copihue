@@ -43,7 +43,7 @@ tests/errors/memfix_frame_field_part.lap:122:5: error: cannot pass s to 'keep', 
 tests/errors/memfix_frame_field_part.lap:123:12: error: cannot pass s to 'keepsp', which keeps the fields of its parameter 'b' that are not integers after it returns (in a global or through one, or by passing it to a function that does): it holds &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; keep the address of a global or of heap memory in those fields of s
     123 |     keepsp(s);
         |            ^
-tests/errors/memfix_frame_field_part.lap:124:10: error: cannot store getp(...) in the global 'gp', which outlives the function: it comes from &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_field_part.lap:124:10: error: cannot store getp(s) in the global 'gp', which outlives the function: it comes from &t (line 118, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     124 |     gp = getp(s);
         |          ^
 16 errors, compilation failed

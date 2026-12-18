@@ -4113,59 +4113,31 @@ AstNode* parse_primary(Parser* p) {
 // Forward declarations
 AstNode* parse_postfix(Parser* p);
 
-// Parse unary operators: &x, *ptr
+// Parse the prefix operators -x, !x and ~x (parse_postfix_base takes &x and *p). The operand is a
+// postfix expression, so `-p[1]` is -(p[1]) and `!s.ok` is !(s.ok) (0.45.41, finding 152; before,
+// (-p)[1] and (!s).ok, refused with `cannot index this expression: the expression has type i64`).
 AstNode* parse_unary(Parser* p) {
     if (check_tok(p, T_MINUS)) {
-        // Unary minus: -expr
         advance_tok(p);
         AstNode* neg = ast_new(AST_UNARY);
         neg->op = strdup("-");
         p->negated_literal = check_tok(p, T_NUM);
-        ast_add(neg, parse_unary(p));  // Allow chaining
+        ast_add(neg, parse_postfix(p));
         return neg;
     }
     if (check_tok(p, T_BANG)) {
-        // Logical NOT: !x
         advance_tok(p);
         AstNode* not_node = ast_new(AST_UNARY);
         not_node->op = strdup("!");
-        ast_add(not_node, parse_unary(p));  // Allow chaining (!(!x))
+        ast_add(not_node, parse_postfix(p));
         return not_node;
     }
     if (check_tok(p, T_TILDE)) {
-        // Bitwise NOT: ~x
         advance_tok(p);
         AstNode* not_node = ast_new(AST_UNARY);
         not_node->op = strdup("~");
-        ast_add(not_node, parse_unary(p));
+        ast_add(not_node, parse_postfix(p));
         return not_node;
-    }
-    if (check_tok(p, T_AMP)) {
-        // Address-of: &variable
-        advance_tok(p);
-        AstNode* addr_of = ast_new(AST_ADDR_OF);
-        ast_add(addr_of, parse_unary(p));  // Allow chaining
-        return addr_of;
-    }
-    if (check_tok(p, T_STAR)) {
-        // Dereference: *ptr (need to distinguish from multiplication)
-        // Look ahead: if next is identifier/lparen, it's dereference
-        int saved_pos = p->pos;
-        advance_tok(p);
-        if (check_tok(p, T_IDENT) || check_tok(p, T_LPAREN) ||
-            check_tok(p, T_STAR) || check_tok(p, T_AMP)) {
-            // It's dereference
-            AstNode* deref = ast_new(AST_DEREF);
-            int saved_eq = g_no_eq;
-            g_no_eq = 1;
-            ast_add(deref, parse_unary(p));
-            g_no_eq = saved_eq;
-            return deref;
-        } else {
-            // It's multiplication, backtrack
-            p->pos = saved_pos;
-            return parse_primary(p);
-        }
     }
     return parse_primary(p);
 }
@@ -9241,6 +9213,29 @@ static int is_binary_text(AstNode* e) {
            (e->type == AST_BINOP || e->type == AST_COMPARE || e->type == AST_LOGICAL);
 }
 
+static void append_receiver(AstNode* o, char* buf, int len);
+static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap);
+
+// A call with its arguments, for a text to write (0.45.41; before, `f(...)`, which cannot be copied):
+// `rem_raw(t, 10)`, `k.give(n)`. An impl or a copy by its name, not its symbol.
+static void append_call(AstNode* e, char** s, int* n, int* cap) {
+    char recv[160];
+    char* name = strndup(e->name, strcspn(e->name, "$"));
+    int first = (e->flags & AF_METHOD) && e->child_count > 0;
+    recv[0] = '\0';
+    if (first) append_receiver(e->children[0], recv, (int)sizeof recv);
+    buf_add(s, n, cap, recv);
+    buf_add(s, n, cap, name);
+    buf_add(s, n, cap, "(");
+    free(name);
+    for (int i = first; i < e->child_count; i++) {
+        int keep = 0;
+        if (i > first) buf_add(s, n, cap, ", ");
+        append_expr(e->children[i], &keep, s, n, cap);
+    }
+    buf_add(s, n, cap, ")");
+}
+
 static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
     e = as_written(e);
     if (e && e->type == AST_UNARY && e->op && e->child_count == 1) {
@@ -9264,7 +9259,9 @@ static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
         AstNode* c = as_written(e->children[0]);
         append_operand(c, c && c->type == AST_BINOP, &keep, s, n, cap);
         buf_add(s, n, cap, " as ");
-        buf_add(s, n, cap, e->value);
+        buf_add(s, n, cap, ty_decl(NULL, 0, e->is_pointer, e->value).disp);   // `*volatile i64`, not `i64`
+    } else if (e && e->type == AST_CALL && e->name) {
+        append_call(e, s, n, cap);
     } else {
         char leaf[160];
         leaf[0] = '\0';

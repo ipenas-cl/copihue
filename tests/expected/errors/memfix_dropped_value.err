@@ -10,7 +10,7 @@ tests/errors/memfix_dropped_value.lap:24:5: error: 's.x == 2' compares and drops
 tests/errors/memfix_dropped_value.lap:25:5: error: '*q == 4' compares and drops the result; to assign, write '*q = 4;', or write 'let _ = *q == 4;' to drop it on purpose
      25 |     *q == 4;
         |     ^
-tests/errors/memfix_dropped_value.lap:26:5: error: the value of 'bump(...) == 1' is computed and dropped; store it or test it, or write 'let _ = bump(...) == 1;' to drop it on purpose
+tests/errors/memfix_dropped_value.lap:26:5: error: the value of 'bump(&x) == 1' is computed and dropped; store it or test it, or write 'let _ = bump(&x) == 1;' to drop it on purpose
      26 |     bump(&x) == 1;
         |     ^
 tests/errors/memfix_dropped_value.lap:27:5: error: the value of 'x != 1' is computed and dropped; store it or test it, or write 'let _ = x != 1;' to drop it on purpose
@@ -37,7 +37,7 @@ tests/errors/memfix_dropped_value.lap:33:5: error: the value of '!x' is computed
 tests/errors/memfix_dropped_value.lap:34:5: error: the value of 'x && g' is computed and dropped; store it or test it, or write 'let _ = x && g;' to drop it on purpose
      34 |     x && g;
         |     ^
-tests/errors/memfix_dropped_value.lap:35:5: error: the value of '(x > 0) && (bump(...) > 0)' is computed and dropped; store it or test it, or write 'let _ = (x > 0) && (bump(...) > 0);' to drop it on purpose
+tests/errors/memfix_dropped_value.lap:35:5: error: the value of '(x > 0) && (bump(&x) > 0)' is computed and dropped; store it or test it, or write 'let _ = (x > 0) && (bump(&x) > 0);' to drop it on purpose
      35 |     x > 0 && bump(&x) > 0;
         |     ^
 tests/errors/memfix_dropped_value.lap:36:5: error: the value of 'x' is computed and dropped; store it or test it, or write 'let _ = x;' to drop it on purpose
@@ -64,7 +64,7 @@ tests/errors/memfix_dropped_value.lap:42:5: error: the value of '&x' is computed
 tests/errors/memfix_dropped_value.lap:43:5: error: the value of 'a[1]' is computed and dropped; store it or test it, or write 'let _ = a[1];' to drop it on purpose
      43 |     a[1];
         |     ^
-tests/errors/memfix_dropped_value.lap:44:5: error: the value of 'a[bump(...) - 4]' is computed and dropped; store it or test it, or write 'let _ = a[bump(...) - 4];' to drop it on purpose
+tests/errors/memfix_dropped_value.lap:44:5: error: the value of 'a[bump(&x) - 4]' is computed and dropped; store it or test it, or write 'let _ = a[bump(&x) - 4];' to drop it on purpose
      44 |     a[bump(&x) - 4];
         |     ^
 tests/errors/memfix_dropped_value.lap:45:5: error: the value of 's.x' is computed and dropped; store it or test it, or write 'let _ = s.x;' to drop it on purpose
