@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.41"
+#define LANG_VERSION  "0.45.42"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -2968,17 +2968,37 @@ static int const_size_call(AstNode* n, long long* out, AstNode** stop) {
     return 1;
 }
 
-// The constant expression n has the type u64: a literal of 2^63 or more (AF_WIDE_LIT; a use of a
-// constant is its number, const_use), arithmetic on one, - or ~ of one (0.45.41, finding 147), or a
-// cast to u64. With a value of 2^63 or more (a negative i64) only a u64 holds it.
-static int const_typed_u64(AstNode* n) {
+// The constant expression n is an address, as its type is at run time (ty_binop): a cast to a
+// pointer, an address plus or minus a number, or a number plus an address.
+static int const_is_address(AstNode* n) {
+    int l, r;
+    if (!n) return 0;
+    if (n->type == AST_CAST) return (n->is_pointer & 1) != 0;
+    if (n->type != AST_BINOP || n->child_count != 2 || !n->op || n->op[1]) return 0;
+    l = const_is_address(n->children[0]);
+    r = const_is_address(n->children[1]);
+    if (n->op[0] == '+') return l != r;
+    return n->op[0] == '-' && l && !r;
+}
+
+// The constant expression n is unsigned, as the same expression is at run time: a literal of 2^63
+// or more (AF_WIDE_LIT; a use of a constant is its number, const_use), a cast to u64 or to a pointer
+// (0.45.42, finding 153: before, `(0xF000000000000000 as *u8) >> 60` was -1 in a const and 15 in a
+// function), arithmetic on one, - or ~ of one (0.45.41, finding 147). The difference of two
+// addresses is an i64, as at run time. With a value of 2^63 or more (a negative i64) only an
+// unsigned type holds it.
+static int const_unsigned(AstNode* n) {
     if (!n) return 0;
     if (n->type == AST_NUMBER) return (n->flags & AF_WIDE_LIT) != 0;
-    if (n->type == AST_BINOP && n->child_count == 2)
-        return const_typed_u64(n->children[0]) || const_typed_u64(n->children[1]);
+    if (n->type == AST_BINOP && n->child_count == 2) {
+        if (n->op && !strcmp(n->op, "-") && const_is_address(n->children[0]) &&
+            const_is_address(n->children[1]))
+            return 0;
+        return const_unsigned(n->children[0]) || const_unsigned(n->children[1]);
+    }
     if (n->type == AST_UNARY && n->op && (n->op[0] == '-' || n->op[0] == '~') && n->child_count == 1)
-        return const_typed_u64(n->children[0]);
-    return n->type == AST_CAST && !(n->is_pointer & 1) && n->value && !strcmp(n->value, "u64");
+        return const_unsigned(n->children[0]);
+    return const_is_address(n) || (n->type == AST_CAST && n->value && !strcmp(n->value, "u64"));
 }
 
 // The one evaluator of constant expressions (0.45.11): the value of a const, an
@@ -3011,8 +3031,8 @@ static int const_eval(AstNode* n, long long* out, AstNode** stop) {
         if (!n->op || n->child_count != 2) break;
         if ((r = const_eval(n->children[0], &a, stop)) != 1) return r;
         if ((r = const_eval(n->children[1], &b, stop)) != 1) return r;
-        ua = a < 0 && const_typed_u64(n->children[0]);
-        ub = b < 0 && const_typed_u64(n->children[1]);
+        ua = a < 0 && const_unsigned(n->children[0]);
+        ub = b < 0 && const_unsigned(n->children[1]);
         if (u64_mixes_sign(n->op, a, ua, b, ub)) {
             *stop = n;
             return CONST_MIXED_SIGN;
@@ -3143,7 +3163,7 @@ static void const_report(const char* what, int r, AstNode* stop, int line, int c
     if (r == -1) diag_error(line, col, "%s divides by zero", what);
     else if (r == 0) diag_not_const(what, stop);
     else if (r == CONST_MIXED_SIGN)
-        diag_mixed_sign(stop, const_typed_u64(stop->children[0]) ? 0 : 1, "u64", NULL, 64);
+        diag_mixed_sign(stop, const_unsigned(stop->children[0]) ? 0 : 1, "u64", NULL, 64);
 }
 
 // A constant integer in the source, needed now: an array length, or the value
@@ -3201,7 +3221,7 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     snprintf(nb, sizeof nb, "%lld", cd->val);
     n->value = strdup(nb);
     if (cd->state != CONST_OK) n->flags |= AF_BAD;
-    if (cd->val < 0 && const_typed_u64(cd->expr)) n->flags |= AF_WIDE_LIT;
+    if (cd->val < 0 && const_unsigned(cd->expr)) n->flags |= AF_WIDE_LIT;
     return n;
 }
 
@@ -4342,6 +4362,22 @@ AstNode* parse_cast(Parser* p) {
     return left;
 }
 
+// The node of binary operator op (a token) on l and r, of type t. Its position is the operator's
+// (0.45.42; before, the last token of r, so an error about `x < f(a)` pointed at the `)`).
+static AstNode* binary_node(AstType t, Tok op, AstNode* l, AstNode* r) {
+    AstNode* b = ast_new(t);
+    b->op = strndup(op.s, op.len);
+    b->line = op.line;
+    b->col = op.col;
+    ast_add(b, l);
+    ast_add(b, r);
+    return b;
+}
+
+AstNode* make_binop(Tok op, AstNode* l, AstNode* r) {
+    return binary_node(AST_BINOP, op, l, r);
+}
+
 AstNode* parse_multiplicative(Parser* p) {
     AstNode* left = parse_cast(p);
     while (check_tok(p, T_STAR) || check_tok(p, T_SLASH) || check_tok(p, T_MOD)) {
@@ -4358,11 +4394,7 @@ AstNode* parse_multiplicative(Parser* p) {
             }
         }
 
-        AstNode* binop = ast_new(AST_BINOP);
-        binop->op = strndup(op.s, op.len);
-        ast_add(binop, left);
-        ast_add(binop, right);
-        left = binop;
+        left = make_binop(op, left, right);
     }
     return left;
 }
@@ -4383,20 +4415,9 @@ AstNode* parse_additive(Parser* p) {
             }
         }
 
-        AstNode* binop = ast_new(AST_BINOP);
-        binop->op = strndup(op.s, op.len);
-        ast_add(binop, left);
-        ast_add(binop, right);
-        left = binop;
+        left = make_binop(op, left, right);
     }
     return left;
-}
-
-AstNode* make_binop(Tok op, AstNode* l, AstNode* r) {
-    AstNode* b = ast_new(AST_BINOP);
-    b->op = strndup(op.s, op.len);
-    ast_add(b, l); ast_add(b, r);
-    return b;
 }
 // A shift n by a constant count outside 0..max is an error (0.45.39, finding 139). The instruction
 // takes only the low bits of its count (6 in 64-bit code, 5 in bits 16/32): 1 << 64 was 1 at run
@@ -4472,12 +4493,7 @@ AstNode* parse_comparison(Parser* p) {
            check_tok(p, T_LT) || check_tok(p, T_GT) ||
            check_tok(p, T_LTE) || check_tok(p, T_GTE)) {
         Tok op = advance_tok(p);
-        AstNode* right = parse_bitor(p);
-        AstNode* cmp = ast_new(AST_COMPARE);
-        cmp->op = strndup(op.s, op.len);
-        ast_add(cmp, left);
-        ast_add(cmp, right);
-        left = cmp;
+        left = binary_node(AST_COMPARE, op, left, parse_bitor(p));
     }
     return left;
 }
@@ -4485,13 +4501,8 @@ AstNode* parse_comparison(Parser* p) {
 AstNode* parse_logical_and(Parser* p) {
     AstNode* left = parse_comparison(p);
     while (check_tok(p, T_AND_AND)) {
-        advance_tok(p);  // consume &&
-        AstNode* right = parse_comparison(p);
-        AstNode* logical = ast_new(AST_LOGICAL);
-        logical->op = strdup("&&");
-        ast_add(logical, left);
-        ast_add(logical, right);
-        left = logical;
+        Tok op = advance_tok(p);
+        left = binary_node(AST_LOGICAL, op, left, parse_comparison(p));
     }
     return left;
 }
@@ -4499,13 +4510,8 @@ AstNode* parse_logical_and(Parser* p) {
 AstNode* parse_logical_or(Parser* p) {
     AstNode* left = parse_logical_and(p);
     while (check_tok(p, T_OR_OR)) {
-        advance_tok(p);  // consume ||
-        AstNode* right = parse_logical_and(p);
-        AstNode* logical = ast_new(AST_LOGICAL);
-        logical->op = strdup("||");
-        ast_add(logical, left);
-        ast_add(logical, right);
-        left = logical;
+        Tok op = advance_tok(p);
+        left = binary_node(AST_LOGICAL, op, left, parse_logical_and(p));
     }
     return left;
 }
@@ -8258,6 +8264,10 @@ static VTy ty_named_int(int bits, int sg) {
 // A 64-bit result is i64, or u64 with a u64 operand (below).
 static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
+    // An integer operation on an address that does not give an address (& | ^ * / % << >>, a number
+    // minus an address, unary - and ~) gives its bits as a u64 (0.45.42, finding 154: before, an i64,
+    // so with p = 0xF000000000000010 `(p | 1) >> 60` was -1 and `(p & k) > 5` false).
+    if (L.kind == VK_PTR || (!shift && R.kind == VK_PTR)) return ty_named_int(64, 0);
     if (shift) {
         if (L.kind == VK_INT && !L.lit && L.bits < 64) return ty_named_int(L.bits, L.sg);
         if (ty_is_u64(L)) return L.lit ? ty_named_int(64, 0) : L;
@@ -8472,7 +8482,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
             if (n->op[0] == '-' && c.kind == VK_INT && c.lit) return ty_negated_lit(c);
             // The operand's type, also a u64 (0.45.41, finding 147; before, -x and ~x of a u64 were
             // i64, so with x = 2^63 `(-x) >> 60` was sar, -8, and `(-x) / 2` and `(-x) > 1` signed).
+            // Of a pointer, its bits as a u64, as `0 - p` (0.45.42, finding 154).
             if (c.kind == VK_INT && !c.lit) return ty_named_int(c.bits, c.sg);
+            if (c.kind == VK_PTR) return ty_int_result(c, ty_unk(), 0);
         }
         return ty_i64();
     }
@@ -8759,13 +8771,15 @@ static int ty_is_u64(VTy t) {
 // u8/u16 still compares correctly with signed jl, because bit 31 is clear; u32 does not. In 64-bit
 // code, one with a u64 operand (0.45.39, finding 140; before, u64 took the signed instructions: with
 // x = -1 as u64, x / 2 was 0, x % 10 was -1 and 1 < x was false). A u32 is zero-extended into 64
-// bits, so with an i64 it stays signed. ty_pair_unsigned is the rule on the operand types L and R.
+// bits, so with an i64 it stays signed. In bits 16/32 a u64 is the 32-bit register, unsigned as a
+// u32 is (0.45.42, finding 155: before, signed, so a u64 parameter given 0x90000000 was below 5).
+// ty_pair_unsigned is the rule on the operand types L and R.
 static int ty_pair_unsigned(VTy L, VTy R) {
     VTy t;
     if (L.kind == VK_PTR || R.kind == VK_PTR) return 1;
     if (!legacy_bits()) return ty_is_u64(L) || ty_is_u64(R);
     t = ty_int_result(L, R, 0);
-    return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
+    return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32;
 }
 
 static int op_unsigned(Codegen* cg, AstNode* n) {
@@ -9435,13 +9449,34 @@ static void widen_compare(Codegen* cg, AstNode* n) {
         if (wide[i]) widen_arith(cg, n->children[i], 64, 1);
 }
 
+// 0.45.42 (finding 156). In bits 16/32 an i64 is the 32-bit register (a type wider than the register,
+// finding 127) and takes the signed instructions, so `x as i64` of a u32, a u64 or a pointer of 2^31
+// or more is a negative number there: with x = 0x90000000, `(x as i64) < 5` was true, without a word.
+// No register holds the value meant: an error asks for the unsigned type, or i32 for a small value.
+static void refuse_wide_signed_cast(Codegen* cg, AstNode* n) {
+    VTy t;
+    char* x;
+    if (!legacy_bits() || (n->is_pointer & 1) || !n->value || strcmp(n->value, "i64") || n->child_count != 1 ||
+        (n->flags & AF_DIAG))
+        return;
+    t = expr_ty(cg, n->children[0]);
+    if (t.lit || !ty_unsigned_operand(t)) return;
+    n->flags |= AF_DIAG;
+    x = expr_text(n->children[0], 0);
+    diag_error(n->line, n->col, "'%s as i64' in bits %d: an i64 here is the 32-bit register, which the signed "
+               "instructions read as negative from 2^31 on; write '%s as u64' for the value of %s, or "
+               "'%s as i32' if it is below 2^31", x, g_fn_bits, x, x, x);
+    free(x);
+}
+
 // Every comparison, / and % in the expressions of statement n (not in its blocks),
 // before any of its code: the -O2 branches read a comparison without gen_expr. The
-// width of a comparison's arithmetic, and the sign of the operands.
+// width of a comparison's arithmetic, the sign of the operands, and a cast to i64 in bits 16/32.
 static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
     if (n->type == AST_COMPARE) widen_compare(cg, n);
     if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) refuse_mixed_sign(cg, n);
+    if (n->type == AST_CAST) refuse_wide_signed_cast(cg, n);
     for (int i = 0; i < n->child_count; i++) check_operators(cg, n->children[i]);
 }
 
@@ -16202,12 +16237,13 @@ static void append_place(AstNode* n, char* buf, int len) {
         append_text(buf, len, n->type == AST_DEREF ? "*" : "&");
         append_place(n->children[0], buf, len);
     } else if (n->type == AST_CALL && n->name) {
-        // A method as the source writes it (k.give(...)); an impl or a copy by its name, not its symbol.
-        char name[128];
-        if ((n->flags & AF_METHOD) && n->child_count > 0) append_receiver(n->children[0], buf, len);
-        snprintf(name, sizeof name, "%.*s", (int)strcspn(n->name, "$"), n->name);
-        append_text(buf, len, name);
-        append_text(buf, len, "(...)");
+        // With its arguments, as an expression is written (0.45.42; before, `f(...)`).
+        char* call = NULL;
+        int cn = 0, ccap = 0;
+        buf_add(&call, &cn, &ccap, "");
+        append_call(n, &call, &cn, &ccap);
+        append_text(buf, len, call);
+        free(call);
     } else if (n->type == AST_STRUCT_LITERAL && n->struct_type) {
         append_text(buf, len, n->struct_type);
         append_text(buf, len, " { ... }");
@@ -16218,7 +16254,7 @@ static void append_place(AstNode* n, char* buf, int len) {
     }
 }
 
-// The source text of an object, for a message: `a[i]`, `h.k`, `p->n`, `f(...)`.
+// The source text of an object, for a message: `a[i]`, `h.k`, `p->n`, `f(x, 1)`.
 static void place_text(AstNode* n, char* buf, int len) {
     if (len <= 0) return;
     buf[0] = '\0';

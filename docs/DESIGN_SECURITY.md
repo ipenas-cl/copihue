@@ -382,6 +382,14 @@ Ningún tamaño ni orden de struct cambia (1228 tablas iguales, `-O0` y `--flat`
 
 Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio).
 
+### 2.41 Un entero calculado de un puntero; un `const` con un cast a puntero; un `u64` en `bits 16`/`32` (0.45.42)
+
+Medido antes con 0.45.41 (`2aab06b`). `!p` de un puntero daba bien en todos los modos (0 o 1, con el registro entero). Mal en silencio estaban cuatro cosas que dan otro número sin mensaje ([DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, 153 a 156): una operación entera sobre un puntero que no da un puntero (`p | 1`, `p & k`, `0 - p`, `-p`, `~p`) era un `i64`, así que `(p | 1) >> 60` de una dirección de la mitad alta era -1 (154; 10 de 21 formas en QEMU en 64 bits, también en `bits 16`/`32` y en `-O2` hospedado); un `const` leía un cast a puntero de 2^63 o más con signo (153); en `bits 16`/`32` un `u64` comparaba y dividía con signo (155), y `x as i64` de un `u32` de 2^31 o más era negativo (156). Ahora el entero de un puntero es un `u64`, el `const` lee el cast como el código, el `u64` es sin signo, y el cast a `i64` en `bits 16`/`32` es un error que dice qué escribir. Las sondas de `-O2` hospedado con valores de 2^63 o más se corrieron por primera vez en QEMU (el ensamblador hospedado tras una entrada a modo largo): fuera del 154, todas dan bien con 0.45.41.
+
+Ningún tamaño ni orden de struct cambia. De `tests/`, `examples/` y `bench/` en los 7 modos no cambia el `-S` de ningún programa existente ni deja de compilar ninguno. Mensajes: un error de una operación binaria apunta a su operador (157; 21 `.err`), y un lugar nombrado escribe una llamada con sus argumentos (158; 18 `.err`). Pruebas: `tests/lang/ptr_unsigned_ops.lap`, `tests/memfix/kernel_ptr_ops.lap`, `kernel_u64_bits32.lap`, `tests/errors/memfix_cast_i64_bits32.lap`.
+
+Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio; un `i64` que recibe por la llamada un `u32` de 2^31 o más lo lee con signo).
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.

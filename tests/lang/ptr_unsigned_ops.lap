@@ -1,0 +1,48 @@
+// An integer operation on a pointer that does not give a pointer gives its bits as a u64 (0.45.42,
+// finding 154): & | ^ * / % << >> with a number, a number minus a pointer, and unary - and ~ of a
+// pointer. A shift, a division, a remainder or an ordered comparison of the result is then unsigned,
+// as it is of the pointer itself. 0.45.41 typed them i64: with p = 0xF000000000000010, (p | 1) >> 60
+// was -1 and (p | 1) > 5 false. A constant and the initializer of a global read a cast to a pointer
+// as the code does (finding 153): (0xF000000000000000 as *u8) >> 56 was -16 there and 240 in a
+// function. !p is still 0 or 1. tests/memfix/kernel_ptr_ops.lap checks the same in QEMU.
+const TOP = (0xF000000000000000 as *u8) >> 56;
+const REM = (0xF000000000000000 as *u8) % 9;
+let gtop: u64 = (0xF000000000000000 as *u8) >> 60;
+
+fn main() -> i64 {
+    let p: *u8 = 0xF000000000000010 as *u8;
+    let low: *u8 = 0x1000 as *u8;
+    let nul: *u8 = 0 as *u8;
+    let k: i64 = -1;
+    print_int(((p | 1) >> 60) as i64);
+    println("");
+    print_int(((p & k) >> 56) as i64);
+    println("");
+    print_int(((p ^ 0x10) >> 52) as i64);
+    println("");
+    print_int(((p * 2) >> 60) as i64);
+    println("");
+    print_int(((p << 1) >> 61) as i64);
+    println("");
+    if ((p | 1) > 5) { print_int(1); } else { print_int(0); }
+    println("");
+    print_int(((-low) >> 60) as i64);
+    println("");
+    print_int(((~low) >> 56) as i64);
+    println("");
+    print_int(((0 - low) % 7) as i64);
+    println("");
+    if (-low < 5) { print_int(1); } else { print_int(0); }
+    println("");
+    print_int(TOP);
+    println("");
+    print_int(REM);
+    println("");
+    print_int(gtop as i64);
+    println("");
+    print_int(!p);
+    println("");
+    print_int(!nul);
+    println("");
+    return 0;
+}

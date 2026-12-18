@@ -19,7 +19,7 @@ tests/errors/memfix_frame_generic.lap:50:20: error: cannot pass &t to 'hold', wh
 tests/errors/memfix_frame_generic.lap:55:12: error: cannot return back(&a[2], 1): it comes from &a[2] (line 55), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn offset_param(out: *i64)) and fill it
      55 |     return back(&a[2], 1);
         |            ^
-tests/errors/memfix_frame_generic.lap:62:16: error: cannot return q - k: it comes from &a[2] (line 61), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn offset_let(out: *i64)) and fill it
+tests/errors/memfix_frame_generic.lap:62:14: error: cannot return q - k: it comes from &a[2] (line 61), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn offset_let(out: *i64)) and fill it
      62 |     return q - k;
-        |                ^
+        |              ^
 8 errors, compilation failed

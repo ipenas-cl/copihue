@@ -55,7 +55,7 @@ tests/errors/memfix_dropped_value.lap:39:5: error: the value of '"..."' is compu
 tests/errors/memfix_dropped_value.lap:40:5: error: the value of '*q' is computed and dropped; store it or test it, or write 'let _ = *q;' to drop it on purpose
      40 |     *q;
         |     ^
-tests/errors/memfix_dropped_value.lap:41:5: error: the value of '*ptr(...)' is computed and dropped; store it or test it, or write 'let _ = *ptr(...);' to drop it on purpose
+tests/errors/memfix_dropped_value.lap:41:5: error: the value of '*ptr(&x)' is computed and dropped; store it or test it, or write 'let _ = *ptr(&x);' to drop it on purpose
      41 |     *ptr(&x);
         |     ^
 tests/errors/memfix_dropped_value.lap:42:5: error: the value of '&x' is computed and dropped; store it or test it, or write 'let _ = &x;' to drop it on purpose

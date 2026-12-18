@@ -34,19 +34,19 @@ tests/errors/memfix_frame_int_part.lap:80:11: error: cannot pass getv(s) to 'kee
 tests/errors/memfix_frame_int_part.lap:88:11: error: cannot pass s to 'keepr', which keeps what it reads through its parameter 'b' after it returns (in a global or through one, or by passing it to a function that does): what is read through it holds &t (line 86), and 't' lives in this function's frame, which is gone after the return; store in what s points to the address of a global or of heap memory, or make 'keepr' copy the value it reads instead of the pointer
      88 |     keepr(s);
         |           ^
-tests/errors/memfix_frame_int_part.lap:95:18: error: cannot store mkv(...).v in the global 'gx', which outlives the function: it comes from &t (line 94), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_int_part.lap:95:18: error: cannot store mkv(&q).v in the global 'gx', which outlives the function: it comes from &t (line 94), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      95 |     gx = mkv(&q).v;
         |                  ^
-tests/errors/memfix_frame_int_part.lap:102:19: error: cannot store mkbp(...).v in the global 'gx', which outlives the function: it comes from &t (line 101, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_int_part.lap:102:19: error: cannot store mkbp(&s).v in the global 'gx', which outlives the function: it comes from &t (line 101, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     102 |     gx = mkbp(&s).v;
         |                   ^
-tests/errors/memfix_frame_int_part.lap:109:19: error: cannot store mkbv(...).v in the global 'gx', which outlives the function: it comes from &t (line 108, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_int_part.lap:109:19: error: cannot store mkbv(&s).v in the global 'gx', which outlives the function: it comes from &t (line 108, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     109 |     gx = mkbv(&s).v;
         |                   ^
-tests/errors/memfix_frame_int_part.lap:116:21: error: cannot store builtv(...).v in the global 'gx', which outlives the function: it comes from &t (line 115), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_int_part.lap:116:21: error: cannot store builtv(&q).v in the global 'gx', which outlives the function: it comes from &t (line 115), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     116 |     gx = builtv(&q).v;
         |                     ^
-tests/errors/memfix_frame_int_part.lap:123:21: error: cannot store mkr(...).p in the global 'gp', which outlives the function: it comes from &t (line 122), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+tests/errors/memfix_frame_int_part.lap:123:21: error: cannot store mkr(&q, 7).p in the global 'gp', which outlives the function: it comes from &t (line 122), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
     123 |     gp = mkr(&q, 7).p;
         |                     ^
 17 errors, compilation failed

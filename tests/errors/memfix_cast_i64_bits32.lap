@@ -1,0 +1,22 @@
+// In bits 16/32 an i64 is the 32-bit register, read with the signed instructions (0.45.42, finding
+// 156): `x as i64` of a u32, a u64 or a pointer of 2^31 or more would be a negative number there, so
+// with gu = 0x90000000, `(gu as i64) < 5` was true without a word. The error names the two ways to
+// write it: `as u64` (unsigned) or `as i32` for a value below 2^31. A literal (`0x90000000 as i64`)
+// and a signed value are not refused.
+let gu: u32;
+let gp: *u8;
+let go: u32;
+
+bits 32 naked fn wide() {
+    if ((gu as i64) < 5) { go = 1; }
+    go = ((gp as i64) / 2) as u32;
+    if ((0x90000000 as i64) > 0) { go = 3; }
+}
+
+bits 32 naked fn param(a: u64) {
+    if ((a as i64) > 0) { go = 2; }
+}
+
+fn main() -> i64 {
+    return 0;
+}

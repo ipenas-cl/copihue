@@ -1,37 +1,37 @@
-tests/errors/memfix_enum_outside.lap:28:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:28:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      28 |     h.p.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:36:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:36:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      36 |     h.p.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:47:5: error: the result of 'look' is kept in 'q.e' (in the memory 'q' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:47:5: error: the result of 'look' is kept in 'q.e' (in the memory 'q' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      47 |     q.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:54:5: error: the result of 'look' is kept in 'p.e' (in the memory 'p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:54:5: error: the result of 'look' is kept in 'p.e' (in the memory 'p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      54 |     p.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:61:5: error: the result of 'look' is kept in 'p.e' (in the memory 'p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:61:5: error: the result of 'look' is kept in 'p.e' (in the memory 'p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      61 |     p.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:68:5: error: the result of 'look' is kept in 'xs[0].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:68:5: error: the result of 'look' is kept in 'xs[0].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      68 |     xs[0].e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:76:5: error: the result of 'look' is kept in 'p.s.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:76:5: error: the result of 'look' is kept in 'p.s.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      76 |     p.s.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:83:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:83:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      83 |     gs.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:89:5: error: the result of 'look' is kept in 'gh.s.e' (in the global 'gh', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:89:5: error: the result of 'look' is kept in 'gh.s.e' (in the global 'gh', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      89 |     gh.s.e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:96:5: error: the result of 'look' is kept in 'ga[0].e' (in the global 'ga', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:96:5: error: the result of 'look' is kept in 'ga[0].e' (in the global 'ga', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      96 |     ga[0].e = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:102:5: error: the result of 'look' is kept in 'gl' (a global, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:102:5: error: the result of 'look' is kept in 'gl' (a global, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
     102 |     gl = look(5);
         |     ^
-tests/errors/memfix_enum_outside.lap:109:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/memfix_enum_outside.lap:109:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
     109 |     gs.e = look(5);
         |     ^
 12 errors, compilation failed

@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.41** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.42** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -82,6 +82,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.39): a `u64` is unsigned in `>>`, `/`, `%` and `<`/`>` (it used the signed instructions: `(-1 as u64) >> 60` was -1, `/ 2` was 0). In a naked function, reading the accumulator by name (`rax`, `eax`, `ax`, `al`, `ah`) or a bare `syscall()` after code that overwrote it is an error that names the line (`rax = 24; if (n == 0) {...} rax = rax + 1;` gave `n + 1`). A field of a struct literal and an element of a local array literal take only a value that fits (`P { a: 300 }` with `a: u8` stored 44). A shift by a constant count outside 0..63 is an error (`1 << 64` was 1 at run time and 0 as a `const`), and `9223372036854775808` without a minus sign too. A `u64` takes `0xFFFFFFFFFFFFFFFF` (below).
 - Values that were wrong in silence (0.45.40): an ordered comparison with a pointer is unsigned (`p < q` used the signed jumps, so an address of 2^63 or more, in a higher-half kernel, was below a low one). An operation on a literal of 2^63 or more is a `u64` operation, also between two literals and in a constant (`0xFFFFFFFFFFFFFFFF / 3` was 0, `1 < 0xFFFFFFFFFFFFFFFF` false). A `u64` or a pointer with a signed value that can be negative under `/`, `%` or `<`/`>` is an error that says which conversion to write (the unsigned instruction read -3 as 2^64 - 3). In a naked loop, a read of the accumulator after the same turn put a new value there is no longer refused. Messages say what to write for a literal out of range, a wider integer, `push`/`pop` of a register of another mode, and `x >>= 1` (not an operator).
 - Values that were wrong in silence (0.45.41): `-x` and `~x` of a `u64` are a `u64` (they were an `i64`, so `(-x) >> 60` of 2^63 was -8). `>>` of a pointer is unsigned, and in `bits 16`/`bits 32` so are `/` and `%` of one (`p >> 60` of an upper-half address was -1). `div_raw` and `rem_raw` divide as `/` and `%` do (they were `idiv` for a `u64`). Hosted `-O2` no longer compares two `u64` or two pointers with signed jumps in the early return of `if (a < b) { return a; }`, and no longer folds or shortens a loop whose `u64` comparison is unsigned. `-p[1]` is `-(p[1])` (it was refused as `(-p)[1]`), and a message writes a call with its arguments (below).
+- Values that were wrong in silence (0.45.42): an integer computed from a pointer (`p | 1`, `p & k`, `p * 2`, `p << 1`, `0 - p`, `-p`, `~p`) is a `u64`, so a shift, a division or an ordered comparison of it is unsigned (it was an `i64`: `(p | 1) >> 60` of an upper-half address was -1). A constant and the initializer of a global read a cast to a pointer as the code does (`(0xF000000000000000 as *u8) >> 56` was -16 there and 240 in a function). In `bits 16`/`bits 32` a `u64` compares and divides unsigned (a `u64` parameter given `0x90000000` was below 5), and `x as i64` of an unsigned value of 32 bits or more is an error that says what to write. An error about a binary operation points at its operator, and a place named in a message writes a call with its arguments (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -424,9 +425,9 @@ op_bad.lap:6:9: error: cannot initialize 'c' of type Point with a + b on struct 
 Since 0.45.6 `return a + b` in a function that returns `Point` says the same (`ret_op_bad.lap`, `fn add(a: Point, b: Point) -> Point { return a + b; }`; 0.45.5 said `return value: expected Point, found i64`):
 
 ```
-ret_op_bad.lap:4:16: error: return value: expected Point, found a + b on struct Point; a struct has no '+'; build the result field by field: Point { x: a.x + b.x, ... }
+ret_op_bad.lap:4:14: error: return value: expected Point, found a + b on struct Point; a struct has no '+'; build the result field by field: Point { x: a.x + b.x, ... }
       4 |     return a + b;
-        |                ^
+        |              ^
 1 error, compilation failed
 ```
 
@@ -557,10 +558,10 @@ built_bad.lap:6:9: error: cannot initialize 'a' of type i64 with Point; i64 is n
 built_bad.lap:7:9: error: cannot initialize 'q' of type *Point with Point; take the address of a literal: let q: *Point = &Point { ... };
       7 |     let q: *Point = Point { x: 3, y: 4 };
         |         ^
-built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(...);) and take its address: let r: *Point = &t;
+built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(5);) and take its address: let r: *Point = &t;
       8 |     let r: *Point = make(5);
         |         ^
-built_bad.lap:10:5: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(...);) and use one of its fields: t.x
+built_bad.lap:10:5: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(6);) and use one of its fields: t.x
      10 |     n = make(6);
         |     ^
 4 errors, compilation failed
@@ -843,9 +844,9 @@ fn main() -> i64 {
 With 0.45.12 it printed `254`, `254` and `0`: the sum was cut to 8 bits before it reached the parameter, the return value and the comparison. When the other side of a comparison is as narrow as the arithmetic, or a literal that fits its type, the program could mean the wrapped value or the exact one, so it is an error that shows both (`wrap.lap`, with `x: u8 = 255` and `one: u8 = 1`):
 
 ```
-wrap.lap:4:13: error: 'x + one' is computed as u8 in this comparison and can wrap around; write '((x + one) as u8)' to compare the wrapped value, or 'x as i64 + one' for the exact value
+wrap.lap:4:11: error: 'x + one' is computed as u8 in this comparison and can wrap around; write '((x + one) as u8)' to compare the wrapped value, or 'x as i64 + one' for the exact value
       4 |     if (x + one == 0) {
-        |             ^
+        |           ^
 1 error, compilation failed
 ```
 
@@ -887,9 +888,9 @@ fn main() -> i64 {
 Before 0.45.14 a non-volatile `*p` read 8 bytes whatever its type: `show(*p)` printed the four bytes of `b` and the four after them as one number (151455231 when those were zero), `*q` printed 844433520197631, `*p == -1` was false, and `first(p)`, `let v: i64 = *p` and an argument took the same 8 bytes. Only a sum given to a wider destination cut a narrow `*p` to its type. Reading 8 bytes of a 1-byte object also read memory that was not the object, past the end of a buffer or of a page. A pointer, an `i64`/`u64` and a struct pointee still read 8 bytes, and so does an address with no pointer type (an integer, a register, a parameter without `: T`). Narrow arithmetic on `*p` follows the rule above: `*p + *p == -2` with `p: *i8` is an `i8` sum compared with a literal that fits, so it is an error (`derefwrap.lap`):
 
 ```
-derefwrap.lap:4:15: error: '*p + *p' is computed as i8 in this comparison and can wrap around; write '((*p + *p) as i8)' to compare the wrapped value, or '*p as i64 + *p' for the exact value
+derefwrap.lap:4:12: error: '*p + *p' is computed as i8 in this comparison and can wrap around; write '((*p + *p) as i8)' to compare the wrapped value, or '*p as i64 + *p' for the exact value
       4 |     if (*p + *p == -2) {
-        |               ^
+        |            ^
 1 error, compilation failed
 ```
 
@@ -1332,9 +1333,9 @@ Fix: declare the type you mean (`let k: u8 = 2;` runs the impl for `u8`), or pas
 The same type makes a `let` without a type an integer offset in pointer arithmetic: `foffset.lap` has `let q: *i64 = &t; let k = 8; return q - k;` in `fn below() -> *i64`, which 0.45.19 compiled (it only took a declared integer type as an offset, so `q - k` did not come from `q`):
 
 ```
-foffset.lap:5:16: error: cannot return q - k: it comes from &t (line 3), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
+foffset.lap:5:14: error: cannot return q - k: it comes from &t (line 3), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
       5 |     return q - k;
-        |                ^
+        |              ^
 1 error, compilation failed
 ```
 
@@ -1714,7 +1715,7 @@ fn main() -> i64 {
 `fpart.lap` has `idb` and `mki` as above:
 
 ```
-fpart.lap:18:17: error: cannot store idb(...).p in the global 'gp', which outlives the function: it comes from &t (line 17, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+fpart.lap:18:17: error: cannot store idb(s).p in the global 'gp', which outlives the function: it comes from &t (line 17, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
      18 |     gp = idb(s).p;
         |                 ^
 fpart.lap:24:12: error: cannot store r.v in the global 'gx', which outlives the function: it comes from &t (line 23), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
@@ -1908,13 +1909,13 @@ fn main() -> i64 {
 With `look(5);` alone (`edrop.lap`):
 
 ```
-edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(5);' to drop it on purpose
       9 |     look(5);
         |     ^
 1 error, compilation failed
 ```
 
-0.45.24 compiled it (also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic, `k.get();` of a method, and the same in an `if` or a loop). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for an enum with `Ok` and `Err`. A method is named as the source writes it (`write 'let _ = k.get(...);'`; 0.45.24 named the symbol of the impl, `chk$Chk$i64`, also for a `Result`). `let r = look(0);` with `r` never read is the same error since 0.45.26 (below). No program of `tests/`, `examples/` or `bench/` dropped an enum ([REFERENCE](docs/REFERENCE.md), A discarded enum).
+0.45.24 compiled it (also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic, `k.get();` of a method, and the same in an `if` or a loop). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for an enum with `Ok` and `Err`. A method is named as the source writes it (`write 'let _ = k.get();'`; 0.45.24 named the symbol of the impl, `chk$Chk$i64`, also for a `Result`). `let r = look(0);` with `r` never read is the same error since 0.45.26 (below). No program of `tests/`, `examples/` or `bench/` dropped an enum ([REFERENCE](docs/REFERENCE.md), A discarded enum).
 
 ### A statement that only computes a value is an error (0.45.25)
 
@@ -2131,7 +2132,7 @@ fn main() -> i64 {
 With `r` never read (`eunread.lap`):
 
 ```
-eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
       9 |     let r = look(5);
         |         ^
 1 error, compilation failed
@@ -2246,9 +2247,9 @@ fn main() -> i64 {
 ```
 
 ```
-qk.lap:5:17: error: cannot return &t - gk: it comes from &t (line 5), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
+qk.lap:5:15: error: cannot return &t - gk: it comes from &t (line 5), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
       5 |     return &t - gk;
-        |                 ^
+        |               ^
 1 error, compilation failed
 ```
 
@@ -2576,10 +2577,10 @@ fn main() -> i64 {
 is
 
 ```
-dead.lap:12:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+dead.lap:12:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(1);' to drop it on purpose
      12 |     let r = look(1);
         |         ^
-dead.lap:16:5: error: the result of 'look' is kept in 'h.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+dead.lap:16:5: error: the result of 'look' is kept in 'h.e', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
      16 |     h.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -2706,10 +2707,10 @@ fn main() -> i64 {
 is
 
 ```
-partdead.lap:14:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+partdead.lap:14:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
      14 |     h.s.e = look(5);
         |     ^
-partdead.lap:18:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+partdead.lap:18:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
      18 |     a[0].e = look(5);
         |     ^
 2 errors, compilation failed
@@ -2866,7 +2867,7 @@ fn main() -> i64 {
 is
 
 ```
-viadead.lap:15:5: error: the result of 'look' is kept in 'p.e' (that is h.e: 'p' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+viadead.lap:15:5: error: the result of 'look' is kept in 'p.e' (that is h.e: 'p' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
      15 |     p.e = look(5);
         |     ^
 1 error, compilation failed
@@ -2980,10 +2981,10 @@ fn main() -> i64 {
 is
 
 ```
-chaindead.lap:12:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+chaindead.lap:12:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      12 |     p.e = look(5);
         |     ^
-chaindead.lap:21:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+chaindead.lap:21:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
      21 |     q.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -3209,10 +3210,10 @@ fn main() -> i64 {
 is
 
 ```
-outsidedead.lap:15:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+outsidedead.lap:15:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      15 |     h.p.e = look(5);
         |     ^
-outsidedead.lap:20:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+outsidedead.lap:20:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      20 |     gs.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -3406,10 +3407,10 @@ fn fill(p: *S, t: S) -> i64 {
 the errors are
 
 ```
-indexdead.lap:12:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+indexdead.lap:12:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      12 |     xs[i].e = look(5);
         |     ^
-indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      19 |     p.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -4162,9 +4163,9 @@ fn main() -> i64 {
 ```
 
 ```
-mixbad.lap:4:13: error: 'x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write 'x < (k as u64)' if k is never negative, or '(x as i64) < k' if x is below 2^63
+mixbad.lap:4:11: error: 'x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write 'x < (k as u64)' if k is never negative, or '(x as i64) < k' if x is below 2^63
       4 |     if (x < k) { print_int(1); } else { print_int(0); }
-        |             ^
+        |           ^
 1 error, compilation failed
 ```
 
@@ -4235,9 +4236,9 @@ fn main() -> i64 {
 ```
 
 ```
-negbad.lap:4:14: error: '-x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write '-x < (k as u64)' if k is never negative, or '(-x as i64) < k' if -x is below 2^63
+negbad.lap:4:12: error: '-x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write '-x < (k as u64)' if k is never negative, or '(-x as i64) < k' if -x is below 2^63
       4 |     if (-x < k) { print_int(1); } else { print_int(0); }
-        |              ^
+        |            ^
 1 error, compilation failed
 ```
 
@@ -4269,9 +4270,9 @@ fn main() -> i64 {
 ```
 
 ```
-ptrdivbad.lap:4:20: error: 'p % k' mixes *u8 and i64: the remainder is unsigned and would read a negative k as k + 2^64; write 'p % (k as *u8)' if k is never negative, or '(p as i64) % k' if p is below 2^63
+ptrdivbad.lap:4:18: error: 'p % k' mixes *u8 and i64: the remainder is unsigned and would read a negative k as k + 2^64; write 'p % (k as *u8)' if k is never negative, or '(p as i64) % k' if p is below 2^63
       4 |     print_int((p % k) as i64);
-        |                    ^
+        |                  ^
 1 error, compilation failed
 ```
 
@@ -4367,6 +4368,116 @@ It prints `-2` and `-5`, each on its line (in QEMU; 0.45.40 refused both lines).
 - New: the error of `div_raw` and `rem_raw` with a signed value, above.
 
 Not done in 0.45.41: a naked parameter wider than its register (a design decision, finding 127). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
+
+### An integer computed from a pointer is a `u64` (0.45.42)
+
+A pointer is unsigned in `>>`, `/`, `%` and the ordered comparisons, but an integer operation on one that does not give a pointer (`|`, `&`, `^`, `*`, `/`, `%`, `<<`, `>>` with a number, a number minus a pointer, and unary `-` and `~`) gave an `i64`, so what came next was signed: with `p = 0xF000000000000010`, `(p | 1) >> 60` was -1, `(p & k) > 5` false (also with `k` a `u64`), and `(-low) >> 60` of `low = 0x1000` was -1 (finding 154; in QEMU 0.45.41 gave 10 of 21 forms wrong in 64-bit code, 4 of 7 in `bits 32` and 3 of 5 in `bits 16`). Since 0.45.42 such a result is the address's bits as a `u64` (in `bits 16`/`bits 32`, the 32-bit register, unsigned). `p + k`, `p - k` and `k + p` are still a pointer, `p - q` of two pointers an `i64`, and `!p` 0 or 1. `ptrbits.lap`:
+
+```copihue
+fn main() -> i64 {
+    let p: *u8 = 0xF000000000000010 as *u8;
+    let low: *u8 = 0x1000 as *u8;
+    print_int(((p | 1) >> 60) as i64);
+    println("");
+    print_int(((-low) >> 60) as i64);
+    println("");
+    return 0;
+}
+```
+
+It prints `15` and `15`, each on its line (in QEMU, running the hosted assembly at `-O0` and `-O2`; 0.45.41 gave `-1` and `-1`). Such a value with a signed one that can be negative under `/`, `%` or `<`/`>` is the error of a `u64` with a signed value. `negptrbad.lap` (0.45.41 compiled it as a signed comparison):
+
+```copihue
+fn main() -> i64 {
+    let low: *u8 = 0x1000 as *u8;
+    let k: i64 = -3;
+    if (-low < k) { print_int(1); } else { print_int(0); }
+    println("");
+    return 0;
+}
+```
+
+```
+negptrbad.lap:4:14: error: '-low < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write '-low < (k as u64)' if k is never negative, or '(-low as i64) < k' if -low is below 2^63
+      4 |     if (-low < k) { print_int(1); } else { print_int(0); }
+        |              ^
+1 error, compilation failed
+```
+
+Fix: the reading meant; `if ((-low as i64) < k) { ... }` prints `1`. No program of this repository changes. Tests: `tests/lang/ptr_unsigned_ops.lap`, `tests/memfix/kernel_ptr_ops.lap` (QEMU, 64 bits and `bits 32`; 0.45.41 `FAIL01`).
+
+### A constant reads a cast to a pointer as unsigned (0.45.42)
+
+A constant and the initializer of a global took a cast to a pointer of 2^63 or more as its negative `i64`, while the same expression in a function is unsigned: `(0xF000000000000000 as *u8) >> 56` was -16 in a `const` and 240 in a function, and `/`, `%` and `>` differed the same way (finding 153). Since 0.45.42 the constant evaluator reads a cast to a pointer, and an address plus or minus a number, as unsigned, as the code does; the difference of two addresses is still an `i64`. `constptr.lap`:
+
+```copihue
+const TOP = (0xF000000000000000 as *u8) >> 56;
+
+fn main() -> i64 {
+    print_int(TOP);
+    println("");
+    return 0;
+}
+```
+
+It prints `240` (0.45.41: `-16`). A negative value with it under `/`, `%` or `<`/`>` is the error of a `u64` with a negative literal. `constbad.lap` (0.45.41 compiled it as a signed division):
+
+```copihue
+const HALF = (0xF000000000000000 as *u8) / -2;
+
+fn main() -> i64 {
+    print_int(HALF >> 56);
+    println("");
+    return 0;
+}
+```
+
+```
+constbad.lap:1:42: error: '0xF000000000000000 as *u8 / -2' mixes u64 and a negative literal: the division is unsigned and would read -2 as -2 + 2^64; write '0xF000000000000000 as *u8 / (-2 as u64)' for those bits, or '(0xF000000000000000 as *u8 as i64) / -2' if 0xF000000000000000 as *u8 is below 2^63
+      1 | const HALF = (0xF000000000000000 as *u8) / -2;
+        |                                          ^
+1 error, compilation failed
+```
+
+Fix: the divisor meant; with `const HALF = (0xF000000000000000 as *u8) / 2;` the program prints `120`. Tests: the same two.
+
+### `bits 16`/`bits 32`: a `u64` is unsigned, and `x as i64` of an unsigned value is an error (0.45.42)
+
+In `bits 16`/`bits 32` a `u64` is the 32-bit register (a `u64` in memory cannot be read there), but a comparison or a division of one used the signed instructions: a `u64` parameter given `0x90000000` was below 5, and `a / 3` was negative; also `gu as u64` of a `u32` and the value of a call that returns a `u64` (finding 155; in QEMU 0.45.41 gave 10 of 14 forms wrong). Since 0.45.42 it is unsigned, as a `u32` is. An `i64` there is the same register with the signed instructions (finding 127), so `x as i64` of a `u32`, a `u64` or a pointer of 2^31 or more was a negative number: `(gu as i64) < 5` was true for `gu = 0x90000000`, with no message (finding 156). That is now an error. `casti64.lap`, a kernel fragment:
+
+```copihue
+let gu: u32 = 0x90000000;
+let o: u32;
+
+bits 32 naked fn below5() {
+    if ((gu as i64) < 5) { o = 1; } else { o = 0; }
+}
+
+fn _start() {
+    below5();
+}
+```
+
+```
+casti64.lap:5:16: error: 'gu as i64' in bits 32: an i64 here is the 32-bit register, which the signed instructions read as negative from 2^31 on; write 'gu as u64' for the value of gu, or 'gu as i32' if it is below 2^31
+      5 |     if ((gu as i64) < 5) { o = 1; } else { o = 0; }
+        |                ^
+1 error, compilation failed
+```
+
+Fix: `if ((gu as u64) < 5) { ... }` stores `0` in `o` (in QEMU; 0.45.41 stored `1` for `gu as i64` and for `gu as u64`). A literal (`0x90000000 as i64`) and a signed value are not refused. No program of this repository has the form. Tests: `tests/memfix/kernel_u64_bits32.lap` (QEMU; 0.45.41 `FAIL01`), `tests/errors/memfix_cast_i64_bits32.lap`.
+
+### Hosted `-O2` with values of 2^63 or more (0.45.42)
+
+The probes of hosted `-O2` were repeated with values of 2^63 or more, and this time run: a harness puts the hosted assembly (`-S`, without `--flat`) after a long-mode entry and boots it in QEMU. The forms of the 0.45.41 audit, 30 forms of branch conditions, register locals, strength reduction and power-of-two division, and the 1283 probes of the 64-bit widths (1049 that compile, at `-O0` and `-O2`) give the expected values with 0.45.42. With 0.45.41 the only wrong ones were those of the integer computed from a pointer, above; the same harness shows the findings 149, 150 and 151 with 0.45.40.
+
+### Messages (0.45.42)
+
+- An error about a binary operation points at its operator: `mixbad.lap:4:11` under the `<` of `if (x < k)` (before, `4:13`, under `k`). The column was that of the last token of the right operand, so `return &t - (gk + small());` pointed at the `)`. Only the column and the caret change, in 21 `.err` files: `generic_op`, `memfix_arr_init_value`, `memfix_field_index`, `memfix_frame_arith`, `memfix_frame_generic`, `memfix_frame_indirect`, `memfix_frame_offset`, `memfix_frame_offset_any`, `memfix_global_index`, `memfix_lit_arith_over`, `memfix_local_index`, `memfix_local_read`, `memfix_mixed_sign`, `memfix_ret_struct_op`, `memfix_struct_eq`, `memfix_width_cmp_fit`, `memfix_width_cmp_i8`, `memfix_width_cmp_nested`, `memfix_width_cmp_u8`, `str_while`, `width_cmp_folded`.
+- A place named in a message writes a call with its arguments, as the text of an expression does since 0.45.41: `write 'let _ = look(5);'` (before, `look(...)`), `cannot store idb(s).p in the global 'gp'`, `let t: P = mk(3);`. 18 `.err` files change those lines: `diag_order`, `diag_order_flat`, `memfix_dropped_value`, `memfix_enum_dead_store`, `memfix_enum_discard`, `memfix_enum_kept_index`, `memfix_enum_outside`, `memfix_enum_part_store`, `memfix_enum_unread`, `memfix_enum_via_copy`, `memfix_enum_via_pointer`, `memfix_frame_call_part`, `memfix_frame_int_part`, `memfix_frame_struct_param`, `memfix_let_struct_type`, `memfix_result_discard`, `memfix_struct_eq`, `memfix_struct_indirect_arg`.
+- New: the error of `x as i64` in `bits 16`/`bits 32`, above.
+
+Not done in 0.45.42: a naked parameter wider than its register (a design decision, finding 127), the three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 
@@ -4502,9 +4613,9 @@ fn main() -> i64 {
 sscalar.lap:6:18: error: 'a' is a struct P, not a number; write a field (a.x), &a for its address, or compare field by field
       6 |     let n: i64 = a;
         |                  ^
-sscalar.lap:7:14: error: cannot compare structs with '=='; compare the fields (a.x == b.x && ...), or use a comparison function
+sscalar.lap:7:11: error: cannot compare structs with '=='; compare the fields (a.x == b.x && ...), or use a comparison function
       7 |     if (a == b) { return 1; }
-        |              ^
+        |           ^
 2 errors, compilation failed
 ```
 
@@ -4536,7 +4647,7 @@ fn main() -> i64 {
 With `check(5);` alone (`rdisc.lap`):
 
 ```
-rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
+rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(5);' to drop it on purpose
       9 |     check(5);
         |     ^
 1 error, compilation failed
@@ -4672,9 +4783,9 @@ fn main() -> i64 {
 Before 0.45.16 this was `argument 1 of 'take16': expected i16, found i64` and `expected u8, found i64` at `-O0`, and compiled at `-O1` and `-O2`, where the parser had already folded `0 - 3` into `-3`. A value that does not fit is the literal error at every level (`litop_bad.lap`):
 
 ```
-litop_bad.lap:2:23: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+litop_bad.lap:2:21: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       2 |     let u: u8 = 200 + 100;
-        |                       ^
+        |                     ^
 1 error, compilation failed
 ```
 

@@ -22,9 +22,9 @@ tests/errors/memfix_local_read.lap:24:20: error: index 2 is out of range for s o
 tests/errors/memfix_local_read.lap:25:11: error: index -1 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
      25 |     t = a[-1];
         |           ^
-tests/errors/memfix_local_read.lap:26:15: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
+tests/errors/memfix_local_read.lap:26:13: error: index 3 is out of range for a of type [i64; 3]; the valid indices are 0 to 2
      26 |     t = a[1 + 2];
-        |               ^
+        |             ^
 tests/errors/memfix_local_read.lap:27:11: error: index 4 is out of range for b of type [u8; 4]; the valid indices are 0 to 3
      27 |     t = b[4];
         |           ^

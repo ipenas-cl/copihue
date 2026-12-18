@@ -13,9 +13,9 @@ tests/errors/memfix_frame_indirect.lap:41:14: error: cannot pass q to 'h', a fun
 tests/errors/memfix_frame_indirect.lap:47:7: error: cannot pass a to 'h', a function pointer: the function it calls is not known here and may keep it after it returns: 'a' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or call the function by its name so that this check can read what it does
      47 |     h(a);
         |       ^
-tests/errors/memfix_frame_indirect.lap:53:12: error: cannot pass &t + 8 to 'h', a function pointer: the function it calls is not known here and may keep it after it returns: it comes from &t (line 53), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or call the function by its name so that this check can read what it does
+tests/errors/memfix_frame_indirect.lap:53:10: error: cannot pass &t + 8 to 'h', a function pointer: the function it calls is not known here and may keep it after it returns: it comes from &t (line 53), and 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or call the function by its name so that this check can read what it does
      53 |     h(&t + 8);
-        |            ^
+        |          ^
 tests/errors/memfix_frame_indirect.lap:58:7: error: cannot pass &P { ... } to 'h', a function pointer: the function it calls is not known here and may keep it after it returns: the literal lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or call the function by its name so that this check can read what it does
      58 |     h(&P { x: 1 } as *i64);
         |       ^
