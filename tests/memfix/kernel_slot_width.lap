@@ -1,0 +1,165 @@
+// Flat kernel at 0x8000 for QEMU (0.45.37), with and without --checked: a u8, i8, u16, i16, u32 or
+// i32 local, parameter or global lives in an 8-byte slot, and a store through its address writes only
+// its width; once the address is taken the name is read at that width (finding 128). The checks store
+// through `&x` (directly, and in a callee) into locals, parameters and globals of i8, i16 and i32, and
+// read the name in a `let`, a sum, a comparison and a loop; a u8 is the control. Before the switch to
+// long mode, bits 32 code does the same with an i8 and an i16 global and compares there. With 0.45.36
+// the whole slot was read and its old high bytes stayed (FAIL01). COM1 says MEMOK, or FAIL and the
+// number of the first check that failed.
+
+let bad: i64 = 0;
+let gi8: i8 = 1;
+let gi32: i32 = -1;
+let gu8: u8 = 200;
+let bi8: i8;
+let bi16: i16;
+let bp8: *i8;
+let bp16: *i16;
+let b32ok: u8;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn set16(p: *i16, v: i16) -> i64 {
+    *p = v;
+    return 0;
+}
+
+fn set32(p: *i32, v: i32) -> i64 {
+    *p = v;
+    return 0;
+}
+
+fn param16(x: i16) -> i64 {
+    let p: *i16 = &x;
+    *p = -9;
+    return x == -9;
+}
+
+fn kmain() -> i64 {
+    let a: i8 = 1;
+    let pa: *i8 = &a;
+    *pa = -2;
+    check(1, a == -2);
+    let r: i64 = a;
+    check(2, r == -2);
+    let h: i16 = -1;
+    set16(&h, 3);
+    check(3, h == 3);
+    let w: i32 = 5;
+    set32(&w, -7);
+    let s: i64 = w + 1;
+    check(4, s == -6);
+    let pg: *i8 = &gi8;
+    *pg = -3;
+    check(5, gi8 == -3);
+    set32(&gi32, 12);
+    check(6, gi32 == 12);
+    check(7, param16(4));
+    let neg: i64 = 0;
+    if (a < 0) { neg = 1; }
+    check(8, neg);
+    let i: i64 = 0;
+    let sum: i64 = 0;
+    while (i < 3) {
+        sum = sum + a;
+        i = i + 1;
+    }
+    check(9, sum == -6);
+    let pu: *u8 = &gu8;
+    *pu = 7;
+    check(10, gu8 == 7);
+    check(11, b32ok == 3 && bi8 == -2 && bi16 == -300);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+// bits 32: both slots hold 1, the stores through the pointers write 1 and 2 bytes, and each
+// comparison reads the name.
+bits 32 naked fn slots32() {
+    bi8 = 1;
+    bi16 = 1;
+    bp8 = &bi8;
+    bp16 = &bi16;
+    *bp8 = -2;
+    *bp16 = -300;
+    if (bi8 == -2) { b32ok = b32ok + 1; }
+    if (bi16 == -300) { b32ok = b32ok + 2; }
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    slots32();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

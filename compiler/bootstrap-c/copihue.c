@@ -689,6 +689,7 @@ typedef struct {
     int is_pub;         // 1 if the source said `pub`
     int ms64;           // `ms64 fn` global: a call through it uses the Microsoft x64 convention
     int bad;            // its declaration's type was refused (AF_BAD): a use reports nothing more
+    int addr_taken;     // the program takes its address (`&g`): global_read_size
 } GlobalVar;
 
 typedef struct {
@@ -16615,7 +16616,53 @@ static int fits_imm32_val(long long v) {
     return v >= -2147483648LL && v <= 2147483647LL;
 }
 
+// ---- the width a scalar slot is read at (0.45.37, finding 128) ----
+// A scalar local or global is an 8-byte slot, stored whole with the value's extension, and read
+// whole. A store through its address (`*p = v` with `p = &x`, a callee that writes through it, an
+// atomic) writes only the pointee's width, so a u8, i8, u16, i16, u32 or i32 whose address is
+// taken is read at its width. Before, `let x: i8 = 1; let p: *i8 = &x; *p = -2;` read x as 254.
+
+// bytes and sg of the type when it is an integer narrower than its slot.
+static int narrow_slot(const char* type_name, int is_pointer, int* bytes, int* sg) {
+    int bits = 64;
+    if (is_pointer || !int_name(type_name, &bits, sg) || bits == 64) return 0;
+    *bytes = bits / 8;
+    return 1;
+}
+
+// The bytes a read of the local s takes: its width when narrow and its address is taken, else 8.
+static int local_read_size(Symbol* s, int* sg) {
+    int bytes;
+    if (s && narrow_slot(s->type_name, s->is_pointer, &bytes, sg) && name_addr_taken(g_cur_fn, s->name))
+        return bytes;
+    *sg = 0;
+    return 8;
+}
+
+// The same for a scalar global.
+static int global_read_size(const GlobalVar* g, int* sg) {
+    int bytes;
+    if (g->addr_taken && !g->is_array && narrow_slot(g->type_name, g->is_pointer, &bytes, sg)) return bytes;
+    *sg = 0;
+    return 8;
+}
+
+// Marks every global whose address the program takes, under its name or its source spelling.
+static void mark_addressed_globals(AstNode* n, GlobalSymbolTable* gs) {
+    if (!n) return;
+    if (n->type == AST_ADDR_OF && n->child_count > 0 && n->children[0] &&
+        n->children[0]->type == AST_IDENT && n->children[0]->name) {
+        const char* name = n->children[0]->name;
+        for (int i = 0; i < gs->count; i++) {
+            GlobalVar* g = &gs->vars[i];
+            if (!strcmp(g->name, name) || (g->src_name && !strcmp(g->src_name, name))) g->addr_taken = 1;
+        }
+    }
+    for (int i = 0; i < n->child_count; i++) mark_addressed_globals(n->children[i], gs);
+}
+
 static int scalar_leaf(Codegen* cg, AstNode* n, OpLeaf* L) {
+    int sg;
     memset(L, 0, sizeof *L);
     if (!n) return 0;
     if (n->type == AST_NUMBER) {
@@ -16633,12 +16680,13 @@ static int scalar_leaf(Codegen* cg, AstNode* n, OpLeaf* L) {
         if (sym->size > 1 && !sym->is_pointer) return 0;
         const char* r = local_reg(sym);
         if (r) { L->kind = 1; L->reg = r; return 1; }
+        if (local_read_size(sym, &sg) < 8) return 0;
         L->kind = 2;
         snprintf(L->mem, sizeof L->mem, "rbp%d", sym->offset);
         return 1;
     }
     GlobalVar* gv = global_symtab_lookup(cg->global_symtab, n->name);
-    if (!gv || gv->is_array || gv->is_slice) return 0;
+    if (!gv || gv->is_array || gv->is_slice || global_read_size(gv, &sg) < 8) return 0;
     L->kind = 2;
     snprintf(L->mem, sizeof L->mem, "%s", gv->name);
     L->vol = gv->is_volatile;
@@ -17561,8 +17609,10 @@ static void gen_legacy_load(Codegen* cg, AstNode* p) {
         gen_legacy_addr(cg, p);
         return;
     }
+    int sg;
     if (!legacy_place(cg, p, &lp)) return;
-    if (!legacy_access(t, lp.slot, &a)) {
+    // A scalar global whose address is taken is read at its width (global_read_size).
+    if (!legacy_access(t, lp.slot && global_read_size(g, &sg) == 8, &a)) {
         refuse_legacy_wide(p, t, 0);
         return;
     }
@@ -18970,11 +19020,16 @@ void gen_expr(Codegen* cg, AstNode* n) {
                 emit(cg, "    xor rax, rax\n");
                 return;
             }
+            int slot_sg, slot_sz = local_read_size(sym, &slot_sg);
             if (sym && sym->size > 1 && sym->type_name && !sym->is_pointer) {
                 // This is an array - use lea to get address
                 emit(cg, "    lea rax, [rbp%d]\n", off);
             } else if (local_reg(sym)) {
                 emit(cg, "    mov rax, %s\n", local_reg(sym));
+            } else if (slot_sz < 8) {
+                char rbp_mem[24];
+                snprintf(rbp_mem, sizeof rbp_mem, "rbp%d", off);
+                emit_acc_load(cg, sym->mem ? sym->mem : rbp_mem, slot_sz, slot_sg, sym->is_volatile, n->line, n->col);
             } else if (sym && sym->mem && legacy_bits()) {
                 emit(cg, "    mov eax, [%s]\n", sym->mem);
             } else if (sym && sym->mem) {
@@ -18987,6 +19042,7 @@ void gen_expr(Codegen* cg, AstNode* n) {
             // Try global variable
             GlobalVar* gvar = global_symtab_lookup(cg->global_symtab, n->name);
             if (gvar) {
+                int slot_sg, slot_sz = global_read_size(gvar, &slot_sg);
                 // For arrays, load address; for scalars, load value
                 if (gvar->is_slice) {
                     diag_error(n->line, n->col, "a slice is not a scalar; read .ptr or .len");
@@ -19003,6 +19059,8 @@ void gen_expr(Codegen* cg, AstNode* n) {
                     gen_legacy_load(cg, n);
                 } else if (gvar->is_array) {
                     emit(cg, "    lea rax, [%s]\n", gvar->name);
+                } else if (slot_sz < 8) {
+                    emit_acc_load(cg, gvar->name, slot_sz, slot_sg, gvar->is_volatile, n->line, n->col);
                 } else if (gvar->is_volatile) {
                     // Volatile: this load must stay a memory operand. Do not
                     // fold, CSE, or hoist it (a tick counter or MMIO register
@@ -30165,6 +30223,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
         }
     }
 
+    mark_addressed_globals(ast, &global_symtab);
     if (g_freestanding) note_section_calls(ast);
     emit_link_syms(&cg, ast, &global_symtab);
     NamedSection* text_sec = section_find(".text");

@@ -161,6 +161,10 @@
 #    tests/memfix/kernel_naked_param.lap (0.45.36, with and without --checked) stores and reads through
 #    the pointer parameter of 64-bit naked functions (*p, p[1], p.f, p.arr[1], &p.f), the register
 #    that holds it. 0.45.35 loaded that pointer from [rbp0], which nasm refused.
+#    tests/memfix/kernel_slot_width.lap (0.45.37, with and without --checked) stores through the
+#    address of i8, i16 and i32 locals, parameters and globals (directly and in a callee), in 64-bit
+#    code and in bits 32 code before long mode, and reads the names: their width. 0.45.36 read the
+#    whole 8-byte slot, with its old high bytes.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -421,7 +425,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_bits32_place.lap -O0" "kernel_bits32_place.lap -O2" \
               "kernel_bits32_place.lap -O0 --checked" "kernel_bits32_place.lap -O2 --checked" \
               "kernel_naked_param.lap -O0" "kernel_naked_param.lap -O2" \
-              "kernel_naked_param.lap -O0 --checked" "kernel_naked_param.lap -O2 --checked"; do
+              "kernel_naked_param.lap -O0 --checked" "kernel_naked_param.lap -O2 --checked" \
+              "kernel_slot_width.lap -O0" "kernel_slot_width.lap -O2" \
+              "kernel_slot_width.lap -O0 --checked" "kernel_slot_width.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

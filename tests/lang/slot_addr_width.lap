@@ -1,0 +1,46 @@
+// A u8, i8, u16, i16, u32 or i32 local, parameter or global lives in an 8-byte slot. A store through
+// its address writes only its width, so once the address is taken the name is read at that width
+// (0.45.37, finding 128). With 0.45.36 the whole slot was read, and the old high bytes stayed:
+// 254, -253, 65236, 4294967289, 7, 0. Each value on its line: -2 3 -300 -7 7 1.
+let gi16: i16 = 5;
+let gu8: u8 = 200;
+
+fn set8(p: *i8, v: i8) -> i64 {
+    *p = v;
+    return 0;
+}
+
+fn param(x: i32) -> i64 {
+    let p: *i32 = &x;
+    *p = -7;
+    return x;
+}
+
+fn main() -> i64 {
+    let a: i8 = 1;
+    let pa: *i8 = &a;
+    *pa = -2;
+    print_int(a);
+    println("");
+    let b: i8 = -1;
+    set8(&b, 3);
+    print_int(b);
+    println("");
+    let pg: *i16 = &gi16;
+    *pg = -300;
+    print_int(gi16);
+    println("");
+    print_int(param(9));
+    println("");
+    let pu: *u8 = &gu8;
+    *pu = 7;
+    print_int(gu8);
+    println("");
+    if (a < 0) {
+        print_int(1);
+    } else {
+        print_int(0);
+    }
+    println("");
+    return 0;
+}
