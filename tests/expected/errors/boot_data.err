@@ -1,0 +1,7 @@
+tests/errors/boot_data.lap:5:5: error: --boot writes no data section, so global 'count' would not exist; declare it in the section of _start: section ".boot" @ 0x7C00 { let count ... }
+      5 | let count: u16;
+        |     ^
+tests/errors/boot_data.lap:9:18: error: --boot writes no data section, so this string literal would not exist; put its bytes in a data block (data msg { db 104, 105, 0; }) and use &msg
+      9 |     let s: *u8 = "hi" as *u8;
+        |                  ^
+2 errors, compilation failed

@@ -1,0 +1,30 @@
+// A global of a boot sector lives in the section of _start (0.45.37, finding 132): --boot writes no
+// data section, so a global outside a section had no bytes and nasm refused the sector (`symbol not
+// defined`); now that is a compiler error that says to move it here. Each letter of COPIHUE goes
+// through the global `c` on its way to COM1.
+
+section ".boot" @ 0x7C00 {
+    let c: u16;
+
+    bits 16 naked fn put() {
+        outb(0x3F8, c);
+    }
+
+    bits 16 naked fn _start() {
+        c = 67;
+        put();
+        c = 79;
+        put();
+        c = 80;
+        put();
+        c = 73;
+        put();
+        c = 72;
+        put();
+        c = 85;
+        put();
+        c = 69;
+        put();
+        while (1) { hlt(); }
+    }
+}

@@ -1,0 +1,28 @@
+// compare_exchange on a *volatile u32 and a *volatile i32 (0.45.37, finding 129): it swaps when the
+// cell holds the expected value, leaves it when not, and gives back the old value either way. 0.45.36
+// emitted `pop eax` for the expected value, which does not exist in 64-bit code: the program did not
+// assemble. Each value on its line: 7 9 9 9 -3 -8 -8.
+let cu: u32;
+let ci: i32;
+
+fn main() -> i64 {
+    let q: *volatile u32 = &cu as *volatile u32;
+    let p: *volatile i32 = &ci as *volatile i32;
+    atomic_store_release(q, 7);
+    print_int(compare_exchange(q, 7, 9));
+    println("");
+    print_int(atomic_load_acquire(q));
+    println("");
+    print_int(compare_exchange(q, 1, 5));
+    println("");
+    print_int(atomic_load_acquire(q));
+    println("");
+    atomic_store_release(p, -3);
+    print_int(compare_exchange(p, -3, -8));
+    println("");
+    print_int(compare_exchange(p, 0, 1));
+    println("");
+    print_int(atomic_load_acquire(p));
+    println("");
+    return 0;
+}

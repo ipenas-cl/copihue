@@ -66,6 +66,8 @@ tests/lang/array_match_elems.lap
 tests/lang/assign_cast.lap
 tests/lang/assign_ptr_expr.lap
 tests/lang/assign_wide.lap
+tests/lang/atomic_cx32.lap
+tests/lang/atomic_i32.lap
 tests/lang/atomics.lap
 tests/lang/big_locals.lap
 tests/lang/bitwise_literals.lap
@@ -199,6 +201,7 @@ tests/lang/slice_neg.lap
 tests/lang/slice_oob.lap
 tests/lang/slice_return.lap
 tests/lang/slice.lap
+tests/lang/slot_addr_width.lap
 tests/lang/store_width.lap
 tests/lang/str_many_locals.lap
 tests/lang/str_oob.lap
