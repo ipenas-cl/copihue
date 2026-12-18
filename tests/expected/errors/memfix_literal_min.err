@@ -1,0 +1,10 @@
+tests/errors/memfix_literal_min.lap:8:22: error: integer literal 9223372036854775808 does not fit in i64 (at most 9223372036854775807); write -9223372036854775808 for the smallest i64, or its 64 bits in hex: 0x8000000000000000
+      8 |     let alone: i64 = 9223372036854775808;
+        |                      ^
+tests/errors/memfix_literal_min.lap:9:24: error: integer literal 9223372036854775808 does not fit in i64 (at most 9223372036854775807); write -9223372036854775808 for the smallest i64, or its 64 bits in hex: 0x8000000000000000
+      9 |     let sub: i64 = 5 - 9223372036854775808;
+        |                        ^
+tests/errors/memfix_literal_min.lap:10:24: error: integer literal 9223372036854775808 does not fit in i64 (at most 9223372036854775807); write -9223372036854775808 for the smallest i64, or its 64 bits in hex: 0x8000000000000000
+     10 |     let paren: i64 = -(9223372036854775808);
+        |                        ^
+3 errors, compilation failed

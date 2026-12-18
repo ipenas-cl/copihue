@@ -725,7 +725,8 @@ typedef struct {
     int bad;            // parse_type already reported this type; the caller reports nothing more
 } TypeSpec;
 
-typedef struct { Tok* tokens; int pos, count; int split_shr; } Parser;
+// negated_literal: the next primary is a number right after a unary minus (check_literal_range).
+typedef struct { Tok* tokens; int pos, count; int split_shr; int negated_literal; } Parser;
 #define MAX_TRAP_TEXTS 8
 typedef struct {
     FILE* out;
@@ -2190,18 +2191,24 @@ static void error_expected_type(Parser* p);
 // A literal written in decimal that does not fit in i64 or in 64 bits (0.45.38, finding 135; before,
 // it wrapped with no message: 99999999999999999999 was -1, 18446744073709551615 was -1). Hex and
 // binary keep their 64 bits on purpose (0xFFFF800000001000 is an address). 9223372036854775808 is
-// accepted: `-9223372036854775808`, the smallest i64, is that literal negated.
-static void check_literal_range(Tok t, const char* digits, int range_error, unsigned long long u) {
+// accepted only right after a unary minus: `-9223372036854775808` is the smallest i64 (0.45.39; before,
+// the literal alone was that value too, with no message).
+static void check_literal_range(Tok t, const char* digits, int range_error, unsigned long long u, int negated) {
     int decimal = digits[0] >= '1' && digits[0] <= '9';
     if (range_error)
         diag_error(t.line, t.col, "integer literal %.*s does not fit in 64 bits", t.len, t.s);
+    else if (decimal && u == 9223372036854775808ULL && !negated)
+        diag_error(t.line, t.col, "integer literal %.*s does not fit in i64 (at most 9223372036854775807); "
+                   "write -9223372036854775808 for the smallest i64, or its 64 bits in hex: 0x%llX",
+                   t.len, t.s, u);
     else if (decimal && u > 9223372036854775808ULL)
         diag_error(t.line, t.col, "integer literal %.*s does not fit in i64 (at most 9223372036854775807); "
                    "write its 64 bits in hex: 0x%llX", t.len, t.s, u);
 }
 
-// Turn 42, 1_000, 0xFF, 0b1010, 'A', '\n' into a decimal string
-char* number_literal_to_decimal(Tok t) {
+// Turn 42, 1_000, 0xFF, 0b1010, 'A', '\n' into a decimal string. negated: the literal follows a
+// unary minus.
+char* number_literal_to_decimal(Tok t, int negated) {
     char buf[64];
     long long v = 0;
     if (t.s[0] == '\'') {
@@ -2222,7 +2229,7 @@ char* number_literal_to_decimal(Tok t) {
             u = strtoull(digits + 2, NULL, 2);
         else
             u = strtoull(digits, NULL, 0);
-        check_literal_range(t, digits, errno == ERANGE || k == 79, u);
+        check_literal_range(t, digits, errno == ERANGE || k == 79, u, negated);
         v = (long long)u;
     }
     snprintf(buf, sizeof(buf), "%lld", v);
@@ -3779,13 +3786,15 @@ static AstNode* parse_match(Parser* p) {
 }
 
 AstNode* parse_primary(Parser* p) {
+    int negated = p->negated_literal;
+    p->negated_literal = 0;
     // `match expr { ... }` is an expression. `match(...)` and a bare `match` stay names.
     if (peek_word(p, "match") && match_expr_ahead(p))
         return parse_match(p);
     if (check_tok(p, T_NUM)) {
         Tok t = advance_tok(p);
         AstNode* n = ast_new(AST_NUMBER);
-        n->value = number_literal_to_decimal(t);
+        n->value = number_literal_to_decimal(t, negated);
         return n;
     }
     if (check_tok(p, T_STR)) {
@@ -4001,6 +4010,7 @@ AstNode* parse_unary(Parser* p) {
         advance_tok(p);
         AstNode* neg = ast_new(AST_UNARY);
         neg->op = strdup("-");
+        p->negated_literal = check_tok(p, T_NUM);
         ast_add(neg, parse_unary(p));  // Allow chaining
         return neg;
     }
