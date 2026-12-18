@@ -1,0 +1,35 @@
+// A u64 is unsigned in >>, /, % and the ordered comparisons (0.45.39, finding 140). Before, 64-bit code
+// used the signed instructions (sar, idiv, jl) for a u64 too, so a value of 2^63 or more was a negative
+// number there: (-1 as u64) >> 60 was -1, / 2 was 0, % 10 was -1, and 1 < it was false. The result of
+// an operation on a u64 is a u64. A u32 is zero-extended into 64 bits, so it compares with an i64 as
+// before.
+fn main() -> i64 {
+    let x: u64 = -1 as u64;
+    let one: u64 = 1;
+    let k: i64 = 60;
+    let small: u32 = 7;
+    let neg: i64 = -3;
+    print_int((x >> 60) as i64);
+    println("");
+    print_int((x >> k) as i64);
+    println("");
+    print_int(((x / 2) >> 56) as i64);
+    println("");
+    print_int((x % 10) as i64);
+    println("");
+    print_int(((x / 4) >> 56) as i64);
+    println("");
+    print_int((x % 8) as i64);
+    println("");
+    if (one < x) { print_int(1); } else { print_int(0); }
+    println("");
+    if (x >= one) { print_int(1); } else { print_int(0); }
+    println("");
+    if (neg < small) { print_int(1); } else { print_int(0); }
+    println("");
+    print_int(((x | 0) >> 60) as i64);
+    println("");
+    if (x - one > one) { print_int(1); } else { print_int(0); }
+    println("");
+    return 0;
+}

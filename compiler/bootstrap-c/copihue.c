@@ -8120,7 +8120,7 @@ static int builtin_ret_ty(const char* f, VTy* out) {
 }
 
 static VTy ty_named_int(int bits, int sg) {
-    const char* name = "i64";
+    const char* name = sg ? "i64" : "u64";
     if (bits <= 8) name = sg ? "i8" : "u8";
     else if (bits <= 16) name = sg ? "i16" : "u16";
     else if (bits <= 32) name = sg ? "i32" : "u32";
@@ -8131,12 +8131,14 @@ static VTy ty_named_int(int bits, int sg) {
 // A bare literal adopts the other side when it fits; if it does not, the
 // operation stays i64. Two literals are one literal (ty_binop), except a
 // division by zero, which stays i64. A shift uses the left operand only.
-// 64-bit results stay i64.
+// A 64-bit result is i64, or u64 with a u64 operand (below).
+static int ty_is_u64(VTy t);
+
 static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
     if (shift) {
         if (L.kind == VK_INT && !L.lit && L.bits < 64) return ty_named_int(L.bits, L.sg);
-        return ty_i64();
+        return ty_is_u64(L) ? L : ty_i64();
     }
     if (L.kind != VK_INT || R.kind != VK_INT) return ty_i64();
     if (L.lit && !R.lit && lit_fits(R.bits, R.sg, L.litv)) {
@@ -8151,7 +8153,9 @@ static VTy ty_int_result(VTy L, VTy R, int shift) {
     if (L.lit || R.lit) return ty_i64();
     bits = L.bits > R.bits ? L.bits : R.bits;
     sg = (L.sg && R.sg) ? 1 : 0;
-    if (bits >= 64) return ty_i64();
+    // A 64-bit result is i64, or u64 when an operand is a u64 (0.45.39, finding 140: so `(x + 1) >> 60`
+    // and `x + y < z` stay unsigned); a u32 with an i64 is an i64.
+    if (bits >= 64) return ty_is_u64(L) || ty_is_u64(R) ? ty_named_int(64, 0) : ty_i64();
     return ty_named_int(bits, sg);
 }
 
@@ -8580,15 +8584,38 @@ static VTy match_result_ty(Codegen* cg, AstNode* n) {
     return have ? acc : ty_unk();
 }
 
-// Unsigned 32-bit compare in bits 16/32. A zero-extended u8/u16 still
-// compares correctly with signed jl, because bit 31 is clear. u32 does not.
-static int cmp_legacy_unsigned(Codegen* cg, AstNode* n) {
+// A u64 value: not a literal, which adopts the other operand's type.
+static int ty_is_u64(VTy t) {
+    return t.kind == VK_INT && t.bits == 64 && !t.sg && !t.lit;
+}
+
+// The comparison, / or % n is unsigned. In bits 16/32, a 32-bit unsigned one: a zero-extended u8/u16
+// still compares correctly with signed jl, because bit 31 is clear; u32 does not. In 64-bit code,
+// one with a u64 operand (0.45.39, finding 140; before, u64 took the signed instructions: with
+// x = -1 as u64, x / 2 was 0, x % 10 was -1 and 1 < x was false). A u32 is zero-extended into 64
+// bits, so with an i64 it stays signed.
+static int op_unsigned(Codegen* cg, AstNode* n) {
     VTy L, R, t;
-    if (!legacy_bits() || !n || n->child_count < 2) return 0;
+    if (!n || n->child_count < 2) return 0;
     L = expr_ty(cg, n->children[0]);
     R = expr_ty(cg, n->children[1]);
+    if (!legacy_bits()) return ty_is_u64(L) || ty_is_u64(R);
     t = ty_int_result(L, R, 0);
     return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
+}
+
+// An ordered comparison (<, <=, >, >=) that op_unsigned makes unsigned. The hosted -O2 branch shapes
+// (cond_cmp_ok, match_early_ret) pick signed jumps, so such a comparison stays on emit_cmp_jcc.
+static int ordered_unsigned(Codegen* cg, AstNode* n) {
+    return n->type == AST_COMPARE && n->op && (n->op[0] == '<' || n->op[0] == '>') && op_unsigned(cg, n);
+}
+
+// `x >> k` in 64-bit code shifts in zeros when x is a u64 (shr), and copies the sign bit otherwise
+// (sar) (0.45.39, finding 140; before, always sar: (-1 as u64) >> 60 was -1). bits 16/32 choose in
+// emit_binop_legacy.
+static int shift_unsigned(Codegen* cg, AstNode* n) {
+    return !legacy_bits() && n && n->type == AST_BINOP && n->op && !strcmp(n->op, ">>") && n->child_count == 2 &&
+           ty_is_u64(expr_ty(cg, n->children[0]));
 }
 
 static void widen_to_ty(Codegen* cg, AstNode* e, VTy dst);
@@ -16608,9 +16635,10 @@ static void emit_leaf_reg(Codegen* cg, AstNode* n, const char* reg) {
     else emit(cg, "    xor %s, %s\n", reg, reg);
 }
 
-static void emit_rbx_binop(Codegen* cg, const char* op) {
+static void emit_rbx_binop(Codegen* cg, AstNode* n) {
+    const char* op = n->op;
     if (!strcmp(op, "<<")) emit(cg, "    shl rbx, cl\n");
-    else if (!strcmp(op, ">>")) emit(cg, "    sar rbx, cl\n");
+    else if (!strcmp(op, ">>")) emit(cg, "    %s rbx, cl\n", shift_unsigned(cg, n) ? "shr" : "sar");
     else if (op[0] == '&') emit(cg, "    and rbx, rcx\n");
     else if (op[0] == '|') emit(cg, "    or rbx, rcx\n");
     else if (op[0] == '^') emit(cg, "    xor rbx, rcx\n");
@@ -16624,7 +16652,7 @@ static void emit_rbx(Codegen* cg, AstNode* n) {
     if (n->type == AST_BINOP) {
         emit_rbx(cg, n->children[0]);
         emit_leaf_reg(cg, n->children[1], "rcx");
-        emit_rbx_binop(cg, n->op);
+        emit_rbx_binop(cg, n);
         {
             VTy t = ty_binop(cg, n);
             if (t.kind == VK_INT && !t.lit && t.bits < 64)
@@ -17097,7 +17125,7 @@ static void place_k_raw(Codegen* cg, AstNode* n, const char* dest, int allow) {
         OpLeaf S;
         scalar_leaf(cg, R, &S);
         place_k(cg, L, dest, allow);
-        emit(cg, "    %s %s, %lld\n", op[0] == '>' ? "sar" : "shl", dest, S.imm);
+        emit(cg, "    %s %s, %lld\n", op[0] == '<' ? "shl" : shift_unsigned(cg, n) ? "shr" : "sar", dest, S.imm);
         return;
     }
     int sh = 0;
@@ -17285,11 +17313,14 @@ static int assign_direct(Codegen* cg, AstNode* n) {
     return 1;
 }
 
-static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
+// The operator op on rax and rbx, into rax. uns: in 64-bit code, a u64 >>, / or % (shift_unsigned,
+// op_unsigned): shr, and div with rdx cleared, where a signed one is sar, and idiv with cqo.
+static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg, int uns) {
     int u32 = legacy_bits() && !sg && bits >= 32 && bits < 64;
+    const char* div = uns ? "xor edx, edx\n    div rbx" : "cqo\n    idiv rbx";
     if (legacy_bits()) { emit_binop_legacy(cg, op, u32); return; }
     if (!strcmp(op, "<<")) emit(cg, "    mov rcx, rbx\n    shl rax, cl\n");
-    else if (!strcmp(op, ">>")) emit(cg, "    mov rcx, rbx\n    sar rax, cl\n");
+    else if (!strcmp(op, ">>")) emit(cg, "    mov rcx, rbx\n    %s rax, cl\n", uns ? "shr" : "sar");
     else if (op[0] == '&') emit(cg, "    and rax, rbx\n");
     else if (op[0] == '|') emit(cg, "    or rax, rbx\n");
     else if (op[0] == '^') emit(cg, "    xor rax, rbx\n");
@@ -17304,7 +17335,7 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
         emit(cg, "    xor rax, rax\n");
         emit(cg, "    jmp .L%d_end\n", skip_label);
         emit(cg, ".L%d:\n", skip_label);
-        emit(cg, "    cqo\n    idiv rbx\n");
+        emit(cg, "    %s\n", div);
         emit(cg, ".L%d_end:\n", skip_label);
     } else if (op[0] == '%') {
         int skip_label = new_label(cg);
@@ -17314,7 +17345,7 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
         emit(cg, "    xor rax, rax\n");
         emit(cg, "    jmp .L%d_end\n", skip_label);
         emit(cg, ".L%d:\n", skip_label);
-        emit(cg, "    cqo\n    idiv rbx\n");
+        emit(cg, "    %s\n", div);
         emit(cg, "    mov rax, rdx  ; Move remainder to rax\n");
         emit(cg, ".L%d_end:\n", skip_label);
     }
@@ -17323,9 +17354,10 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
 static void emit_node_binop(Codegen* cg, AstNode* n) {
     VTy t = ty_binop(cg, n);
     int bits = 64, sg = 1;
+    int uns = shift_unsigned(cg, n) || (n->op && (n->op[0] == '/' || n->op[0] == '%') && op_unsigned(cg, n));
     if (legacy_bits()) refuse_shift_count(n, 31);
     if (t.kind == VK_INT) { bits = t.bits; sg = t.sg; }
-    emit_binop_rax_rbx(cg, n->op, bits, sg);
+    emit_binop_rax_rbx(cg, n->op, bits, sg, uns);
 }
 
 static void emit_reg_read(Codegen* cg, const char* name, int bits);
@@ -19568,7 +19600,8 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
 
         if (optimization_level >= 2 && !legacy_bits() && right && right->type == AST_NUMBER) {
             right_val = atol(right->value);
-            if (right_val > 1 && is_power_of_2(right_val)) {
+            // The / and % below are signed; a u64 one keeps div (op_unsigned).
+            if (right_val > 1 && is_power_of_2(right_val) && (n->op[0] == '*' || !op_unsigned(cg, n))) {
                 use_shift = 1;
                 shift_amount = get_log2(right_val);
             }
@@ -19632,7 +19665,7 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
         int uns;
         if (g_inst_disp && n->child_count == 2)
             generic_op_check(n, expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]));
-        uns = cmp_legacy_unsigned(cg, n);
+        uns = op_unsigned(cg, n);
         const char* scc;
         if (o2_hosted() && emit_cmp_raw(cg, n)) {
             g_cmp_unsigned = uns;
@@ -20872,7 +20905,8 @@ static EarlyRet match_early_ret(Codegen* cg, AstNode* fn) {
     if (!st || st->type != AST_IF || st->child_count != 2) return e;
     AstNode* cond = st->children[0];
     AstNode* thenb = st->children[1];
-    if (!cond || cond->type != AST_COMPARE || cond->child_count != 2 || !cond->op) return e;
+    if (!cond || cond->type != AST_COMPARE || cond->child_count != 2 || !cond->op || ordered_unsigned(cg, cond))
+        return e;
     if (!thenb || thenb->type != AST_BLOCK || thenb->child_count != 1) return e;
     AstNode* ret = thenb->children[0];
     if (!ret || ret->type != AST_RETURN || ret->child_count != 1) return e;
@@ -21185,7 +21219,8 @@ static const char* nonneg_reg_of(Codegen* cg, AstNode* n) {
 }
 
 static int cond_cmp_ok(Codegen* cg, AstNode* n) {
-    if (!n || n->type != AST_COMPARE || !n->op || !cmp_fail_jcc(n->op) || n->child_count != 2)
+    if (!n || n->type != AST_COMPARE || !n->op || !cmp_fail_jcc(n->op) || n->child_count != 2 ||
+        ordered_unsigned(cg, n))
         return 0;
     AstNode* a = n->children[0];
     AstNode* b = n->children[1];
@@ -23265,7 +23300,7 @@ static int emit_cmp_jcc(Codegen* cg, AstNode* n, int lab, int succeed) {
     if (!n || n->type != AST_COMPARE || !n->op || n->child_count != 2) return 0;
     if (g_inst_disp)
         generic_op_check(n, expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]));
-    uns = cmp_legacy_unsigned(cg, n);
+    uns = op_unsigned(cg, n);
     g_cmp_unsigned = uns;
     jcc = succeed ? jcc_when_true(n->op, 0) : cmp_fail_jcc(n->op);
     g_cmp_unsigned = 0;
