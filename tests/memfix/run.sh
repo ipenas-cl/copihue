@@ -172,6 +172,9 @@
 #    what a 64-bit naked function put in rax (an immediate into another register, push(rax) and
 #    pop(rax), a write after the code, a loop that tests rax, rax as the left operand, a call's result,
 #    instructions that write no register) and checks the value each one gives back.
+#    tests/memfix/kernel_acc_named_ok.lap (0.45.39, with and without --checked) does the same in bits 32
+#    before long mode with eax, ax and al by name (finding 137): a write after the code, ax and al read
+#    twice, push(eax) and pop(eax), eax as the left operand, a call's result, an asm that writes eax.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -438,7 +441,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_atomic32.lap -O0" "kernel_atomic32.lap -O2" \
               "kernel_atomic32.lap -O0 --checked" "kernel_atomic32.lap -O2 --checked" \
               "kernel_acc_rax_ok.lap -O0" "kernel_acc_rax_ok.lap -O2" \
-              "kernel_acc_rax_ok.lap -O0 --checked" "kernel_acc_rax_ok.lap -O2 --checked"; do
+              "kernel_acc_rax_ok.lap -O0 --checked" "kernel_acc_rax_ok.lap -O2 --checked" \
+              "kernel_acc_named_ok.lap -O0" "kernel_acc_named_ok.lap -O2" \
+              "kernel_acc_named_ok.lap -O0 --checked" "kernel_acc_named_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

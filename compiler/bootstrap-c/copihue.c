@@ -795,22 +795,28 @@ static int g_naked_slot_bytes = 0;
 
 static int legacy_bits(void) { return g_fn_bits == 16 || g_fn_bits == 32; }
 
-// The accumulator of a naked function holds a value the program reads by name, and every
-// expression leaves its own value there. In bits 16/32 (0.45.38, finding 131) that value is the
-// first parameter, which lives in ax or eax; in 64-bit code (0.45.39) it is what rax held when the
-// function began or what the program last put there by name (rax = 24, pop(rax)). g_acc_lost is 0
+// The accumulator of a naked function holds values the program reads by name, and every
+// expression leaves its own value there. Each is followed apart: ACC_PARAM, the first parameter in
+// bits 16/32, which lives in ax or eax (0.45.38, finding 131), and, by width, what the accumulator
+// held when the function began or what the program last put there (rax = 24, pop(eax), a call's
+// result), read by name as rax, eax, ax (or ah) and al, or by a bare syscall() (0.45.39; finding 137
+// in bits 16/32): reading al zero-extends it, which keeps al and changes the wider names. lost is 0
 // while the accumulator still holds that value, and after that the line of the code that
 // overwrote it; reading the value then is an error (acc_read). It cannot be kept: a naked function
 // has no frame, and a slot beside it would be shared by a recursive or an interrupting call.
-// g_acc_loop_read is the first read in the loops being generated, which the next turn reads
-// again; g_acc_break_lost and g_acc_cont_lost are a break and a continue of the innermost loop
-// taken with it overwritten.
-static int g_acc_lost = 0;
-static AstNode* g_acc_loop_read = NULL;
-static int g_acc_break_lost = 0, g_acc_cont_lost = 0;
+// loop_read is the first read in the loops being generated, which the next turn reads again;
+// break_lost and cont_lost are a break and a continue of the innermost loop taken with it
+// overwritten.
+typedef struct { int lost; AstNode* loop_read; int break_lost, cont_lost; } AccTrack;
+enum { ACC_PARAM, ACC_RAX, ACC_EAX, ACC_AX, ACC_AL, ACC_TRACKS };
+static AccTrack g_acc[ACC_TRACKS];
+
+static void acc_lose(int t, int line) {
+    if (!g_acc[t].lost) g_acc[t].lost = line > 0 ? line : 1;
+}
 
 static void acc_overwritten(int line) {
-    if (!g_acc_lost) g_acc_lost = line > 0 ? line : 1;
+    for (int t = 0; t < ACC_TRACKS; t++) acc_lose(t, line);
 }
 
 // The accumulator is followed in this function: every function in bits 16/32 is naked.
@@ -17555,43 +17561,70 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
     return 1;
 }
 
-// ---- the value a naked function follows in its accumulator: the first parameter in bits 16/32
-// (0.45.38, finding 131), rax by name in 64-bit code (0.45.39); g_acc_lost and the loop state are
-// declared next to legacy_bits ----
+// ---- the values a naked function follows in its accumulator (ACC_PARAM, ACC_NAMED; g_acc is
+// declared next to legacy_bits) ----
 
-// n reads the followed value after line overwrote it, there or when the loop comes back to it.
+// The accumulator of this function by its whole name, and the register the message offers for a copy.
+static const char* acc_reg(void) { return g_fn_bits == 16 ? "ax" : g_fn_bits == 32 ? "eax" : "rax"; }
+static const char* acc_copy_reg(void) { return g_fn_bits == 16 ? "si" : g_fn_bits == 32 ? "esi" : "rsi"; }
+
+// n reads a followed value after line overwrote it, there or when the loop comes back to it.
 static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
     const Symbol* s = symtab_lookup_symbol(cg->symtab, n->name);
     const char* when = loop_back ? "the loop comes back to this read" : "this read";
-    const char* what = n->type == AST_CALL || !strcmp(n->name, "rax") ? "is" : "is part of rax,";
-    char decl[96];
+    const char* acc = acc_reg();
+    char what[32], decl[96];
     if (n->type == AST_CALL) {
         diag_error(n->line, n->col, "syscall() takes its number from rax, which line %d overwrites before %s; "
                    "write rax after that line, right before syscall()", line, when);
-    } else if (!s && line == n->line && !loop_back) {
-        diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
-                   "overwrites before this read; put %s first in the expression, or copy it before this line: "
-                   "rsi = rax;", n->name, what, n->name);
-    } else if (!s) {
-        diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s; write %s after "
-                   "that line, or push(rax) before that line and pop(rax) after it", n->name, what, line, when,
-                   n->name);
-    } else {
+    } else if (s) {
         snprintf(decl, sizeof decl, "%s%s", s->type_name ? ": " : "", s->type_name ? s->type_name : "");
         diag_error(n->line, n->col, "'%s' lives in %s, which line %d overwrites before %s; copy it to a local "
                    "at the start of the function: let t%s = %s;", n->name, s->hwreg, line, when, decl, n->name);
+    } else {
+        if (!strcmp(n->name, acc) || (legacy_bits() && !strcmp(n->name, "eax"))) snprintf(what, sizeof what, "is");
+        else snprintf(what, sizeof what, "is part of %s,", acc);
+        if (line == n->line && !loop_back)
+            diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
+                       "overwrites before this read; put %s first in the expression, or copy it before this "
+                       "line: %s = %s;", n->name, what, n->name, acc_copy_reg(), acc);
+        else
+            diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s; write %s "
+                       "after that line, or push(%s) before that line and pop(%s) after it", n->name, what, line,
+                       when, n->name, acc, acc);
     }
 }
 
-// n reads the followed value: in bits 16/32 the parameter that lives in the accumulator, in 64-bit
-// code the accumulator by name, or a bare syscall(), which takes its number from rax.
+// The value n reads: the parameter that lives in the accumulator in bits 16/32, or the accumulator
+// by name or through a bare syscall(), which takes its number from rax; -1 for none.
+static int acc_read_track(Codegen* cg, AstNode* n) {
+    const char* r = acc_name(cg, n);
+    if (n->type == AST_CALL) return ACC_RAX;
+    if (!r) return -1;
+    if (symtab_lookup_symbol(cg->symtab, n->name)) return ACC_PARAM;
+    return !strcmp(r, "rax") ? ACC_RAX : !strcmp(r, "eax") ? ACC_EAX : !strcmp(r, "al") ? ACC_AL : ACC_AX;
+}
+
+// The bits of the value the track t follows.
+static int acc_track_bits(int t) {
+    static const int bits[ACC_TRACKS] = { 32, 64, 32, 16, 8 };
+    return t == ACC_PARAM && g_fn_bits == 16 ? 16 : bits[t];
+}
+
+// The low bits of the accumulator that the read n leaves as the program put them: all for rax and
+// eax (no instruction), 16 for ax and 8 for al (zero-extended into it), none for ah (moved into al).
+// A parameter is read as its register.
+static int acc_kept_bits(Codegen* cg, AstNode* n) {
+    const Symbol* s = symtab_lookup_symbol(cg->symtab, n->name);
+    const char* r = s ? s->hwreg : n->name;
+    return !strcmp(r, "rax") || !strcmp(r, "eax") ? 64 : !strcmp(r, "ax") ? 16 : !strcmp(r, "al") ? 8 : 0;
+}
+
 static void acc_read(Codegen* cg, AstNode* n) {
-    if (!acc_tracked()) return;
-    if (n->type == AST_CALL ? legacy_bits()
-                            : !acc_name(cg, n) || legacy_bits() != !!symtab_lookup_symbol(cg->symtab, n->name))
-        return;
-    if (g_acc_lost) refuse_acc_read(cg, n, g_acc_lost, 0);
-    else if (!g_acc_loop_read) g_acc_loop_read = n;
+    int t = acc_tracked() ? acc_read_track(cg, n) : -1;
+    if (t < 0) return;
+    if (g_acc[t].lost) refuse_acc_read(cg, n, g_acc[t].lost, 0);
+    else if (!g_acc[t].loop_read) g_acc[t].loop_read = n;
 }
 
 static int asm_quiet(const char* src);
@@ -17605,96 +17638,116 @@ static int quiet_call(Codegen* cg, AstNode* n) {
     return n->child_count == 0 && !find_func(cg, n->name) && asm_quiet(n->name);
 }
 
-// n calls the builtin op (push, pop), not a function of the program.
+// n calls the builtin op (push, pop, syscall), not a function of the program.
 static int builtin_call(Codegen* cg, AstNode* n, const char* op) {
     return n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, op) && !find_func(cg, n->name);
 }
 
-// n is a call whose result is rax: a function of the program, or syscall (the documented
-// `syscall(); while (rax == 0)` reads that result).
-static int call_result_rax(Codegen* cg, AstNode* n) {
+// n is a call whose result is the accumulator: a function of the program, or syscall (the
+// documented `syscall(); while (rax == 0)` reads that result).
+static int call_result_acc(Codegen* cg, AstNode* n) {
     return n->type == AST_CALL && n->name && (find_func(cg, n->name) || builtin_call(cg, n, "syscall") ||
                                              builtin_call(cg, n, "syscall6") || builtin_call(cg, n, "syscall2"));
 }
 
-// After the expression n: the accumulator still holds the followed value after the value's own
-// read (the parameter, or rax by name), a quiet call, a push, and a store or a register write,
-// whose value (already followed) stays there. In 64-bit code a write to the accumulator by name
-// (rax = 24, pop(rax)), a call whose result is rax and an asm that puts a value there give it the
-// program's new value, and any other asm leaves it as it was; in bits 16/32 only an assignment to
-// the parameter does, and a write to eax, ax, al or ah by name overwrites the parameter. Anything
-// else overwrites it.
+// What an expression does to a followed value: leaves it, gives the accumulator the program's new
+// value, or overwrites it.
+enum { ACC_KEEP, ACC_SET, ACC_LOSE };
+
+static void acc_apply(int t, int effect, int line) {
+    if (effect == ACC_SET) g_acc[t].lost = 0;
+    else if (effect == ACC_LOSE) acc_lose(t, line);
+}
+
+// After the expression n. Every value stays after a read of the accumulator (its own, or one that
+// leaves at least its bits: acc_kept_bits), a quiet call, a push, a cast (a narrowing is followed in
+// emit_width_trunc), and a store or a register write, whose value (already followed) stays there. A
+// write to the accumulator by name (rax = 24,
+// pop(eax)), a call whose result is the accumulator and an asm that puts a value there give it the
+// program's new value, and any other asm leaves it; for the parameter only an assignment to it
+// does that, and an asm that is not quiet overwrites it. Anything else overwrites every value.
 static void acc_after_expr(Codegen* cg, AstNode* n) {
     const char* text = asm_text(n);
+    int param = ACC_LOSE, named = ACC_LOSE, kept = 64;
     AstNode dst;
-    if (n->type == AST_IDENT && acc_name(cg, n) &&
-        (legacy_bits() ? symtab_lookup_symbol(cg->symtab, n->name) != NULL : !strcmp(n->name, "rax")))
-        return;
-    if (!legacy_bits() && text) {
-        if (asm_names_acc(text)) g_acc_lost = 0;
-        return;
+    if (n->type == AST_IDENT && acc_name(cg, n)) {
+        param = named = ACC_KEEP;
+        kept = acc_kept_bits(cg, n);
+    } else if (text) {
+        param = asm_quiet(text) ? ACC_KEEP : ACC_LOSE;
+        named = asm_names_acc(text) ? ACC_SET : ACC_KEEP;
+    } else if (quiet_call(cg, n) || builtin_call(cg, n, "push") || n->type == AST_FIELD_ASSIGN ||
+               n->type == AST_ARRAY_ASSIGN || n->type == AST_CAST) {
+        param = named = ACC_KEEP;
+    } else if (call_result_acc(cg, n)) {
+        named = ACC_SET;
+    } else if ((n->type == AST_ASSIGN && n->name) || (builtin_call(cg, n, "pop") && n->child_count == 1)) {
+        dst = n->type == AST_ASSIGN ? assigned_name(n) : *n->children[0];
+        if (!acc_name(cg, &dst)) param = named = ACC_KEEP;
+        else {
+            named = ACC_SET;
+            if (symtab_lookup_symbol(cg->symtab, dst.name)) param = ACC_SET;
+        }
     }
-    if (!legacy_bits() && call_result_rax(cg, n)) {
-        g_acc_lost = 0;
-        return;
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        int effect = t == ACC_PARAM ? param : named;
+        acc_apply(t, effect == ACC_KEEP && acc_track_bits(t) > kept ? ACC_LOSE : effect, n->line);
     }
-    if (quiet_call(cg, n) || builtin_call(cg, n, "push") || n->type == AST_FIELD_ASSIGN ||
-        n->type == AST_ARRAY_ASSIGN)
-        return;
-    if (n->type == AST_ASSIGN && n->name) dst = assigned_name(n);
-    else if (builtin_call(cg, n, "pop") && n->child_count == 1) dst = *n->children[0];
-    else {
-        acc_overwritten(n->line);
-        return;
-    }
-    if (!acc_name(cg, &dst)) return;
-    if (!legacy_bits() || symtab_lookup_symbol(cg->symtab, dst.name)) g_acc_lost = 0;
-    else acc_overwritten(n->line);
 }
 
 // After the statement n: the statements that write the accumulator only through their expressions
 // are followed there; a break or a continue takes its state to the loop; any other statement (a
 // return, a match, a jmp) overwrites it.
 static void acc_after_stmt(AstNode* n) {
-    switch (n->type) {
-    case AST_BLOCK: case AST_LET: case AST_IF: case AST_WHILE: case AST_CALL: case AST_ASSIGN:
-    case AST_ARRAY_ASSIGN: case AST_FIELD_ASSIGN: case AST_MEM_STORE:
-        return;
-    case AST_BREAK:
-        if (!g_acc_break_lost) g_acc_break_lost = g_acc_lost;
-        return;
-    case AST_CONTINUE:
-        if (!g_acc_cont_lost) g_acc_cont_lost = g_acc_lost;
-        return;
-    default:
-        acc_overwritten(n->line);
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        switch (n->type) {
+        case AST_BLOCK: case AST_LET: case AST_IF: case AST_WHILE: case AST_CALL: case AST_ASSIGN:
+        case AST_ARRAY_ASSIGN: case AST_FIELD_ASSIGN: case AST_MEM_STORE:
+            break;
+        case AST_BREAK:
+            if (!g_acc[t].break_lost) g_acc[t].break_lost = g_acc[t].lost;
+            break;
+        case AST_CONTINUE:
+            if (!g_acc[t].cont_lost) g_acc[t].cont_lost = g_acc[t].lost;
+            break;
+        default:
+            acc_lose(t, n->line);
+        }
     }
 }
 
-// A loop: its reads of the parameter run again after the body and the increment, and after each
-// continue; after the loop come the end of the test and each break.
-typedef struct { AstNode* read; int break_lost; int cont_lost; int entry; } AccLoop;
-
-static void acc_loop_enter(AccLoop* saved) {
-    saved->entry = g_acc_lost;
-    saved->read = g_acc_loop_read;
-    saved->break_lost = g_acc_break_lost;
-    saved->cont_lost = g_acc_cont_lost;
-    g_acc_loop_read = NULL;
-    g_acc_break_lost = 0;
-    g_acc_cont_lost = 0;
+// A loop: its reads run again after the body and the increment, and after each continue; after the
+// loop come the end of the test and each break. saved holds the tracks of the code around it.
+static void acc_loop_enter(AccTrack* saved) {
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        saved[t] = g_acc[t];
+        g_acc[t].loop_read = NULL;
+        g_acc[t].break_lost = g_acc[t].cont_lost = 0;
+    }
 }
 
 // body_leaves: the body always ends in a break or a return, so its end does not come back.
-static void acc_loop_leave(Codegen* cg, const AccLoop* saved, int body_leaves) {
-    int again = body_leaves ? g_acc_cont_lost : g_acc_lost ? g_acc_lost : g_acc_cont_lost;
-    AstNode* r = g_acc_loop_read;
-    if (again && r)
-        refuse_acc_read(cg, r, again, 1);
-    g_acc_lost = again ? again : saved->entry ? saved->entry : g_acc_break_lost;
-    g_acc_loop_read = saved->read ? saved->read : again ? NULL : r;
-    g_acc_break_lost = saved->break_lost;
-    g_acc_cont_lost = saved->cont_lost;
+static void acc_loop_leave(Codegen* cg, const AccTrack* saved, int body_leaves) {
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        AccTrack* a = &g_acc[t];
+        int again = body_leaves ? a->cont_lost : a->lost ? a->lost : a->cont_lost;
+        AstNode* r = a->loop_read;
+        if (again && r) refuse_acc_read(cg, r, again, 1);
+        a->lost = again ? again : saved[t].lost ? saved[t].lost : a->break_lost;
+        a->loop_read = saved[t].loop_read ? saved[t].loop_read : again ? NULL : r;
+        a->break_lost = saved[t].break_lost;
+        a->cont_lost = saved[t].cont_lost;
+    }
+}
+
+// The lines that overwrote each value, around code after which the accumulator holds again what it
+// held before (a push and a pop around it).
+static void acc_save_lost(int* lost) {
+    for (int t = 0; t < ACC_TRACKS; t++) lost[t] = g_acc[t].lost;
+}
+
+static void acc_restore_lost(const int* lost) {
+    for (int t = 0; t < ACC_TRACKS; t++) g_acc[t].lost = lost[t];
 }
 
 // The right operand of `op eax, ebx` in bits 16/32. ebx (a naked lvalue) and edx (the high half of
@@ -17702,11 +17755,12 @@ static void acc_loop_leave(Codegen* cg, const AccLoop* saved, int body_leaves) {
 // back into eax, so the accumulator holds again what it held before the right operand. The caller
 // pops ebx.
 static void gen_legacy_right(Codegen* cg, AstNode* right) {
-    int lost = g_acc_lost;
+    int lost[ACC_TRACKS];
+    acc_save_lost(lost);
     emit(cg, "    push ebx\n    push eax\n    push edx\n");
     gen_expr(cg, right);
     emit(cg, "    mov ebx, eax\n    pop edx\n    pop eax\n");
-    g_acc_lost = lost;
+    acc_restore_lost(lost);
 }
 
 // A place in bits 16/32: its address is sym+off (a global, a field of a global struct, an element
@@ -22741,12 +22795,13 @@ static void emit_cmp_acc(Codegen* cg, AstNode* n) {
         emit_rbx(cg, n->children[1]);
         emit(cg, "    cmp rax, rbx\n");
     } else {
-        int lost = g_acc_lost;  // the pop gives the accumulator back its left value
+        int lost[ACC_TRACKS];  // the pop gives the accumulator back its left value
+        acc_save_lost(lost);
         emit(cg, "    push rax\n");
         gen_expr(cg, n->children[1]);
         emit(cg, "    mov rbx, rax\n    pop rax\n");
         emit(cg, "    cmp rax, rbx\n");
-        g_acc_lost = lost;
+        acc_restore_lost(lost);
     }
 }
 
@@ -23515,18 +23570,22 @@ static void gen_pair_return(Codegen* cg, AstNode* n) {
     emit(cg, "    jmp .Lret_%s\n", g_fn_name);
 }
 
-// The arms of an if once its condition has jumped: then, the jump over else, else. In bits 16/32
-// each arm starts with the accumulator as the condition left it, and after the if it is
-// overwritten when an arm that falls through overwrote it (finding 131).
+// The arms of an if once its condition has jumped: then, the jump over else, else. In a naked
+// function each arm starts with the accumulator as the condition left it, and after the if a
+// followed value is overwritten when an arm that falls through overwrote it (findings 131, 137).
 static void gen_if_arms(Codegen* cg, AstNode* then_arm, AstNode* else_arm, int else_lab, int end_lab) {
-    int at_cond = g_acc_lost, then_lost;
+    int at_cond[ACC_TRACKS], then_lost[ACC_TRACKS];
+    int then_leaves = node_always_leaves(then_arm), else_leaves = else_arm && node_always_leaves(else_arm);
+    acc_save_lost(at_cond);
     gen_stmt(cg, then_arm);
-    then_lost = node_always_leaves(then_arm) ? 0 : g_acc_lost;
+    acc_save_lost(then_lost);
     emit(cg, "    jmp .L%d\n.L%d:\n", end_lab, else_lab);
-    g_acc_lost = at_cond;
+    acc_restore_lost(at_cond);
     if (else_arm) gen_stmt(cg, else_arm);
-    if (else_arm && node_always_leaves(else_arm)) g_acc_lost = 0;
-    if (then_lost) g_acc_lost = then_lost;
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        if (else_leaves) g_acc[t].lost = 0;
+        if (then_lost[t] && !then_leaves) g_acc[t].lost = then_lost[t];
+    }
     emit(cg, ".L%d:\n", end_lab);
 }
 
@@ -24070,8 +24129,8 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         // that loop moved later functions enough to slow `match`.
         if (if_at >= 0) emit(cg, "align 32\n");
         emit(cg, ".L%d:\n", start_lab);
-        AccLoop acc_outer;
-        acc_loop_enter(&acc_outer);
+        AccTrack acc_outer[ACC_TRACKS];
+        acc_loop_enter(acc_outer);
         int branched = 0;
         if (!legacy_bits() && o2_hosted() && can_branch_cond(cg, n->children[0])) {
             g_fwd_ok = 0;
@@ -24135,7 +24194,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         emit(cg, ".L%d:\n", cont_lab);
         if (n->child_count > 2)
             gen_stmt(cg, n->children[2]);
-        acc_loop_leave(cg, &acc_outer, node_always_leaves(n->children[1]));
+        acc_loop_leave(cg, acc_outer, node_always_leaves(n->children[1]));
         emit(cg, "    jmp .L%d\n.L%d:\n", start_lab, end_lab);
     } else if (n->type == AST_BREAK || n->type == AST_CONTINUE) {
         if (g_loop_depth == 0) {
@@ -29081,8 +29140,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_fn_flags = n->flags;
     g_fn_bits = bits;
     g_cur_fn = n;
-    g_acc_lost = 0;
-    g_acc_loop_read = NULL;
+    memset(g_acc, 0, sizeof g_acc);
     /* `?` becomes a match before the frame, the register plan, and -O2
      * while shapes look at the body. A nested call generates its own
      * function later; the return enum is already stored on the match. */
