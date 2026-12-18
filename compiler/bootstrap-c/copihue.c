@@ -11936,6 +11936,14 @@ static int callee_saved_reg(const char* r) {
     return r && (!strcmp(r, "r12") || !strcmp(r, "r13") || !strcmp(r, "r14") || !strcmp(r, "r15"));
 }
 
+// The value an atomic gives back is its pointee's: a 32-bit operation leaves eax, zero-extended,
+// and an i32 is sign-extended from it (0.45.37, finding 130: before, -5 read as 4294967291).
+// Returns 1, gen_atomic_builtin's "handled".
+static int atomic_value(Codegen* cg, int bits, int sg) {
+    if (bits == 32 && sg) emit(cg, "    movsxd rax, eax\n");
+    return 1;
+}
+
 static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
     const char* f = n->name;
     int bits = 0, sg = 0;
@@ -11978,7 +11986,7 @@ static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
     if (!strcmp(f, "atomic_load_acquire") || !strcmp(f, "atomic_load_seq_cst")) {
         emit(cg, "    mov %s, %s [%s]\n", acc, width, direct ? mem : "r11");
         if (!strcmp(f, "atomic_load_seq_cst")) emit(cg, "    mfence\n");
-        return 1;
+        return atomic_value(cg, bits, sg);
     }
     if (store) {
         const char* src = acc;
@@ -12010,7 +12018,7 @@ static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
         emit(cg, "    pop %s\n", acc);
         if (!direct) emit(cg, "    pop r11\n");
         emit(cg, "    lock cmpxchg %s [%s], %s\n", width, direct ? mem : "r11", accd);
-        return 1;
+        return atomic_value(cg, bits, sg);
     }
     // A discarded fetch_add / atomic_add does not need the old value.
     // lock xadd reads and writes the addend register, so the next
@@ -12034,12 +12042,12 @@ static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
     if (!direct) emit(cg, "    pop r11\n");
     if (!strcmp(f, "swap")) {
         emit(cg, "    xchg %s [%s], %s\n", width, direct ? mem : "r11", acc);
-        return 1;
+        return atomic_value(cg, bits, sg);
     }
     if (!strcmp(f, "atomic_add")) emit(cg, "    mov %s, %s\n", accd, acc);
     emit(cg, "    lock xadd %s [%s], %s\n", width, direct ? mem : "r11", acc);
     if (!strcmp(f, "atomic_add")) emit(cg, "    add %s, %s\n", acc, accd);
-    return 1;
+    return atomic_value(cg, bits, sg);
 }
 
 // syscall(nr, a1, ..., a6): rax is the number, then rdi, rsi, rdx, r10, r8, r9;
