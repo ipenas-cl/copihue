@@ -25,8 +25,9 @@ bits 32 naked fn stores(v: u8, p: *S) {
     p.a = t;
 }
 
+// p lives in eax, so it is read first (0.45.38, finding 131: after `g8 + ...` eax is that sum).
 bits 32 naked fn reads(p: *S) -> u32 {
-    return g8 + gi32 + rec.w + ga[2] + gps.d + p.d + *gp;
+    return p.d + g8 + gi32 + rec.w + ga[2] + gps.d + *gp;
 }
 
 bits 16 naked fn store16(v: u16) {

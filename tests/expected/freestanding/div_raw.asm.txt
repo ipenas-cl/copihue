@@ -133,6 +133,8 @@ raw_nested:
 __frame_raw_nested equ 80
 bits 32
 raw32:
+    mov [__loc_raw32_0], eax
+    mov eax, [__loc_raw32_0]
     push ebx
     push eax
     push edx
@@ -145,6 +147,7 @@ raw32:
     idiv ebx
     pop edx
     pop ebx
+    mov eax, [__loc_raw32_0]
     push ebx
     push eax
     push edx
@@ -160,9 +163,12 @@ raw32:
     pop ebx
     mov edx, eax
     ret
+__loc_raw32_0: dd 0
 bits 64
 bits 32
 raw32u:
+    mov [__loc_raw32u_0], eax
+    mov eax, [__loc_raw32u_0]
     push ebx
     push eax
     push edx
@@ -175,6 +181,7 @@ raw32u:
     div ebx
     pop edx
     pop ebx
+    mov eax, [__loc_raw32u_0]
     push ebx
     push eax
     push edx
@@ -190,6 +197,7 @@ raw32u:
     pop ebx
     mov edx, eax
     ret
+__loc_raw32u_0: dd 0
 bits 64
 bits 16
 raw16:
