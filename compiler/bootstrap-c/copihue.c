@@ -8550,7 +8550,7 @@ static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) 
 // integer type dst: the range dst holds, and the two ways to write it (0.45.40; before, the message
 // did not say what to write).
 static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what) {
-    char spelled[32], lo[24], hi[24], low_bits[24], kept[32];
+    char spelled[32], lo[24], hi[24], low_bits[32], kept[32];
     long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
     lit_spelling(lit, spelled, sizeof spelled);
     if (dst.sg) {
