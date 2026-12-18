@@ -1,0 +1,165 @@
+// Flat kernel at 0x8000 for QEMU (0.45.40), with and without --checked: in a naked function a read of
+// the accumulator in a loop after the same turn put a new value there (rax = 5, a call's result, both
+// arms of an if) reads that value, not one the end of the previous turn left. 0.45.39 took it for a
+// read the next turn makes again and refused each of these loops, whose end overwrites rax. In 64
+// bits and in bits 32 before long mode (eax; _start calls it and kmain checks what it stored). A
+// pop, an asm and a write to al are not a new value: a read after them in such a loop is still an
+// error. COM1 says MEMOK, or FAIL and the number of the first check that failed.
+
+let bad: i64 = 0;
+let o32: u32;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+naked fn twice(n) {
+    return n + n;
+}
+
+naked fn written_each_turn(n) {
+    rsi = 0;
+    rdx = 3;
+    while (rdx != 0) {
+        rax = 5;
+        rsi = rax + rsi;
+        rdx = rdx - 1;
+    }
+    rax = rsi;
+    return rax;
+}
+
+naked fn call_each_turn(n) {
+    rdx = 2;
+    rsi = 0;
+    while (rdx != 0) {
+        rax = twice(n);
+        rsi = rax;
+        rdx = rdx - 1;
+    }
+    rax = rsi;
+    return rax;
+}
+
+naked fn both_arms(n) {
+    rdx = 3;
+    rsi = 0;
+    while (rdx != 0) {
+        if (rdx == 2) { rax = 2; } else { rax = 5; }
+        rsi = rax + rsi;
+        rdx = rdx - 1;
+    }
+    rax = rsi;
+    return rax;
+}
+
+naked fn before_continue(n) {
+    rdx = 2;
+    rsi = 0;
+    while (rdx != 0) {
+        rdx = rdx - 1;
+        rax = 5;
+        rsi = rax + rsi;
+        if (rdx == 9) { continue; }
+        rdi = 0;
+    }
+    rax = rsi;
+    return rax;
+}
+
+bits 32 naked fn written_each_turn32() {
+    edx = 3;
+    esi = 0;
+    while (edx != 0) {
+        eax = 7;
+        esi = eax + esi;
+        edx = edx - 1;
+    }
+    o32 = esi as u32;
+}
+
+fn kmain() -> i64 {
+    check(1, written_each_turn(5) == 15);
+    check(2, call_each_turn(5) == 10);
+    check(3, both_arms(5) == 12);
+    check(4, before_continue(5) == 10);
+    check(5, o32 == 21);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    written_each_turn32();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

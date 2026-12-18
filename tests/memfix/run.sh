@@ -180,6 +180,9 @@
 #    tests/memfix/kernel_ptr_order.lap (0.45.40, with and without --checked) compares an address of
 #    2^63 and up with a low one, in 64-bit code and (2^31 and up) in bits 32 before long mode: unsigned
 #    (finding 141). 0.45.39 used signed jumps, so the high address was below the low one.
+#    tests/memfix/kernel_acc_loop_ok.lap (0.45.40, with and without --checked) reads the accumulator
+#    in a naked loop after the same turn put a new value there, in 64 bits and in bits 32, and checks
+#    the values. 0.45.39 refused those loops.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -452,7 +455,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_u64_ops.lap -O0" "kernel_u64_ops.lap -O2" \
               "kernel_u64_ops.lap -O0 --checked" "kernel_u64_ops.lap -O2 --checked" \
               "kernel_ptr_order.lap -O0" "kernel_ptr_order.lap -O2" \
-              "kernel_ptr_order.lap -O0 --checked" "kernel_ptr_order.lap -O2 --checked"; do
+              "kernel_ptr_order.lap -O0 --checked" "kernel_ptr_order.lap -O2 --checked" \
+              "kernel_acc_loop_ok.lap -O0" "kernel_acc_loop_ok.lap -O2" \
+              "kernel_acc_loop_ok.lap -O0 --checked" "kernel_acc_loop_ok.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

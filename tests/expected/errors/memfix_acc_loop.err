@@ -1,0 +1,10 @@
+tests/errors/memfix_acc_loop.lap:16:15: error: 'rax' is the accumulator, which line 18 overwrites before the loop comes back to this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+     16 |         rsi = rax;
+        |               ^
+tests/errors/memfix_acc_loop.lap:27:15: error: 'rax' is the accumulator, which line 29 overwrites before the loop comes back to this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+     27 |         rsi = rax;
+        |               ^
+tests/errors/memfix_acc_loop.lap:38:15: error: 'rax' is the accumulator, which line 40 overwrites before the loop comes back to this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+     38 |         rsi = rax;
+        |               ^
+3 errors, compilation failed
