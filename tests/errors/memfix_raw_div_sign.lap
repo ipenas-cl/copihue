@@ -1,0 +1,23 @@
+// div_raw and rem_raw divide as / and % do (0.45.41, finding 149): with a u64 operand the division
+// is the unsigned div, and a signed operand that can be negative, or a negative literal, is the error
+// of / (memfix_mixed_sign.lap), with the call to write. Before, they were idiv whatever the types:
+// div_raw(x, 16) with x = 0xF000000000000000 was a negative number, and div_raw(x, k) with k = -3
+// compiled without a word. In bits 32 the same with a u32 and an i32.
+let gu: u32;
+let gj: i32;
+let go: u32;
+
+bits 32 naked fn legacy() {
+    go = div_raw(gu, gj);
+}
+
+fn main() -> i64 {
+    let x: u64 = 0xF000000000000000;
+    let k: i64 = -3;
+    let q = div_raw(x, k);
+    let r = rem_raw(x, -2);
+    let s = rem_raw(k, x);
+    print_int(q as i64 + r as i64 + s as i64);
+    println("");
+    return 0;
+}

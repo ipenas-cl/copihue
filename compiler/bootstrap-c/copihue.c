@@ -8183,7 +8183,7 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
     { "open", BR_I64 }, { "read", BR_I64 }, { "write", BR_I64 }, { "close", BR_I64 },
     { "inb", BR_I64 }, { "inw", BR_I64 }, { "inl", BR_I64 },
     { "outb", BR_I64 }, { "outw", BR_I64 }, { "outl", BR_I64 },
-    { "div_raw", BR_I64 }, { "rem_raw", BR_I64 },
+    { "div_raw", BR_NONE }, { "rem_raw", BR_NONE },   // the type of / and % on the arguments (expr_ty)
     { "rdmsr", BR_I64 }, { "wrmsr", BR_I64 }, { "ltr", BR_I64 },
     { "read_cr0", BR_I64 }, { "read_cr2", BR_I64 }, { "read_cr3", BR_I64 }, { "read_cr4", BR_I64 },
     { "write_cr0", BR_I64 }, { "write_cr3", BR_I64 }, { "write_cr4", BR_I64 },
@@ -8217,6 +8217,14 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
 // every mode (gen_syscall_builtin).
 static int is_syscall_builtin(const char* f) {
     return !strcmp(f, "syscall") || !strcmp(f, "syscall6") || !strcmp(f, "syscall2");
+}
+
+// The operator div_raw and rem_raw are without the zero test: "/" and "%"; NULL for any other name.
+static const char* raw_div_op(const char* f) {
+    if (!f) return NULL;
+    if (!strcmp(f, "div_raw")) return "/";
+    if (!strcmp(f, "rem_raw")) return "%";
+    return NULL;
 }
 
 // The entry of a built-in function, or -1.
@@ -8515,6 +8523,10 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
             int ab = 0, asg = 0;
             if (atomic_pointee(cg, n->children[0], &ab, &asg)) return ty_named_int(ab, asg);
         }
+        // div_raw and rem_raw: the type / and % give (0.45.41, finding 149; before, i64, so the quotient
+        // of a u32 of 2^31 or more compared as a negative number in bits 32).
+        if (raw_div_op(n->name) && n->child_count == 2)
+            return ty_int_result(expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]), 0);
         if (builtin_ret_ty(n->name, &b)) return b;
         Symbol* loc = (!n->qual && cg && cg->symtab) ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
         GlobalVar* gv = (!loc && cg && cg->global_symtab) ? global_symtab_lookup(cg->global_symtab, n->name) : NULL;
@@ -8775,16 +8787,18 @@ static int ty_is_u64(VTy t) {
 // u8/u16 still compares correctly with signed jl, because bit 31 is clear; u32 does not. In 64-bit
 // code, one with a u64 operand (0.45.39, finding 140; before, u64 took the signed instructions: with
 // x = -1 as u64, x / 2 was 0, x % 10 was -1 and 1 < x was false). A u32 is zero-extended into 64
-// bits, so with an i64 it stays signed.
-static int op_unsigned(Codegen* cg, AstNode* n) {
-    VTy L, R, t;
-    if (!n || n->child_count < 2) return 0;
-    L = expr_ty(cg, n->children[0]);
-    R = expr_ty(cg, n->children[1]);
+// bits, so with an i64 it stays signed. ty_pair_unsigned is the rule on the operand types L and R.
+static int ty_pair_unsigned(VTy L, VTy R) {
+    VTy t;
     if (L.kind == VK_PTR || R.kind == VK_PTR) return 1;
     if (!legacy_bits()) return ty_is_u64(L) || ty_is_u64(R);
     t = ty_int_result(L, R, 0);
     return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
+}
+
+static int op_unsigned(Codegen* cg, AstNode* n) {
+    if (!n || n->child_count < 2) return 0;
+    return ty_pair_unsigned(expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]));
 }
 
 // An ordered comparison (<, <=, >, >=) that op_unsigned makes unsigned. The hosted -O2 branch shapes
@@ -9288,31 +9302,44 @@ static void diag_narrow_compare(AstNode* e, VTy t) {
     free(exact);
 }
 
-// The text of operand i of binary n, as `(e as ty)` when ty is given, with e's own parentheses when
-// e is an operation.
+// The text of operand i of binary n, as `(e as ty)` when ty is given (`e as ty` as an argument of
+// div_raw or rem_raw), with e's own parentheses when e is an operation.
 static void append_side(AstNode* n, int i, const char* ty, char** s, int* len, int* cap) {
     AstNode* e = as_written(n->children[i]);
     int keep = 0;
-    if (ty) buf_add(s, len, cap, "(");
+    int paren = ty && n->type != AST_CALL;
+    if (paren) buf_add(s, len, cap, "(");
     append_operand(e, is_binary_text(e), &keep, s, len, cap);
     if (ty) {
         buf_add(s, len, cap, " as ");
         buf_add(s, len, cap, ty);
-        buf_add(s, len, cap, ")");
     }
+    if (paren) buf_add(s, len, cap, ")");
 }
 
 // Binary n written with operand i converted to ty: `x < (k as u64)`.
+// A call of div_raw or rem_raw: `div_raw(x, (k as u64))`.
 static char* binop_text_cast(AstNode* n, int i, const char* ty) {
+    int call = n->type == AST_CALL;
     char* s = NULL;
     int len = 0, cap = 0;
-    buf_add(&s, &len, &cap, "");
+    buf_add(&s, &len, &cap, call ? n->name : "");
+    if (call) buf_add(&s, &len, &cap, "(");
     append_side(n, 0, i == 0 ? ty : NULL, &s, &len, &cap);
-    buf_add(&s, &len, &cap, " ");
-    buf_add(&s, &len, &cap, n->op);
-    buf_add(&s, &len, &cap, " ");
+    if (call) buf_add(&s, &len, &cap, ", ");
+    else {
+        buf_add(&s, &len, &cap, " ");
+        buf_add(&s, &len, &cap, n->op);
+        buf_add(&s, &len, &cap, " ");
+    }
     append_side(n, 1, i == 1 ? ty : NULL, &s, &len, &cap);
+    if (call) buf_add(&s, &len, &cap, ")");
     return s;
+}
+
+// The operator binary n computes: its own, or / and % for div_raw and rem_raw.
+static const char* node_sign_op(AstNode* n) {
+    return n->type == AST_CALL ? raw_div_op(n->name) : n->op;
 }
 
 // Binary n, under /, % or an ordered comparison, mixes operand ui of unsigned type ut (a u64, a
@@ -9321,12 +9348,13 @@ static char* binop_text_cast(AstNode* n, int i, const char* ty) {
 // The fixes: convert the signed side; or, when the unsigned side is not a literal (which is 2^63 or
 // more), the unsigned side.
 static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, int w) {
-    char* text = expr_text(n, 0);
+    char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
     char* s_text = expr_text(n->children[1 - ui], 0);
     char* u_text = expr_text(n->children[ui], 0);
     char* as_u = binop_text_cast(n, 1 - ui, ut);
     char* as_s = binop_text_cast(n, ui, w == 64 ? "i64" : "i32");
-    const char* what = n->op[0] == '/' ? "division" : n->op[0] == '%' ? "remainder" : "comparison";
+    const char* op = node_sign_op(n);
+    const char* what = op[0] == '/' ? "division" : op[0] == '%' ? "remainder" : "comparison";
     char* other = NULL;
     int olen = 0, ocap = 0;
     buf_add(&other, &olen, &ocap, "");
@@ -9364,10 +9392,12 @@ static int ty_may_be_negative(VTy t) {
 // 0.45.40. /, % or an ordered comparison n with an unsigned operand and one that can be negative: the
 // instruction is the unsigned one, which reads -3 as 2^64 - 3, so with k = -3 `x < k` was true and
 // `x / k` 0 for nearly every x, without a word (C does the same). There is no instruction for a mixed
-// pair: an error asks for the conversion meant. Reported once (AF_DIAG).
+// pair: an error asks for the conversion meant. Reported once (AF_DIAG). Also div_raw and rem_raw
+// (0.45.41), which divide as / and % do.
 static void refuse_mixed_sign(Codegen* cg, AstNode* n) {
+    const char* op = node_sign_op(n);
     VTy t[2];
-    if (!n->op || n->child_count != 2 || (n->flags & AF_DIAG) || !op_sign_sensitive(n->op)) return;
+    if (!op || n->child_count != 2 || (n->flags & AF_DIAG) || !op_sign_sensitive(op)) return;
     t[0] = expr_ty(cg, n->children[0]);
     t[1] = expr_ty(cg, n->children[1]);
     for (int ui = 0; ui < 2; ui++) {
@@ -9414,7 +9444,7 @@ static void widen_compare(Codegen* cg, AstNode* n) {
 static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
     if (n->type == AST_COMPARE) widen_compare(cg, n);
-    if (n->type == AST_COMPARE || n->type == AST_BINOP) refuse_mixed_sign(cg, n);
+    if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) refuse_mixed_sign(cg, n);
     for (int i = 0; i < n->child_count; i++) check_operators(cg, n->children[i]);
 }
 
@@ -12520,6 +12550,7 @@ static void gen_syscall_builtin(Codegen* cg, AstNode* n) {
 // Builtins that work everywhere, including --freestanding (kernel) code.
 // Returns 1 if handled.
 static void gen_legacy_right(Codegen* cg, AstNode* right);
+static const char* div_insn(int uns);
 
 static int gen_core_builtin(Codegen* cg, AstNode* n) {
     const char* f = n->name;
@@ -12569,27 +12600,23 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             return 1;
         }
     }
-    // div_raw(a, b) / rem_raw(a, b): the same idiv (div for a u32 operand in
-    // bits 16 / bits 32) that `/` and `%` use, without the test for b == 0.
-    // b == 0 raises #DE, so the program can provoke it on purpose.
-    if (!strcmp(f, "div_raw") || !strcmp(f, "rem_raw")) {
+    // div_raw(a, b) / rem_raw(a, b): the same division that `/` and `%` use (div_insn: div for an
+    // unsigned operand, op_unsigned; 0.45.41, finding 149: before, idiv for a u64 or a pointer in
+    // 64-bit code), without the test for b == 0. b == 0 raises #DE, so the program can provoke it.
+    if (raw_div_op(f)) {
         if (n->child_count != 2) { diag_error(n->line, n->col, "%s(a, b) takes 2 arguments", f); return 1; }
         int rem = f[0] == 'r';
+        int uns = op_unsigned(cg, n);
         if (legacy_bits()) {
-            VTy ta = expr_ty(cg, n->children[0]), tb = expr_ty(cg, n->children[1]);
-            VTy t = ty_int_result(ta, tb, 0);
-            int u32 = t.kind == VK_INT && !t.sg && t.bits >= 32 && t.bits < 64;
             // Same frame as a binary operator: ebx is saved, edx survives.
             gen_expr(cg, n->children[0]);
             gen_legacy_right(cg, n->children[1]);
-            emit(cg, "    push edx\n");
-            if (u32) emit(cg, "    xor edx, edx\n    div ebx\n");
-            else emit(cg, "    cdq\n    idiv ebx\n");
+            emit(cg, "    push edx\n    %s\n", div_insn(uns));
             if (rem) emit(cg, "    mov eax, edx\n");
             emit(cg, "    pop edx\n    pop ebx\n");
         } else {
             gen_two_args(cg, n);                 // rdx = a, rax = b
-            emit(cg, "    mov rbx, rax\n    mov rax, rdx\n    cqo\n    idiv rbx\n");
+            emit(cg, "    mov rbx, rax\n    mov rax, rdx\n    %s\n", div_insn(uns));
             if (rem) emit(cg, "    mov rax, rdx\n");
         }
         return 1;
@@ -21221,6 +21248,13 @@ static int early_leaf(Codegen* cg, AstNode* fn, AstNode* n, const char** reg, lo
     return 0;
 }
 
+// The type of a leaf of the early-return comparison: a parameter's declared type, or a literal's.
+static VTy early_leaf_ty(Codegen* cg, AstNode* fn, AstNode* n) {
+    if (n && n->type == AST_IDENT) return param_decl_vty(cg, fn, n->name);
+    if (n && n->type == AST_NUMBER) return ty_number(n);
+    return ty_unk();
+}
+
 static EarlyRet match_early_ret(Codegen* cg, AstNode* fn) {
     EarlyRet e;
     memset(&e, 0, sizeof e);
@@ -21235,8 +21269,13 @@ static EarlyRet match_early_ret(Codegen* cg, AstNode* fn) {
     if (!st || st->type != AST_IF || st->child_count != 2) return e;
     AstNode* cond = st->children[0];
     AstNode* thenb = st->children[1];
-    if (!cond || cond->type != AST_COMPARE || cond->child_count != 2 || !cond->op || ordered_unsigned(cg, cond))
-        return e;
+    if (!cond || cond->type != AST_COMPARE || cond->child_count != 2 || !cond->op) return e;
+    // Before the frame the parameters are not in the symbol table: their declared types. An unsigned
+    // ordered comparison stays on emit_cmp_jcc (0.45.41, finding 150; before, ordered_unsigned saw no
+    // type here, and `if (a < b) { return a; }` with two u64 or two pointers was jl).
+    VTy el = early_leaf_ty(cg, fn, cond->children[0]);
+    VTy er = early_leaf_ty(cg, fn, cond->children[1]);
+    if ((cond->op[0] == '<' || cond->op[0] == '>') && ty_pair_unsigned(el, er)) return e;
     if (!thenb || thenb->type != AST_BLOCK || thenb->child_count != 1) return e;
     AstNode* ret = thenb->children[0];
     if (!ret || ret->type != AST_RETURN || ret->child_count != 1) return e;
@@ -21264,16 +21303,7 @@ static EarlyRet match_early_ret(Codegen* cg, AstNode* fn) {
         e.imm = li;
     }
     if (!jcc) return e;
-    if (g_inst_disp && cond) {
-        VTy el = ty_unk(), er = ty_unk();
-        AstNode* lc = cond->children[0];
-        AstNode* rc = cond->children[1];
-        if (lc && lc->type == AST_IDENT) el = param_decl_vty(cg, fn, lc->name);
-        else if (lc && lc->type == AST_NUMBER) el = ty_lit(lc->value ? atoll(lc->value) : 0);
-        if (rc && rc->type == AST_IDENT) er = param_decl_vty(cg, fn, rc->name);
-        else if (rc && rc->type == AST_NUMBER) er = ty_lit(rc->value ? atoll(rc->value) : 0);
-        generic_op_check(cond, el, er);
-    }
+    if (g_inst_disp) generic_op_check(cond, el, er);
     e.ok = 1;
     e.ret_reg = ret_reg;
     e.jcc = jcc;
@@ -22180,6 +22210,10 @@ static int try_linear_sum(Codegen* cg, AstNode* wh) {
     body = wh->children[1];
     if (!cond || cond->type != AST_COMPARE || !cond->op || strcmp(cond->op, "<") || cond->child_count != 2)
         return 0;
+    // The closed form counts the trips with i64 values; an unsigned `i < N` (a u64) keeps the loop
+    // (0.45.41, finding 151; before, i = 0xFFFFFFFFFFFFFFFE was -2 here, and `while (i < 3)` ran 5
+    // trips instead of none).
+    if (ordered_unsigned(cg, cond)) return 0;
     if (!cond->children[0] || cond->children[0]->type != AST_IDENT || !cond->children[0]->name)
         return 0;
     iname = cond->children[0]->name;
@@ -22490,6 +22524,8 @@ static int try_insert_shift(Codegen* cg, AstNode* block, int start) {
         !cleft->children[0]->name || strcmp(cleft->children[0]->name, jname))
         return 0;
     if (!num_eq(cleft->children[1], 0)) return 0;
+    // `j >= 0` of a u64 is always true: the loop has no stop at -1 to shorten (0.45.41, finding 151).
+    if (ordered_unsigned(cg, cleft)) return 0;
     if (!post || post->type != AST_ARRAY_ASSIGN || post->child_count < 3) return 0;
     if (!post->children[0] || post->children[0]->type != AST_IDENT || !post->children[0]->name ||
         strcmp(post->children[0]->name, arr))
@@ -22868,6 +22904,8 @@ static int try_link_walk(Codegen* cg, AstNode* wh) {
         return 0;
     if (calls_asm(g_cur_fn)) return 0;
     if (!walk_nonneg(wh->children[0], &iname)) return 0;
+    // `i >= 0` of a u64 is always true; the walk stops at a negative i (0.45.41, finding 151).
+    if (ordered_unsigned(cg, wh->children[0])) return 0;
     body = wh->children[1];
     if (!body || body->type != AST_BLOCK || body->child_count != 2) return 0;
     st = body->children[0];
