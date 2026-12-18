@@ -1,0 +1,129 @@
+// Flat kernel at 0x8000 for QEMU (0.45.42), with and without --checked: in bits 32 a u64 is the
+// 32-bit register, and it compares and divides unsigned as a u32 does (finding 155): a parameter, a
+// cast and the value a call returns, given 0x90000000. 0.45.41 took the signed instructions for a
+// u64 there (jl, idiv), so 0x90000000 was below 5. A u32 written `as i32` is signed on purpose.
+// _start calls the bits 32 functions before long mode and kmain checks what they stored. COM1 says
+// MEMOK, or FAIL and the number of the first check that failed.
+
+let bad: i64 = 0;
+let gu: u32;
+let o1: u32;
+let o2: u32;
+let o3: u32;
+let o4: u32;
+let o5: u32;
+let o6: u32;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+bits 32 naked fn below(a: u64, b: u64) -> u32 {
+    if (a < b) { return 1; }
+    return 0;
+}
+
+bits 32 naked fn third(a: u64) -> u32 {
+    return (a / 3) as u32;
+}
+
+bits 32 naked fn high() -> u64 {
+    return 0x90000000;
+}
+
+bits 32 naked fn wide32() {
+    o1 = below(0x90000000, 5);
+    o2 = third(0x90000000);
+    if ((gu as u64) < 5) { o3 = 1; } else { o3 = 0; }
+    o4 = ((gu as u64) % 7) as u32;
+    if (high() < 5) { o5 = 1; } else { o5 = 0; }
+    if ((gu as i32) < 5) { o6 = 1; } else { o6 = 0; }
+}
+
+fn kmain() -> i64 {
+    check(1, o1 == 0);
+    check(2, o2 == 805306368);
+    check(3, o3 == 0);
+    check(4, o4 == 4);
+    check(5, o5 == 0);
+    check(6, o6 == 1);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    gu = 0x90000000;
+    wide32();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

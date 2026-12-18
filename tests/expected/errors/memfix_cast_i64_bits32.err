@@ -1,0 +1,10 @@
+tests/errors/memfix_cast_i64_bits32.lap:11:16: error: 'gu as i64' in bits 32: an i64 here is the 32-bit register, which the signed instructions read as negative from 2^31 on; write 'gu as u64' for the value of gu, or 'gu as i32' if it is below 2^31
+     11 |     if ((gu as i64) < 5) { go = 1; }
+        |                ^
+tests/errors/memfix_cast_i64_bits32.lap:12:18: error: 'gp as i64' in bits 32: an i64 here is the 32-bit register, which the signed instructions read as negative from 2^31 on; write 'gp as u64' for the value of gp, or 'gp as i32' if it is below 2^31
+     12 |     go = ((gp as i64) / 2) as u32;
+        |                  ^
+tests/errors/memfix_cast_i64_bits32.lap:17:15: error: 'a as i64' in bits 32: an i64 here is the 32-bit register, which the signed instructions read as negative from 2^31 on; write 'a as u64' for the value of a, or 'a as i32' if it is below 2^31
+     17 |     if ((a as i64) > 0) { go = 2; }
+        |               ^
+3 errors, compilation failed

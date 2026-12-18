@@ -8759,13 +8759,15 @@ static int ty_is_u64(VTy t) {
 // u8/u16 still compares correctly with signed jl, because bit 31 is clear; u32 does not. In 64-bit
 // code, one with a u64 operand (0.45.39, finding 140; before, u64 took the signed instructions: with
 // x = -1 as u64, x / 2 was 0, x % 10 was -1 and 1 < x was false). A u32 is zero-extended into 64
-// bits, so with an i64 it stays signed. ty_pair_unsigned is the rule on the operand types L and R.
+// bits, so with an i64 it stays signed. In bits 16/32 a u64 is the 32-bit register, unsigned as a
+// u32 is (0.45.42, finding 155: before, signed, so a u64 parameter given 0x90000000 was below 5).
+// ty_pair_unsigned is the rule on the operand types L and R.
 static int ty_pair_unsigned(VTy L, VTy R) {
     VTy t;
     if (L.kind == VK_PTR || R.kind == VK_PTR) return 1;
     if (!legacy_bits()) return ty_is_u64(L) || ty_is_u64(R);
     t = ty_int_result(L, R, 0);
-    return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
+    return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32;
 }
 
 static int op_unsigned(Codegen* cg, AstNode* n) {
@@ -9435,13 +9437,34 @@ static void widen_compare(Codegen* cg, AstNode* n) {
         if (wide[i]) widen_arith(cg, n->children[i], 64, 1);
 }
 
+// 0.45.42 (finding 156). In bits 16/32 an i64 is the 32-bit register (a type wider than the register,
+// finding 127) and takes the signed instructions, so `x as i64` of a u32, a u64 or a pointer of 2^31
+// or more is a negative number there: with x = 0x90000000, `(x as i64) < 5` was true, without a word.
+// No register holds the value meant: an error asks for the unsigned type, or i32 for a small value.
+static void refuse_wide_signed_cast(Codegen* cg, AstNode* n) {
+    VTy t;
+    char* x;
+    if (!legacy_bits() || (n->is_pointer & 1) || !n->value || strcmp(n->value, "i64") || n->child_count != 1 ||
+        (n->flags & AF_DIAG))
+        return;
+    t = expr_ty(cg, n->children[0]);
+    if (t.lit || !ty_unsigned_operand(t)) return;
+    n->flags |= AF_DIAG;
+    x = expr_text(n->children[0], 0);
+    diag_error(n->line, n->col, "'%s as i64' in bits %d: an i64 here is the 32-bit register, which the signed "
+               "instructions read as negative from 2^31 on; write '%s as u64' for the value of %s, or "
+               "'%s as i32' if it is below 2^31", x, g_fn_bits, x, x, x);
+    free(x);
+}
+
 // Every comparison, / and % in the expressions of statement n (not in its blocks),
 // before any of its code: the -O2 branches read a comparison without gen_expr. The
-// width of a comparison's arithmetic, and the sign of the operands.
+// width of a comparison's arithmetic, the sign of the operands, and a cast to i64 in bits 16/32.
 static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
     if (n->type == AST_COMPARE) widen_compare(cg, n);
     if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) refuse_mixed_sign(cg, n);
+    if (n->type == AST_CAST) refuse_wide_signed_cast(cg, n);
     for (int i = 0; i < n->child_count; i++) check_operators(cg, n->children[i]);
 }
 

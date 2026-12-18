@@ -191,6 +191,9 @@
 #    used sar, and idiv in bits 32.
 #    tests/memfix/kernel_raw_div.lap (0.45.41, with and without --checked) divides a u64 with div_raw
 #    and rem_raw, and a u32 in bits 32: as / and % (finding 149). 0.45.40 used idiv for the u64.
+#    tests/memfix/kernel_u64_bits32.lap (0.45.42, with and without --checked) compares and divides a
+#    u64 in bits 32 (a parameter, a cast, a call's value) given 0x90000000: unsigned (finding 155).
+#    0.45.41 used jl and idiv for it.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -471,7 +474,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_ptr_shift.lap -O0" "kernel_ptr_shift.lap -O2" \
               "kernel_ptr_shift.lap -O0 --checked" "kernel_ptr_shift.lap -O2 --checked" \
               "kernel_raw_div.lap -O0" "kernel_raw_div.lap -O2" \
-              "kernel_raw_div.lap -O0 --checked" "kernel_raw_div.lap -O2 --checked"; do
+              "kernel_raw_div.lap -O0 --checked" "kernel_raw_div.lap -O2 --checked" \
+              "kernel_u64_bits32.lap -O0" "kernel_u64_bits32.lap -O2" \
+              "kernel_u64_bits32.lap -O0 --checked" "kernel_u64_bits32.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
