@@ -2969,13 +2969,15 @@ static int const_size_call(AstNode* n, long long* out, AstNode** stop) {
 }
 
 // The constant expression n has the type u64: a literal of 2^63 or more (AF_WIDE_LIT; a use of a
-// constant is its number, const_use), arithmetic on one, or a cast to u64. With a value of 2^63 or
-// more (a negative i64) only a u64 holds it.
+// constant is its number, const_use), arithmetic on one, - or ~ of one (0.45.41, finding 147), or a
+// cast to u64. With a value of 2^63 or more (a negative i64) only a u64 holds it.
 static int const_typed_u64(AstNode* n) {
     if (!n) return 0;
     if (n->type == AST_NUMBER) return (n->flags & AF_WIDE_LIT) != 0;
     if (n->type == AST_BINOP && n->child_count == 2)
         return const_typed_u64(n->children[0]) || const_typed_u64(n->children[1]);
+    if (n->type == AST_UNARY && n->op && (n->op[0] == '-' || n->op[0] == '~') && n->child_count == 1)
+        return const_typed_u64(n->children[0]);
     return n->type == AST_CAST && !(n->is_pointer & 1) && n->value && !strcmp(n->value, "u64");
 }
 
@@ -7860,6 +7862,27 @@ static VTy ty_lit(long long v) {
     return t;
 }
 
+// The literal of a number node: VTy.lit 2 when written as 2^63 or more (AF_WIDE_LIT).
+static VTy ty_number(AstNode* n) {
+    VTy t = ty_lit(n->value ? atoll(n->value) : 0);
+    if (n->flags & AF_WIDE_LIT) t.lit = 2;
+    return t;
+}
+
+static int ty_is_u64(VTy t);
+
+// -c of the literal c, wrapping as a u64 (-(-2^63) is -2^63). Of a literal only a u64 holds, the u64
+// negation: -(0x8000000000000000) is 2^63, still only a u64's (0.45.41, finding 147; before, the i64
+// -2^63, so `-(0x8000000000000000) >> 60` was -8 where `-x >> 60` of a u64 x is 8).
+static VTy ty_negated_lit(VTy c) {
+    long long v;
+    VTy t;
+    const_unop('-', c.litv, &v);
+    t = ty_lit(v);
+    if (u64_result(ty_is_u64(c), "-", v)) t.lit = 2;
+    return t;
+}
+
 static VTy ty_addr(void) {
     VTy t; memset(&t, 0, sizeof t);
     t.kind = VK_ADDR; t.addr_int = 1;
@@ -8253,8 +8276,6 @@ static VTy ty_named_int(int bits, int sg) {
 // operation stays i64. Two literals are one literal (ty_binop), except a
 // division by zero, which stays i64. A shift uses the left operand only.
 // A 64-bit result is i64, or u64 with a u64 operand (below).
-static int ty_is_u64(VTy t);
-
 static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
     if (shift) {
@@ -8429,11 +8450,7 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
     if (!n) return ty_unk();
     if (rests_on_bad(cg, n)) return ty_unk();
     if (n->line) { g_use_line = n->line; g_use_col = n->col; }
-    if (n->type == AST_NUMBER) {
-        VTy t = ty_lit(n->value ? atoll(n->value) : 0);
-        if (n->flags & AF_WIDE_LIT) t.lit = 2;
-        return t;
-    }
+    if (n->type == AST_NUMBER) return ty_number(n);
     if (n->type == AST_STRING) return ty_from_spelled(NULL, "*u8");
     if (n->type == AST_CAST) return ty_decl(cg, 0, n->is_pointer, n->value);
     if (n->type == AST_IDENT && n->name) {
@@ -8472,9 +8489,10 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         if (n->op && (n->op[0] == '-' || n->op[0] == '~') && !n->op[1]) {
             VTy c = expr_ty(cg, n->children[0]);
             generic_op_check(n, c, ty_unk());
-            if (n->op[0] == '-' && c.kind == VK_INT && c.lit)
-                return ty_lit((long long)(0ULL - (unsigned long long)c.litv));  // -(-2^63) wraps
-            if (c.kind == VK_INT && !c.lit && c.bits < 64) return ty_named_int(c.bits, c.sg);
+            if (n->op[0] == '-' && c.kind == VK_INT && c.lit) return ty_negated_lit(c);
+            // The operand's type, also a u64 (0.45.41, finding 147; before, -x and ~x of a u64 were
+            // i64, so with x = 2^63 `(-x) >> 60` was sar, -8, and `(-x) / 2` and `(-x) > 1` signed).
+            if (c.kind == VK_INT && !c.lit) return ty_named_int(c.bits, c.sg);
         }
         return ty_i64();
     }
@@ -9413,15 +9431,23 @@ static void widen_assign(Codegen* cg, AstNode* n) {
         widen_to_dest(cg, n->children[0], wg->type_name);
 }
 
-static int is_numeral(AstNode* n, long long* v) {
+// The literal type of a number or a minus and a number, n: 1 and *t, or 0 for anything else.
+static int numeral_ty(AstNode* n, VTy* t) {
     if (!n) return 0;
-    if (n->type == AST_NUMBER && n->value) { *v = atoll(n->value); return 1; }
+    if (n->type == AST_NUMBER && n->value) { *t = ty_number(n); return 1; }
     if (n->type == AST_UNARY && n->op && n->op[0] == '-' && n->child_count == 1 &&
         n->children[0] && n->children[0]->type == AST_NUMBER && n->children[0]->value) {
-        *v = -atoll(n->children[0]->value);
+        *t = ty_negated_lit(ty_number(n->children[0]));
         return 1;
     }
     return 0;
+}
+
+static int is_numeral(AstNode* n, long long* v) {
+    VTy t;
+    if (!numeral_ty(n, &t)) return 0;
+    *v = t.litv;
+    return 1;
 }
 
 // A store of `e as T` into a slot of width T already keeps the low bits.
@@ -30695,6 +30721,7 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
     AstNode* e = *slot;
     int bits = 64, sg = 1, is_int, r, line, col;
     long long v;
+    VTy lit;
     AstNode* num;
     char nb[32];
     if (!e) return 0;
@@ -30707,16 +30734,16 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
     if (e->type == AST_NUMBER && !(e->flags & AF_FOLDED)) {
         // A literal of 2^63 or more is a u64 here too (0.45.40; before, [0xFFFFFFFFFFFFFFFF] in a
         // global [u64; N] was `expected u64, found integer literal -1`).
-        VTy lit = ty_lit(atoll(e->value ? e->value : "0"));
-        if (e->flags & AF_WIDE_LIT) lit.lit = 2;
+        lit = ty_number(e);
         if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit))
             diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal");
         return 0;
     }
-    if (e->type == AST_UNARY && is_numeral(e, &v) && !(e->children[0]->flags & AF_FOLDED)) {
+    if (e->type == AST_UNARY && numeral_ty(e, &lit) && !(e->children[0]->flags & AF_FOLDED)) {
         // -5: the same rule as a literal, so `-1` is refused for u64 as in a local let.
-        if (is_int && !lit_fits(bits, sg, v)) {
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), ty_lit(v), "integer literal");
+        v = lit.litv;
+        if (is_int && !lit_value_fits(bits, sg, lit)) {
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal");
             return 1;
         }
     } else {
