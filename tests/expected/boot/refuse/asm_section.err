@@ -1,0 +1,1 @@
+copihue: error: --boot: the sector is 515 bytes, not 512: bytes outside the section of _start are in front of the entry or past the signature; keep every byte in the section of _start

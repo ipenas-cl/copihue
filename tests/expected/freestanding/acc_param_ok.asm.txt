@@ -1,0 +1,132 @@
+default abs
+section .data
+section .bss
+o: resq 1
+g8: resq 1
+section .text
+bits 32
+guard:
+    push ebx
+    push eax
+    push edx
+    mov eax, 0
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    jne .L0
+    mov eax, 0
+    ret
+    jmp .L1
+.L0:
+.L1:
+    cli
+    mov eax, [eax]
+    mov dword [o], eax
+    mov dword [o+4], 0
+    mov eax, 1
+    ret
+    ret
+bits 64
+bits 32
+kept_store:
+    mov dword [o], eax
+    mov dword [o+4], 0
+    push ebx
+    push eax
+    push edx
+    mov eax, 3
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    jae .L2
+    mov eax, 1
+    mov dword [g8], eax
+    mov dword [g8+4], 0
+    jmp .L3
+.L2:
+    mov eax, 2
+    ret
+.L3:
+    mov eax, 1
+    ret
+    ret
+bits 64
+bits 32
+count_down:
+.L4:
+    push ebx
+    push eax
+    push edx
+    mov eax, 0
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    je .L5
+    push ebx
+    push eax
+    push edx
+    mov eax, 1
+    mov ebx, eax
+    pop edx
+    pop eax
+    sub eax, ebx
+    pop ebx
+.L6:
+    jmp .L4
+.L5:
+    mov dword [o], eax
+    mov dword [o+4], 0
+    ret
+bits 64
+bits 32
+copied:
+    mov [__loc_copied_0], eax
+    mov eax, [__loc_copied_0]
+    push ebx
+    push eax
+    mov eax, 90
+    pop ebx
+    mov dword [ebx], eax
+    pop ebx
+    mov eax, [__loc_copied_0]
+    mov eax, [eax]
+    mov dword [o], eax
+    mov dword [o+4], 0
+    ret
+__loc_copied_0: dd 0
+bits 64
+bits 16
+take16:
+    hlt
+    movzx eax, ax
+    mov dword [o], eax
+    mov dword [o+4], 0
+    movzx eax, ax
+    push ebx
+    push eax
+    push edx
+    mov eax, 7
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    jne .L7
+    mov eax, 0
+    ret
+    jmp .L8
+.L7:
+.L8:
+    movzx eax, ax
+    mov dword [o], eax
+    mov dword [o+4], 0
+    mov eax, 1
+    ret
+    ret
+bits 64

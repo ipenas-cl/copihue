@@ -1,0 +1,46 @@
+// The first parameter of a bits 16 or bits 32 naked function lives in the accumulator, where every
+// expression leaves its value (0.45.38, finding 131). Reading it after code that overwrote ax/eax is
+// an error that says which line did and how to keep it. 0.45.37 compiled each of these: the read
+// saw what the last expression left (*p = 90; o = *p; read the address 90).
+struct S { a: u8, f: u32 }
+let o: u32;
+let g8: u8;
+
+bits 32 naked fn store_read(p: *u32) {
+    *p = 90;
+    o = *p;
+}
+
+bits 32 naked fn two_stores(p: *S) {
+    p.f = 5;
+    p.f = 6;
+}
+
+bits 32 naked fn right_operand(v: u32) {
+    o = g8 + v;
+}
+
+bits 32 naked fn named_eax(a: u32, b: u32) {
+    eax = div_raw(a, b);
+    edx = rem_raw(a, b);
+}
+
+bits 32 naked fn loop_back(n: u32) {
+    while (n != 0) {
+        o = 1;
+    }
+}
+
+bits 32 naked fn arm_falls(v: u32) {
+    if (v == 1) { o = 2; }
+    o = v;
+}
+
+bits 16 naked fn store16(p: *u16) {
+    *p = 7;
+    *p = 8;
+}
+
+fn main() -> i64 {
+    return 0;
+}

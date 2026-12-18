@@ -1,0 +1,43 @@
+// also-o2
+// The first parameter of a bits 16 or bits 32 naked function lives in the accumulator (0.45.38,
+// finding 131): these reads still find it there, and compile. A comparison that only jumps on the
+// flags pushes and pops it around its right side; a quiet instruction (cli(), hlt()) and a store of
+// the parameter itself leave it; an arm that ends in return does not reach the code after the if;
+// an assignment to the parameter is its new value; a loop that only changes the parameter reads it
+// again. A copy into a local is the way to read it after code that overwrites the accumulator.
+let o: u32;
+let g8: u8;
+
+bits 32 naked fn guard(p: *u32) -> u32 {
+    if (p == 0) { return 0; }
+    cli();
+    o = *p;
+    return 1;
+}
+
+bits 32 naked fn kept_store(v: u32) -> u32 {
+    o = v;
+    if (v < 3) { g8 = 1; } else { return 2; }
+    return 1;
+}
+
+bits 32 naked fn count_down(n: u32) {
+    while (n != 0) {
+        n = n - 1;
+    }
+    o = n;
+}
+
+bits 32 naked fn copied(p: *u32) {
+    let q: *u32 = p;
+    *q = 90;
+    o = *q;
+}
+
+bits 16 naked fn take16(v: u16) -> u16 {
+    hlt();
+    o = v;
+    if (v == 7) { return 0; }
+    o = v;
+    return 1;
+}

@@ -72,7 +72,16 @@ Before 0.45.15 such a name was written as it is. nasm refused it (`--nasm`, `--f
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`.
 - Keywords: `fn let mut if else while for return struct`. `break` and `continue` are statements. `enum` and `match` are not keywords.
 - `packed`, `interrupt`, `syscall`, `volatile`, `align`, `bits`, `naked`, `data`, `import`, `section`, `extern`, `module`, `pub`, `unsafe`, `enum`, and `match` are contextual words, not keywords. `in` is contextual in `for name in`. `..` is the range token in `for i in a..b`. `::` is the module qualifier (`mem::alloc`) and is not a keyword. `packed struct`, `interrupt fn`, `syscall fn`, `let volatile`, `*volatile`, `align(64) struct`, `align(64) field: T`, `align(64) let`, `bits 16 naked fn`, `data name { ... }`, `import "path.lap";`, `section "name" { ... }`, `extern name;`, `extern fn`, `module name;`, `pub fn`, `unsafe { ... }`, `enum Name { ... }`, and `match e { ... }` use them. A variable may still be named `syscall` (a function may not since 0.45.17: `syscall` is a built-in function, see Built-in names), and a function or variable `volatile`, `align`, `data`, `import`, `section`, `extern`, `module`, `pub`, `unsafe`, `enum`, or `match`. `match(1)` with no `{` after the call is still a call. `=>` is `=` followed by `>`. `align(N)` as a statement is an error. `module` opens a module only when the next token is an identifier and the one after that is `;`. `unsafe` opens a block only when the next token is `{`.
-- Integer literals: decimal `42`, hex `0xFF`, binary `0b1010`, with optional `_` separators (`1_000_000`).
+- Integer literals: decimal `42`, hex `0xFF`, binary `0b1010`, with optional `_` separators (`1_000_000`). A literal is 64 bits. Hex and binary keep their 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1 and `0xFFFF800000001000` is a negative `i64` (an address). A decimal literal is at most 9223372036854775807 (and `-9223372036854775808`, the smallest `i64`). Since 0.45.38 a larger one is an error, and so is any literal past 64 bits; before, each wrapped with no message (`99999999999999999999` was -1, and a binary literal of 64 digits was cut at 63 characters; finding 135). `litbad.lap`, with `let mask: i64 = 18446744073709551615;`, gives:
+
+  ```
+  litbad.lap:2:21: error: integer literal 18446744073709551615 does not fit in i64 (at most 9223372036854775807); write its 64 bits in hex: 0xFFFFFFFFFFFFFFFF
+        2 |     let mask: i64 = 18446744073709551615;
+          |                     ^
+  1 error, compilation failed
+  ```
+
+  Fix: the hex the message names. `litok.lap`, with `let mask: i64 = 0xFFFFFFFFFFFFFFFF;` and `print_int(mask); println("");`, prints `-1`. Past 64 bits the message is `integer literal 99999999999999999999 does not fit in 64 bits`. A `u64` cannot take a literal of 2^63 or more (`expected u64, found integer literal -1` for `0xFFFFFFFFFFFFFFFF`; write `-1 as u64`). Tests: `tests/errors/memfix_literal_range.lap`, `tests/lang/literal_edges.lap` (prints `-1`, `-1`, `-1` and `1`, each on its line).
 - Character literals: `'A'`, and escapes `'\n' '\t' '\r' '\0' '\\' '\''`. Their value is an integer.
 - String literals: `"..."` with the escapes `\n \t \r \0 \\ \" \'`. A string literal's value is a pointer to NUL-terminated bytes in the data section. In a `str` or `[]u8` destination it is that slice: the pointer and the decoded length, not counting the extra NUL (see Strings). `str` is a builtin type name, not a keyword. A variable may be named `str`.
 
@@ -2768,9 +2777,52 @@ In `bits 16` and `bits 32` a whole struct is not copied (`gs = gt`, `*p = gt`, `
 
 **Memory with a name in `bits 16` and `bits 32` (0.45.36).** A global, a field, an element and `*p` are read and stored with `eax` at the place's width, with one rule: 1, 2 and 4 bytes at their width (`mov byte [rec+4], al`, `movzx eax, word [rec+2]`, `mov dword [count], eax`). A global, a field of a global struct (also of a field) and an element at a constant index are one operand (`[table+4]`); through a pointer (a parameter, a global or local pointer, a pointer field, `p[1]`, `p.f`, `*p`) the pointer is computed into `eax` first and the store goes through `ebx`, pushed before and popped after, so a named `ebx` is kept. A pointer is 8 bytes in memory, as 64-bit code reads it: its low 4 bytes, and a store writes 0 in the high 4 (`mov dword [gp+4], 0`). A scalar global has an 8-byte slot that 64-bit code reads whole: its low 4 bytes, and a store writes the high 4 with the value's extension, 0 for an unsigned type and the sign for a signed one (`push eax` / `sar eax, 31` / `mov dword [g+4], eax` / `pop eax`). `&g`, `&rec.w`, `&table[2]` are `mov eax, g` (plus the offset); `&f` of a function is `mov eax, f`. These are errors, with what to write: an 8-byte integer (`cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function`; a read is `cannot read a u64 in bits 32: ...; ... read it in a 64-bit function`, also `*p` with `p: *u64`, which before 0.45.36 read the low 4 bytes); an element at a variable index (`an element at a variable index is not available in bits 32; use a constant index, or write the element with asm`); and a store through a pointer whose value reads the first parameter, which lives in `eax`, where the address is computed first (`'v' is in eax, which this store overwrites with the address before it reads the value; copy it to a local first: let t = v;`; the register by name is `this store writes the address into eax before it reads eax; copy eax to a local first: let t = eax;`). Through the first parameter itself the address is already in `eax`: `fn set(p: *Rec, v: u32) { p.a = v; }` compiles. Before 0.45.36 every one of these places was 64-bit code (`mov [gx], rax`, `push rax`, `lea rbx, [ga]`), which nasm refused (finding 123 of [DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7).
 
-`naked` emits no prologue and no `leave`. `return`, and falling off the end, are a single `ret` (no `xor rax, rax`). It cannot also be `interrupt` or `syscall`. Those two stay 64-bit. A scalar or pointer `let` is a labeled slot next to the function (`__loc_name_N: dd 0` in `bits 16` / `bits 32`, `dq 0` otherwise). The store is `mov [__loc_name_N], eax` or `mov [__loc_name_N], rax`. It is not a stack frame, so it does not depend on `ss` or `sp`. An array or a struct local is `a naked function cannot have local variables`.
+`naked` emits no prologue and no `leave`. `return`, and falling off the end, are a single `ret` (no `xor rax, rax`). Before 0.45.38 a `return;` with no value wrote `xor rax, rax` first: in 64-bit code the caller got 0 instead of what the function left in `rax` (`naked fn plain() { rax = 7; return; }` gave 0), and in `bits 16`/`bits 32` nasm refused the instruction (finding 134). `tests/lang/naked_return.lap` prints `24`, `25` and `7`, each on its line. It cannot also be `interrupt` or `syscall`. Those two stay 64-bit. A scalar or pointer `let` is a labeled slot next to the function (`__loc_name_N: dd 0` in `bits 16` / `bits 32`, `dq 0` otherwise). The store is `mov [__loc_name_N], eax` or `mov [__loc_name_N], rax`. It is not a stack frame, so it does not depend on `ss` or `sp`. An array or a struct local is `a naked function cannot have local variables`.
 
-A naked function may take parameters. Nothing is copied into a slot. The name is the register the caller already used. 64-bit code, and a naked function with no `bits`, uses `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`, at most six. That is the same order a Copihue call already uses, so `naked fn inc(n)` can return `n + 1` and a hosted caller sees the result. `bits 32` uses `eax`, `ecx`, `edx`, `esi`, at most four. `bits 16` uses `ax`, `cx`, `dx`, `si`, at most four. `bx`, `ebx`, and `rbx` are not parameter registers. In 64-bit code `rbx` is scratch. In `bits 16` and `bits 32` an arithmetic expression restores `ebx` (see below). `bx` and `bp` (and `ebx`, `ebp`, `esi`, `edi`) are naked lvalues in `bits 16` and `bits 32`; a 64-bit function still cannot name them, because `rbx` is the scratch and `rbp` is the frame. `ax` and `eax` are also the accumulator, so a later expression overwrites a parameter that lives there. An `if` or `while` that only jumps on the flags does not, and neither does a store of a fitting literal. One parameter past the limit is `a naked function takes at most 6 register parameters` (4 in `bits 16` or `bits 32`). A struct parameter is `a naked parameter must be an integer or a pointer`. Taking the address is `naked parameter 'n' has no address`: there is no slot to point at. A pointer parameter is its register also as the base of a store or a read (`*p = v`, `p[1] = v`, `p.f = v`, `p.f`, `&p.f`); before 0.45.36 those loaded it from `[rbp0]`, which nasm refused (finding 126). In `bits 16` a parameter has the register's 16 bits, as the call passes it: a signed type that fits them (`i16`, `i8`) is read sign-extended (`movsx eax, ax`; before 0.45.36 `movzx`, so -1 read as 65535, finding 127), an unsigned one zero-extended. A type wider than the register (`i32` or `i64` in `bits 16`, `i64` in `bits 32`) is the register as the call passes it: its value keeps the register's bits, zero-extended in `bits 16`. Measured in QEMU (0.45.37): in `bits 16` an `i32` parameter given -1 holds 65535, and given 70000 holds 4464 (the call pushes `ax`); an `i16` given -1 holds -1. Pass a value that fits the register, or split a wider one into two parameters. The first parameter in `bits 16`/`bits 32` lives in the accumulator, so it holds what the last expression left there: after `*p = 90` with `p` that parameter, `p` is 90, and a second `*p = v` writes to address 90, with no message (finding 131). Copy it to a local first (`let q: *u8 = p;`), as a store whose value reads it already must.
+A naked function may take parameters. Nothing is copied into a slot. The name is the register the caller already used. 64-bit code, and a naked function with no `bits`, uses `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`, at most six. That is the same order a Copihue call already uses, so `naked fn inc(n)` can return `n + 1` and a hosted caller sees the result. `bits 32` uses `eax`, `ecx`, `edx`, `esi`, at most four. `bits 16` uses `ax`, `cx`, `dx`, `si`, at most four. `bx`, `ebx`, and `rbx` are not parameter registers. In 64-bit code `rbx` is scratch. In `bits 16` and `bits 32` an arithmetic expression restores `ebx` (see below). `bx` and `bp` (and `ebx`, `ebp`, `esi`, `edi`) are naked lvalues in `bits 16` and `bits 32`; a 64-bit function still cannot name them, because `rbx` is the scratch and `rbp` is the frame. `ax` and `eax` are also the accumulator, so a later expression overwrites a parameter that lives there; since 0.45.38 reading it after that is an error (see The first parameter in the accumulator, below). One parameter past the limit is `a naked function takes at most 6 register parameters` (4 in `bits 16` or `bits 32`). A struct parameter is `a naked parameter must be an integer or a pointer`. Taking the address is `naked parameter 'n' has no address`: there is no slot to point at. A pointer parameter is its register also as the base of a store or a read (`*p = v`, `p[1] = v`, `p.f = v`, `p.f`, `&p.f`); before 0.45.36 those loaded it from `[rbp0]`, which nasm refused (finding 126). In `bits 16` a parameter has the register's 16 bits, as the call passes it: a signed type that fits them (`i16`, `i8`) is read sign-extended (`movsx eax, ax`; before 0.45.36 `movzx`, so -1 read as 65535, finding 127), an unsigned one zero-extended. A type wider than the register (`i32` or `i64` in `bits 16`, `i64` in `bits 32`) is the register as the call passes it: its value keeps the register's bits, zero-extended in `bits 16`. Measured in QEMU (0.45.37): in `bits 16` an `i32` parameter given -1 holds 65535, and given 70000 holds 4464 (the call pushes `ax`); an `i16` given -1 holds -1. Pass a value that fits the register, or split a wider one into two parameters. The first parameter in `bits 16`/`bits 32` lives in the accumulator, so it holds what the last expression left there (see the next paragraph).
+
+**The first parameter in the accumulator (0.45.38).** In `bits 16` and `bits 32` the first parameter of a naked function is `ax` or `eax`, where every expression leaves its value. Before 0.45.38 a read after code that overwrote it read that code's value, with no message: after `*p = 90`, `o = *p` read the address 90 and a second `*p = v` wrote there (finding 131). It cannot be kept for later: a naked function has no frame, and a slot next to the function would be shared by a recursive call and by an interrupt. So reading it after something overwrote the accumulator is an error that names the line. The compiler follows what each piece of code leaves there: the parameter's own read, an instruction that writes no register (`cli()`, `hlt()`, `pause()`, `asm("cli")`), a store or a register write whose value is the parameter (`o = v`, `ecx = n`), and an assignment to the parameter (`n = n - 1`, its new value) keep it; a comparison that only jumps on the flags pushes it around its right side and pops it back; an arm of an `if` that ends in `return` or `break` does not reach the code after the `if`; a loop whose body overwrites it does not reach its next turn with it. Anything else overwrites it: an expression, a call, a narrowing to 8 bits (16 in `bits 32`), and a write to `eax`, `ax`, `al` or `ah` by name. `accbad.lap`, a boot sector:
+
+```copihue
+section ".boot" @ 0x7C00 {
+    data msg {
+        db 79, 75, 0;
+    }
+
+    bits 16 naked fn put2(p: *u8) {
+        outb(0x3F8, *p);
+        outb(0x3F8, p[1]);
+    }
+
+    bits 16 naked fn _start() {
+        put2(&msg as *u8);
+        outb(0xF4, 0);
+        hlt();
+    }
+}
+```
+
+```
+accbad.lap:7:22: error: 'p' lives in ax, which line 7 overwrites before this read; copy it to a local at the start of the function: let t: *u8 = p;
+      7 |         outb(0x3F8, *p);
+        |                      ^
+accbad.lap:8:21: error: 'p' lives in ax, which line 7 overwrites before this read; copy it to a local at the start of the function: let t: *u8 = p;
+      8 |         outb(0x3F8, p[1]);
+        |                     ^
+2 errors, compilation failed
+```
+
+`outb` puts the port in `eax` before it evaluates the value, so even the first `*p` read the port. 0.45.37 built it, and in QEMU the sector wrote `S` and a stray byte to COM1 instead of `OK`. Fix: copy the parameter into a naked local (a slot next to the function) before anything else. `accok.lap` boots in QEMU and writes `OK` to COM1:
+
+```copihue
+    bits 16 naked fn put2(p: *u8) {
+        let q: *u8 = p;
+        outb(0x3F8, *q);
+        outb(0x3F8, q[1]);
+    }
+```
+
+(the rest as in `accbad.lap`). In a loop the message says `... before the loop comes back to this read`. Two programs of this repository had the bug and were fixed in their source: `tests/freestanding/bits32_place.lap` summed `p.d` after other terms (it reads `p.d` first now) and `tests/freestanding/div_raw.lap` took `rem_raw(a, b)` of the quotient (it copies `a` to a local). Tests: `tests/errors/memfix_acc_param.lap` (7 forms), `tests/freestanding/acc_param_ok.lap` (what keeps the parameter).
 
 These names are registers only inside `naked`, and only when no local or global has that name:
 
@@ -3632,7 +3684,7 @@ A program that never mentions `section`, `section_start`, or `section_end` emits
 
 An initialized scalar stays `name: dq value` (an 8-byte slot). An uninitialized `let` in the section named `.bss` uses `resb`, `resw`, `resd`, or `resq`, and nasm omits `.bss` from a flat file (nobits). The same directive in any other section is progbits and occupies zeros. nasm may warn `uninitialized space declared in ... section: zeroing`. Only the section named `.bss` is left out of the file. NASM's bin format otherwise aligns a new section to 4 bytes. A named section is emitted with `align=1`, so its bytes stay packed against the previous section. The default `section .text`, `section .data`, and `section .bss` lines of a program that does not name a section are unchanged.
 
-The boot pad `times 510-($-$$) db 0` and `dw 0xAA55` is emitted in the section that holds `_start`, after that section's end label. The measured span excludes the pad, and a one-section image is still 512 bytes ending in `55 aa`. A boot image that also puts bytes in another section can pad `_start`'s section and still grow past 512. That is the caller's layout, not a second image the compiler builds.
+The boot pad `times 510-($-$$) db 0` and `dw 0xAA55` is emitted in the section that holds `_start`, after that section's end label. The measured span excludes the pad, and a one-section image is still 512 bytes ending in `55 aa`. Since 0.45.38 every byte is in `_start`'s section: a function, a `data` block or a global in another section is an error, and so is a sector that is not 512 bytes when it is built (see One sector, below; before, such an image grew past 512 with no message, finding 133).
 
 `tests/boot/section.lap` is one section, `.boot` at `0x7C00`. QEMU checks `COPIHUE`. The hexdump starts with `b8 00 7c`: `mov ax, __sec__boot_start` when that label is `0x7C00`. `tests/freestanding/sections.lap` is the same bounds, a `let`, and a `data` block, at `-O0` and `-O2`. It is assembled, not booted. `nasm -f elf64` on that assembly (a `--freestanding -S` file, not `-c`) keeps a `vstart` attribute as text and warns that it ignores it. `--flat` and `--boot` are `nasm -f bin`, which applies it. `-c` does not emit `vstart`.
 
@@ -3842,7 +3894,7 @@ times 510-($-$$) db 0
 dw 0xAA55
 ```
 
-Those two lines are emitted after `bits 64`. `dw` does not depend on the bit mode. Leaving them under `bits 16`, next to a 64-bit prologue, is what makes nasm report `instruction not supported in 16-bit mode`. The code and the data must fit in 510 bytes; the image is then exactly 512 bytes and the last two are `55 aa`. Put constants in `data`.
+Those two lines are emitted after `bits 64`. `dw` does not depend on the bit mode. Leaving them under `bits 16`, next to a 64-bit prologue, is what makes nasm report `instruction not supported in 16-bit mode`. The code and the data must fit in 510 bytes; the image is then exactly 512 bytes and the last two are `55 aa`. Put constants in `data`. Since 0.45.38 more than 510 bytes is a compiler error, measured before the pad: `copihue: error: --boot: the code of the sector is 552 bytes, and a boot sector holds 510 in front of its signature (0xAA55); move code into a second stage that the sector loads` (`tests/boot/refuse/code_510.lap`; before, nasm's `TIMES value -42 is negative` and `assembler (nasm) failed`, which named an `asm` if the program had one).
 
 There is no data section: a global outside a section and a string literal have no bytes in the sector. Since 0.45.37 each is an error (before, nasm refused the sector with `symbol `count' not defined`, finding 132). `bootbad.lap`:
 
@@ -3879,7 +3931,33 @@ section ".boot" @ 0x7C00 {
 }
 ```
 
-A string literal is `--boot writes no data section, so this string literal would not exist; put its bytes in a data block (data msg { db 104, 105, 0; }) and use &msg`. Not checked yet: with `_start` in a section, a `data` block outside it lands in front of the entry and the image grows past 512 bytes, with no message (finding 133); keep the `data` blocks in the section of `_start`, or use no section. Tests: `tests/errors/boot_data.lap`, `tests/boot/section_let.lap`.
+A string literal is `--boot writes no data section, so this string literal would not exist; put its bytes in a data block (data msg { db 104, 105, 0; }) and use &msg`. Tests: `tests/errors/boot_data.lap`, `tests/boot/section_let.lap`.
+
+**One sector (0.45.38).** `--boot` writes the section of `_start`, from its first byte, padded to 510 bytes, and the signature. nasm `-f bin` puts `.text` first and any other section after it, so a function, a `data` block or a global in a section other than `_start`'s landed in front of the entry or past the signature: with `_start` in `section ".boot"` and a `data` block outside it, 0.45.37 wrote a 515-byte file whose first bytes were the data, and in QEMU that sector wrote nothing (finding 133). Now each is an error, also with `-S`. `bootsecbad.lap`:
+
+```copihue
+data msg {
+    db 79, 75, 0;
+}
+
+section ".boot" @ 0x7C00 {
+    bits 16 naked fn _start() {
+        let p: *u8 = &msg as *u8;
+        outb(0x3F8, *p);
+        outb(0xF4, 0);
+        hlt();
+    }
+}
+```
+
+```
+bootsecbad.lap:1:6: error: --boot writes one sector, the section of _start (section ".boot"); data block 'msg' is in section '.text', which would land outside it, in front of _start or past the signature; move it into the section of _start
+      1 | data msg {
+        |      ^
+1 error, compilation failed
+```
+
+Fix: the `data` block inside `section ".boot" @ 0x7C00 { ... }`, as in `accok.lap` above, which boots and writes `OK`. With `_start` outside any section block the sector is the default `.text`, and a section block is the error (`... the section of _start (the default .text, outside any section block); data block 'more' is in section '.extra', ...`). A section that `asm("section ...")` opens is seen when the sector is built: `copihue: error: --boot: the sector is 515 bytes, not 512: bytes outside the section of _start are in front of the entry or past the signature; keep every byte in the section of _start` (`tests/boot/refuse/asm_section.lap`). No program of this repository that built with `--boot` changes (584 programs of 0.45.37, 16 sectors). Tests: `tests/errors/boot_section.lap`, `boot_section_after.lap`, `tests/boot/refuse/*.lap` (section 5b of `tests/run_tests.sh`).
 
 `tests/boot/boot_sector.lap` prints `Copihue` with BIOS teletype (`int(0x10)`, AH=`0x0E`) and far-jumps to a 32-bit stub that writes `COPIHUE` to port `0x3F8`. The sector installs its own GDT: selector `0x08` is 32-bit code and `0x10` is data, both base 0. That is not the AtomicOS loader GDT (`0x18` is 64-bit code there). The far jump is the 16-bit form `EA ip16 sel`; with `org 0x7C00` the IP is the label's low 16 bits, and the protected-mode segment has base 0, so execution continues at that linear address. `tests/boot/jmp_sp.lap` stays in real mode: it sets `ds`, `es`, `ss`, and `sp`, jumps to a label, and writes `COPIHUE`. `tests/boot/call16.lap` calls another `bits 16` function, sets `bp` and `bx`, and `jmp word [land]` continues at `hue`. `tests/boot/call32.lap` enters protected mode, calls a `bits 32` function through `eax`, and `jmp dword [land]` continues at `hue`. `jmp 0x8200` is assembled after the halt loop and is not taken. Those sectors do not enter long mode. A page table is larger than the free space in the sector; it has to be written at some other physical address. `tests/usermode` is the image that does: its sector loads a kernel at `0x8000`, and that kernel's `bits 32 naked fn _start` builds the page tables and far-jumps to 64-bit code.
 

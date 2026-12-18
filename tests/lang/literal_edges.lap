@@ -1,0 +1,18 @@
+// Integer literals at the edges of 64 bits (0.45.38, finding 135). Hex and binary keep their 64 bits,
+// so all ones is -1; the smallest i64 is written as -9223372036854775808. A binary literal of 64 digits
+// was cut at 63 characters before (0b and 61 ones: 2305843009213693951).
+fn main() -> i64 {
+    let ones: i64 = 0xFFFFFFFFFFFFFFFF;
+    let bin: i64 = 0b1111111111111111111111111111111111111111111111111111111111111111;
+    let low: i64 = -9223372036854775808;
+    let top: i64 = 9223372036854775807;
+    print_int(ones);
+    println("");
+    print_int(bin);
+    println("");
+    print_int(low + top);
+    println("");
+    print_int(top - 9223372036854775806);
+    println("");
+    return 0;
+}

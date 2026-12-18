@@ -1,0 +1,22 @@
+tests/errors/memfix_acc_param.lap:11:10: error: 'p' lives in eax, which line 10 overwrites before this read; copy it to a local at the start of the function: let t: *u32 = p;
+     11 |     o = *p;
+        |          ^
+tests/errors/memfix_acc_param.lap:16:5: error: 'p' lives in eax, which line 15 overwrites before this read; copy it to a local at the start of the function: let t: *S = p;
+     16 |     p.f = 6;
+        |     ^
+tests/errors/memfix_acc_param.lap:20:14: error: 'v' lives in eax, which line 20 overwrites before this read; copy it to a local at the start of the function: let t: u32 = v;
+     20 |     o = g8 + v;
+        |              ^
+tests/errors/memfix_acc_param.lap:25:19: error: 'a' lives in eax, which line 24 overwrites before this read; copy it to a local at the start of the function: let t: u32 = a;
+     25 |     edx = rem_raw(a, b);
+        |                   ^
+tests/errors/memfix_acc_param.lap:29:12: error: 'n' lives in eax, which line 30 overwrites before the loop comes back to this read; copy it to a local at the start of the function: let t: u32 = n;
+     29 |     while (n != 0) {
+        |            ^
+tests/errors/memfix_acc_param.lap:36:9: error: 'v' lives in eax, which line 35 overwrites before this read; copy it to a local at the start of the function: let t: u32 = v;
+     36 |     o = v;
+        |         ^
+tests/errors/memfix_acc_param.lap:41:6: error: 'p' lives in ax, which line 40 overwrites before this read; copy it to a local at the start of the function: let t: *u16 = p;
+     41 |     *p = 8;
+        |      ^
+7 errors, compilation failed

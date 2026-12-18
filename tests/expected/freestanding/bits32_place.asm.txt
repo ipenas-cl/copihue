@@ -52,7 +52,16 @@ __loc_stores_0: dd 0
 bits 64
 bits 32
 reads:
+    mov eax, [eax+4]
+    push ebx
+    push eax
+    push edx
     mov eax, [g8]
+    mov ebx, eax
+    pop edx
+    pop eax
+    add eax, ebx
+    pop ebx
     push ebx
     push eax
     push edx
@@ -84,15 +93,6 @@ reads:
     push eax
     push edx
     mov eax, [gps]
-    mov eax, [eax+4]
-    mov ebx, eax
-    pop edx
-    pop eax
-    add eax, ebx
-    pop ebx
-    push ebx
-    push eax
-    push edx
     mov eax, [eax+4]
     mov ebx, eax
     pop edx

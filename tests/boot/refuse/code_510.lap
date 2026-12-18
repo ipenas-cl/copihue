@@ -1,0 +1,14 @@
+// A boot sector holds 510 bytes in front of its signature (0.45.38, finding 133): this one has 552
+// (the code and a 520-byte table, all in the section of _start). --boot measures the code before it
+// pads it, and says so. 0.45.37 left it to nasm, whose `TIMES value -42 is negative` and
+// `assembler (nasm) failed` do not say what is wrong.
+section ".boot" @ 0x7C00 {
+    bits 16 naked fn _start() {
+        outb(0x3F8, 67);
+        while (1) { hlt(); }
+    }
+
+    data table {
+        times 520 db 0;
+    }
+}

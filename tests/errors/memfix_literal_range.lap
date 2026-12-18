@@ -1,0 +1,11 @@
+// An integer literal written in decimal keeps its value or is an error (0.45.38, finding 135): one that
+// does not fit in i64, or in 64 bits, wrapped with no message before (99999999999999999999 was -1,
+// 18446744073709551615 was -1). Hex and binary keep their 64 bits, as before; -9223372036854775808,
+// the smallest i64, is still accepted.
+fn main() -> i64 {
+    let big: i64 = 18446744073709551615;
+    let huge: i64 = 99999999999999999999;
+    let mask: i64 = 0xFFFFFFFFFFFFFFFF;
+    let low: i64 = -9223372036854775808;
+    return big + huge + mask + low;
+}

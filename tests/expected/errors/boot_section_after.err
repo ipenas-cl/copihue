@@ -1,0 +1,4 @@
+tests/errors/boot_section_after.lap:11:10: error: --boot writes one sector, the section of _start (the default .text, outside any section block); data block 'more' is in section '.extra', which would land outside it, in front of _start or past the signature; move it into the section of _start
+     11 |     data more {
+        |          ^
+1 error, compilation failed

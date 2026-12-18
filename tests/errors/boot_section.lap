@@ -1,0 +1,23 @@
+// flags: --boot
+// --boot writes one sector, the section of _start (0.45.38, finding 133). A data block, a function
+// or a global in another section is outside it: nasm -f bin puts .text in front of _start, and any
+// other section past the signature. 0.45.37 wrote the sector without a message: with `msg` here,
+// 517 bytes whose first ones are the data, not the entry.
+data msg {
+    db 67, 79, 0;
+}
+
+section ".boot" @ 0x7C00 {
+    bits 16 naked fn _start() {
+        outb(0x3F8, 67);
+        while (1) { hlt(); }
+    }
+}
+
+bits 16 naked fn helper() {
+    hlt();
+}
+
+section ".tail" @ 0x7E00 {
+    let count: u16;
+}

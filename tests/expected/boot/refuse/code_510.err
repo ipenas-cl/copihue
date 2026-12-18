@@ -1,0 +1,1 @@
+copihue: error: --boot: the code of the sector is 552 bytes, and a boot sector holds 510 in front of its signature (0xAA55); move code into a second stage that the sector loads

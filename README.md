@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.37** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.38** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -78,6 +78,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.35): a frame address stored through the pointer a call gives back (`slot().p = &x`, `*getpp() = &x`, `*(malloc(16) as **i64) = &x`) is refused when the call may give back something that is not one of its arguments, as through a global; 0.45.34 compiled it and the pointer was left to a dead frame. Allowed now: a whole struct stored through an index of a pointer that is not a name or through a call (`h.p[i] = t`, `*getp() = t`, `getp()[i] = t`), the same copy as `*h.p = t`. In `bits 16` and `bits 32` every whole-struct copy is an error with what to write instead (0.45.34 refused only `*h.p = t`; the other forms reached nasm as 64-bit instructions) (below).
 - Values that were wrong in silence (0.45.36): `*e = v` through a typed pointer that is not a bare name (`*(q + 1) = v`, `*h.p = v`, `**pp = v`) stored 8 bytes whatever the pointee; it stores the pointee's width now, as the read does. In `bits 16`/`bits 32` a global, a field, an element and `*p` are read and stored with `eax` at their width (they were 64-bit code that nasm refused); an 8-byte integer, a variable index and a store that would overwrite the first parameter in `eax` are errors that say what to write. A `*volatile T` field keeps its mark. A frame address stored through a pointer of a struct a call returns (`mk().p.x = &y`) or through a local that holds what a call gives back (`let p = getp(); p.x = &y;`) is refused as through the call. An `i16` parameter of a `bits 16` function is read with its sign, and a naked pointer parameter is its register (it was `[rbp0]`) (below).
 - Values that were wrong in silence (0.45.37): a `u8`, `i8`, `u16`, `i16`, `u32` or `i32` local, parameter or global whose address is taken is read at its width (a store through `&x` writes only those bytes, and the whole 8-byte slot kept the old high bytes: `*(&x) = -2` with `x: i8` read 254). An atomic on a `*volatile i32` gives back the value with its sign (it was zero-extended: -5 read 4294967291). `compare_exchange` on a 32-bit cell assembles (it emitted `pop eax`), and `--boot` says where a global or a string goes instead of leaving nasm a `symbol not defined` (below).
+- Values that were wrong in silence (0.45.38): in `bits 16`/`bits 32` the first parameter of a naked function lives in `ax`/`eax`, and a read after code that overwrote it read that code's value (`*p = 90; o = *p;` read the address 90); now it is an error that names the line and says to copy the parameter to a local. A `return;` in a naked function is the one `ret` (it zeroed `rax`). A decimal literal that does not fit in `i64`, or any literal past 64 bits, is an error (`99999999999999999999` was -1). `--boot` refuses a sector that is not one: something outside the section of `_start`, or more than 510 bytes of code (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -3874,7 +3875,112 @@ Not changed, measured: in `bits 16` a call passes each argument in a 16-bit regi
 
 - `--boot writes no data section, so global 'count' would not exist; declare it in the section of _start: section ".boot" @ 0x7C00 { let count ... }` and `--boot writes no data section, so this string literal would not exist; put its bytes in a data block (data msg { db 104, 105, 0; }) and use &msg` (before, nasm's `symbol not defined`).
 
-Not done in 0.45.37: in `bits 16`/`bits 32` the first parameter lives in `eax`, which every expression overwrites; reading it after a statement that computed something (`*p = 90; o = *p;` with `p` the first parameter) reads what the statement left there, with no message (the rule is documented in REFERENCE; an error needs to follow `eax` through the function, finding 131). In `--boot`, a `data` block outside the section of `_start` lands in front of it and the sector grows past 512 bytes with no message (finding 133). A naked parameter wider than its register (above). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local (no program needs them), and the timings of `-O2` (finding 40), which need Linux.
+Not done in 0.45.37: in `bits 16`/`bits 32` the first parameter lives in `eax`, which every expression overwrites; reading it after a statement that computed something (`*p = 90; o = *p;` with `p` the first parameter) reads what the statement left there, with no message (the rule is documented in REFERENCE; an error needs to follow `eax` through the function, finding 131). In `--boot`, a `data` block outside the section of `_start` lands in front of it and the sector grows past 512 bytes with no message (finding 133). A naked parameter wider than its register (above). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local (no program needs them), and the timings of `-O2` (finding 40), which need Linux. (Findings 131 and 133 are closed in 0.45.38, below.)
+
+### The first parameter in the accumulator, `bits 16` and `bits 32` (0.45.38)
+
+The first parameter of a `bits 16` or `bits 32` naked function is `ax` or `eax`, where every expression leaves its value. A read after code that overwrote it read that code's value, with no message: after `*p = 90`, `o = *p` read the address 90 (finding 131). It cannot be kept for later (no frame; a slot next to the function would be shared by a recursive call or an interrupt), so since 0.45.38 that read is an error that names the line that overwrote it. The parameter's own read, `cli()`/`hlt()`-like instructions, a store or a register write of the parameter itself, an assignment to it, and a comparison that only jumps on the flags keep it; an `if` arm that ends in `return` does not reach the code after it; a loop whose body overwrites it does not keep it for the next turn. `accbad.lap`:
+
+```copihue
+section ".boot" @ 0x7C00 {
+    data msg {
+        db 79, 75, 0;
+    }
+
+    bits 16 naked fn put2(p: *u8) {
+        outb(0x3F8, *p);
+        outb(0x3F8, p[1]);
+    }
+
+    bits 16 naked fn _start() {
+        put2(&msg as *u8);
+        outb(0xF4, 0);
+        hlt();
+    }
+}
+```
+
+```
+accbad.lap:7:22: error: 'p' lives in ax, which line 7 overwrites before this read; copy it to a local at the start of the function: let t: *u8 = p;
+      7 |         outb(0x3F8, *p);
+        |                      ^
+accbad.lap:8:21: error: 'p' lives in ax, which line 7 overwrites before this read; copy it to a local at the start of the function: let t: *u8 = p;
+      8 |         outb(0x3F8, p[1]);
+        |                     ^
+2 errors, compilation failed
+```
+
+`outb` evaluates the port into `eax` first; 0.45.37 built this sector, and in QEMU it wrote `S` and a stray byte instead of `OK`. Fix, as the message says: `let q: *u8 = p;` first, then `*q` and `q[1]`. That sector (`accok.lap`) boots in QEMU and writes `OK` to COM1. Measured with 0.45.37: of the 330 `bits 32` probes of 0.45.37 (`gen32.sh`), the 30 reads through the first parameter after a store gave the wrong value; now they are 30 errors, and with the fix of the message all 330 pass in QEMU with both compilers. Two programs of this repository had it, `tests/freestanding/bits32_place.lap` and `tests/freestanding/div_raw.lap` (`rem_raw(a, b)` took the quotient as `a`); their source is fixed. Tests: `tests/errors/memfix_acc_param.lap`, `tests/freestanding/acc_param_ok.lap`.
+
+### A naked `return;` is the one `ret` (0.45.38)
+
+`return` in a naked function is a single `ret`, as falling off the end. A `return;` with no value wrote `xor rax, rax` before it (finding 134): in 64-bit code the caller got 0 instead of what the function left in `rax`, and in `bits 16`/`bits 32` nasm refused the instruction. `tests/lang/naked_return.lap`:
+
+```copihue
+naked fn plain() {
+    rax = 7;
+    return;
+}
+```
+
+`print_int(plain()); println("");` prints `7` (0.45.37: `0`). The test prints `24`, `25` and `7`, each on its line. One program changes its `-S`: `tests/native/refuse_naked.lap` loses the `xor`.
+
+### `--boot` writes one sector (0.45.38)
+
+The sector is the section of `_start`, from its first byte, padded to 510 bytes, and the signature. nasm puts `.text` in front of `_start` and any other section after the signature, so something in another section was outside the sector, with no message: with `_start` in `section ".boot"` and a `data` block outside it, 0.45.37 wrote 515 bytes starting with the data, and in QEMU that sector wrote nothing (finding 133). Since 0.45.38 it is an error, also with `-S`. `bootsecbad.lap`:
+
+```copihue
+data msg {
+    db 79, 75, 0;
+}
+
+section ".boot" @ 0x7C00 {
+    bits 16 naked fn _start() {
+        let p: *u8 = &msg as *u8;
+        outb(0x3F8, *p);
+        outb(0xF4, 0);
+        hlt();
+    }
+}
+```
+
+```
+bootsecbad.lap:1:6: error: --boot writes one sector, the section of _start (section ".boot"); data block 'msg' is in section '.text', which would land outside it, in front of _start or past the signature; move it into the section of _start
+      1 | data msg {
+        |      ^
+1 error, compilation failed
+```
+
+Fix: the `data` block inside the section, as in `accok.lap` above (it writes `OK`). When the sector is built, more than 510 bytes of code is `copihue: error: --boot: the code of the sector is 552 bytes, and a boot sector holds 510 in front of its signature (0xAA55); move code into a second stage that the sector loads` (before, nasm's `TIMES value -42 is negative`), and a sector that is not 512 bytes (a section an `asm` opens) is `copihue: error: --boot: the sector is 515 bytes, not 512: bytes outside the section of _start are in front of the entry or past the signature; keep every byte in the section of _start`. No program that built with `--boot` changes (584 programs of 0.45.37, 16 sectors of 512 bytes). Tests: `tests/errors/boot_section.lap`, `boot_section_after.lap`, `tests/boot/refuse/*.lap`.
+
+### An integer literal keeps its value or is an error (0.45.38)
+
+A literal is 64 bits; hex and binary keep their 64 bits (`0xFFFFFFFFFFFFFFFF` is -1). A decimal literal past the largest `i64`, and any literal past 64 bits, wrapped with no message: `99999999999999999999` was -1, `let a: i64 = 18446744073709551615;` was -1, and a binary literal of 64 digits was cut at 63 characters (finding 135). `litbad.lap`, with `let mask: i64 = 18446744073709551615;`:
+
+```
+litbad.lap:2:21: error: integer literal 18446744073709551615 does not fit in i64 (at most 9223372036854775807); write its 64 bits in hex: 0xFFFFFFFFFFFFFFFF
+      2 |     let mask: i64 = 18446744073709551615;
+        |                     ^
+1 error, compilation failed
+```
+
+Fix: the hex of the message; `let mask: i64 = 0xFFFFFFFFFFFFFFFF; print_int(mask); println("");` prints `-1`. `-9223372036854775808` is still accepted. No program of this repository changes. Tests: `tests/errors/memfix_literal_range.lap`, `tests/lang/literal_edges.lap` (prints `-1`, `-1`, `-1` and `1`, each on its line).
+
+### Widths measured again: `u64`, `i64`, pointers, slices of structs, enums (0.45.38)
+
+The probes of 0.45.37 again, with `u64`, `i64`, `*u8` and `*u32` as the type of the place, and new places: an element and a field of a slice of structs (`sl[i].f`, `sl[i].arr[i]`, `sl[i].s.f`, `sl.ptr[1].f`, a slice of a local and of a global array), an element of a slice of the type, an enum in a field of a struct (local and global), and a struct through the pointer an enum holds (stored and read). 1848 probes in QEMU, each at `-O0`, `-O2` and with `--checked`: with 0.45.37 and with 0.45.38 all 1848 write and read exactly their bytes. An enum field cannot be a struct (`an enum field must be an integer or a pointer`), so a struct is inside an enum through a pointer.
+
+### A naked parameter wider than its register (0.45.38)
+
+Not changed, as decided in 0.45.37: ten programs of this repository take an `i64` (or an `i32`) in `bits 16`/`bits 32` and pass small values; an error would reject them, and a warning would print on each of their builds.
+
+### Messages (0.45.38)
+
+- `'p' lives in eax, which line 10 overwrites before this read; copy it to a local at the start of the function: let t: *u32 = p;` and `... before the loop comes back to this read; ...` (before, no message).
+- `--boot writes one sector, the section of _start (...); data block 'msg' is in section '.text', which would land outside it, in front of _start or past the signature; move it into the section of _start` (also `function`, `global`), `--boot: the code of the sector is N bytes, ...` (before, nasm's `TIMES value -N is negative`) and `--boot: the sector is N bytes, not 512: ...` (before, no message).
+- `integer literal ... does not fit in i64 (at most 9223372036854775807); write its 64 bits in hex: 0x...` and `integer literal ... does not fit in 64 bits` (before, no message).
+
+Not done in 0.45.38: a `u64` takes no literal of 2^63 or more, and the message names the wrapped value (`expected u64, found integer literal -1` for `0xFFFFFFFFFFFFFFFF`; write `-1 as u64`); `let b: i64 = 9223372036854775808;` is still the smallest `i64` (that literal is accepted for `-9223372036854775808`). A naked parameter wider than its register (above). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 

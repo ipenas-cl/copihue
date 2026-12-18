@@ -43,6 +43,7 @@
 # 4o. Constant expressions (0.45.11): every const of tests/lang/const_global_eq.lap and the global with the
 #    same expression hold the same number in the assembly (-O0 and -O2).
 # 5. Boot sectors: tests/boot/*.lap, and QEMU must print COPIHUE.
+# 5b. (0.45.38) tests/boot/refuse/*.lap: a sector that is not 512 bytes is refused when it is built.
 # 6. User mode: tests/usermode, and QEMU must print USER.
 # 7. Context switch: tests/ctx, and QEMU must print COPIHUE.
 # 8. Relocatable objects: tests/link/parts, two -c files linked with ld.
@@ -734,6 +735,23 @@ for src in tests/boot/*.lap; do
     fi
     pass=$((pass+1))
   fi
+done
+# 5b. (0.45.38) A sector that --boot cannot write whole is refused when it is built, where the image is
+#     measured (-S, and so tests/errors, cannot see it): tests/boot/refuse/*.lap fail at -O0 and -O2
+#     with the message of tests/expected/boot/refuse/<name>.err, and leave no image.
+for src in tests/boot/refuse/*.lap; do
+  name=$(basename "$src" .lap)
+  for opt in -O0 -O2; do
+    rm -f "$WORK/refused.bin"
+    if ( cd "$WORK" && "$CC" $opt --boot -o refused.bin "$ROOT/$src" >/dev/null 2>err.txt ); then
+      fail=$((fail+1)); failed+=("$src $opt"); echo "FAIL $src $opt: built, but it should be refused"; continue
+    fi
+    if [ -e "$WORK/refused.bin" ]; then
+      fail=$((fail+1)); failed+=("$src $opt"); echo "FAIL $src $opt: refused, but left an image"; continue
+    fi
+    sed "s|$ROOT/||g" "$WORK/err.txt" > "$WORK/err.norm"
+    check "$src $opt" "tests/expected/boot/refuse/$name.err" "$WORK/err.norm"
+  done
 done
 
 # 6. User mode: a 512-byte real-mode sector plus a flat kernel at 0x8000.

@@ -1,0 +1,7 @@
+tests/errors/memfix_literal_range.lap:6:20: error: integer literal 18446744073709551615 does not fit in i64 (at most 9223372036854775807); write its 64 bits in hex: 0xFFFFFFFFFFFFFFFF
+      6 |     let big: i64 = 18446744073709551615;
+        |                    ^
+tests/errors/memfix_literal_range.lap:7:21: error: integer literal 99999999999999999999 does not fit in 64 bits
+      7 |     let huge: i64 = 99999999999999999999;
+        |                     ^
+2 errors, compilation failed

@@ -1,0 +1,10 @@
+// A section that asm("...") opens is outside the sector (0.45.38, finding 133): nasm writes it past
+// the signature, and the file is 515 bytes. --boot checks the size of the sector it wrote. 0.45.37
+// wrote the 515 bytes without a message.
+bits 16 naked fn _start() {
+    outb(0x3F8, 67);
+    asm("section .tail");
+    asm("db 1, 2, 3");
+    asm("section .text");
+    while (1) { hlt(); }
+}

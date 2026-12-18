@@ -24,14 +24,18 @@ fn raw_nested(a: i64, b: i64) -> i64 {
     return div_raw(a + 1, rem_raw(b, 7)) + 1;
 }
 
+// a lives in eax, which the quotient overwrites: it is copied to a local first (0.45.38, finding
+// 131; before, rem_raw took the quotient as its dividend).
 bits 32 naked fn raw32(a: i32, b: i32) {
-    eax = div_raw(a, b);
-    edx = rem_raw(a, b);
+    let t: i32 = a;
+    eax = div_raw(t, b);
+    edx = rem_raw(t, b);
 }
 
 bits 32 naked fn raw32u(a: u32, b: u32) {
-    eax = div_raw(a, b);
-    edx = rem_raw(a, b);
+    let t: u32 = a;
+    eax = div_raw(t, b);
+    edx = rem_raw(t, b);
 }
 
 bits 16 naked fn raw16(a: i32, b: i32) {
