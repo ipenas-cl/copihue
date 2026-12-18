@@ -239,6 +239,8 @@ tests/lang/trap_text_field.lap
 tests/lang/trap_text_local.lap
 tests/lang/tss.lap
 tests/lang/type_as.lap
+tests/lang/u64_literal.lap
+tests/lang/u64_unsigned.lap
 tests/lang/unsigned_widths.lap
 tests/lang/vec_oob.lap
 tests/lang/vec_own.lap

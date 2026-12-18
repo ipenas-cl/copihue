@@ -352,7 +352,17 @@ Dos valores equivocados en silencio más, vistos en esta búsqueda: un `return;`
 
 Ningún tamaño ni orden de struct cambia. De `tests/`, `examples/` y `bench/` en los 7 modos dejan de compilar dos programas, corregidos en su fuente (`tests/freestanding/bits32_place.lap`, `div_raw.lap`), y cambia el `-S` de `tests/native/refuse_naked.lap` (el `xor` del 134). Ningún `.err` existente cambia. Pruebas: `tests/errors/memfix_acc_param.lap`, `memfix_literal_range.lap`, `boot_section.lap`, `boot_section_after.lap`, `tests/boot/refuse/*.lap`, `tests/freestanding/acc_param_ok.lap`, `naked_return.lap`, `tests/lang/naked_return.lap`, `literal_edges.lap`.
 
-Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio), `9223372036854775808` sin signo menos (es el `i64` más chico) y el mensaje de un literal `u64` de 2^63 o más (136).
+Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio), `9223372036854775808` sin signo menos (es el `i64` más chico) y el mensaje de un literal `u64` de 2^63 o más (136); los dos últimos se cierran en 0.45.39 (§2.38).
+
+### 2.38 El acumulador por nombre; los `u64` sin signo; literales de struct y de arreglo; la cuenta de un desplazamiento (0.45.39)
+
+Medido antes con 0.45.38 (`fef1e84`). En una función naked el acumulador (`rax`; `eax`, `ax`, `al`, `ah`) es donde toda expresión deja su valor, y leerlo por nombre después de que otro código lo pisó leía lo que ese código dejó, sin mensaje: `rax = 24; if (n == 0) { ... } rax = rax + 1;` daba `n + 1` ([DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, 137; 6 formas de 64 bits y 5 de `bits 32` en QEMU, todas equivocadas). Ahora el compilador sigue lo que el programa puso ahí con el mismo flujo que el primer parámetro de 0.45.38, por ancho, y esa lectura (o un `syscall()` sin argumentos) es error con la línea. Ningún programa del repositorio cambia.
+
+Al auditar construcciones que cambian un valor en silencio aparecieron tres más. Un `u64` usaba las instrucciones con signo en `>>`, `/`, `%` y las comparaciones de orden: con `x = -1 as u64`, `x >> 60` era -1 y `x / 2` era 0 (140); ahora son `shr`, `div` y `jb`/`ja`, y el resultado de una operación con un `u64` es `u64`. Un campo de un literal de struct y un elemento de un literal de arreglo local guardaban los bytes bajos de un valor que no cabía (`P { a: 300 }` con `a: u8` era 44; 138); ahora es el error de `p.a = v`. Un desplazamiento por una cuenta constante de 64 o más daba 0 como constante y otro valor en ejecución (139); ahora es error. Además, `9223372036854775808` sin signo menos es error (del 135), y un `u64` toma un literal de 2^63 o más (136). Las sondas de `bits 32` repetidas con punteros como tipo del lugar (110 en QEMU) ya eran exactas con 0.45.38.
+
+Ningún tamaño ni orden de struct cambia (1210 tablas iguales, `-O0` y `--flat`). De `tests/`, `examples/` y `bench/` en los 7 modos cambia el `-S` de tres programas, con la misma salida (`examples/lowlat/bench/book.lap`, `match.lap`, `tests/lang/assign_wide.lap`: `u64`, 140), y uno se corrige en su fuente (`tests/lang/arr_lit_narrow.lap`, 138). Cambian seis `.err` (mensajes que ahora dicen qué escribir). Pruebas: `tests/errors/memfix_acc_rax.lap`, `memfix_acc_named.lap`, `memfix_literal_min.lap`, `memfix_literal_fit.lap`, `memfix_shift_count.lap`, `memfix_literal_u64.lap`, `tests/memfix/kernel_acc_rax_ok.lap`, `kernel_acc_named_ok.lap`, `kernel_u64_ops.lap`, `tests/freestanding/acc_stack_ok.lap`, `tests/lang/u64_unsigned.lap`, `u64_literal.lap`.
+
+Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio) y una comparación de orden entre dos punteros, que es con signo (141).
 
 ## 3. Reglas propuestas
 

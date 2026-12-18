@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.38"
+#define LANG_VERSION  "0.45.39"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -4361,6 +4361,7 @@ static void refuse_shift_count(AstNode* n, int max) {
         return;
     stop = n->children[1];
     if (const_eval(n->children[1], &k, &stop) != 1 || (k >= 0 && k <= max)) return;
+    if (max < 63 && (k < 0 || k > 63)) return;  // parse_shift reported it
     stop = expr_start(n->children[1]);
     diag_error(stop->line, stop->col, "shift count %lld is outside 0..%d: the shift instruction takes only the "
                "low %d bits of its count, so it would shift by %lld; write a count from 0 to %d", k, max,
@@ -8468,9 +8469,9 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_MEM) return;
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
-            char lit[32];
-            lit_spelling(src, lit, sizeof lit);
             if (!lit_value_fits(dst.bits, dst.sg, src)) {
+                char lit[32];
+                lit_spelling(src, lit, sizeof lit);
                 if (ctx && ctx[0])
                     diag_error(at->line, at->col, "%s: expected %s, found integer literal %s", ctx, dst.disp, lit);
                 else
@@ -17671,8 +17672,8 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
     return 1;
 }
 
-// ---- the values a naked function follows in its accumulator (ACC_PARAM, ACC_NAMED; g_acc is
-// declared next to legacy_bits) ----
+// ---- the values a naked function follows in its accumulator (g_acc: ACC_PARAM, and ACC_RAX to
+// ACC_AL by width; declared next to legacy_bits) ----
 
 // The accumulator of this function by its whole name, and the register the message offers for a copy.
 static const char* acc_reg(void) { return g_fn_bits == 16 ? "ax" : g_fn_bits == 32 ? "eax" : "rax"; }
@@ -17692,8 +17693,10 @@ static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
         diag_error(n->line, n->col, "'%s' lives in %s, which line %d overwrites before %s; copy it to a local "
                    "at the start of the function: let t%s = %s;", n->name, s->hwreg, line, when, decl, n->name);
     } else {
-        if (!strcmp(n->name, acc) || (legacy_bits() && !strcmp(n->name, "eax"))) snprintf(what, sizeof what, "is");
-        else snprintf(what, sizeof what, "is part of %s,", acc);
+        if (!strcmp(n->name, acc) || (legacy_bits() && !strcmp(n->name, "eax")))
+            snprintf(what, sizeof what, "is");
+        else
+            snprintf(what, sizeof what, "is part of %s,", acc);
         if (line == n->line && !loop_back)
             diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
                        "overwrites before this read; put %s first in the expression, or copy it before this "
@@ -17708,9 +17711,9 @@ static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
 // The value n reads: the parameter that lives in the accumulator in bits 16/32, or the accumulator
 // by name or through a bare syscall(), which takes its number from rax; -1 for none.
 static int acc_read_track(Codegen* cg, AstNode* n) {
-    const char* r = acc_name(cg, n);
+    const char* r;
     if (n->type == AST_CALL) return ACC_RAX;
-    if (!r) return -1;
+    if (!(r = acc_name(cg, n))) return -1;
     if (symtab_lookup_symbol(cg->symtab, n->name)) return ACC_PARAM;
     return !strcmp(r, "rax") ? ACC_RAX : !strcmp(r, "eax") ? ACC_EAX : !strcmp(r, "al") ? ACC_AL : ACC_AX;
 }
@@ -17772,10 +17775,10 @@ static void acc_apply(int t, int effect, int line) {
 // After the expression n. Every value stays after a read of the accumulator (its own, or one that
 // leaves at least its bits: acc_kept_bits), a quiet call, a push, a cast (a narrowing is followed in
 // emit_width_trunc), and a store or a register write, whose value (already followed) stays there. A
-// write to the accumulator by name (rax = 24,
-// pop(eax)), a call whose result is the accumulator and an asm that puts a value there give it the
-// program's new value, and any other asm leaves it; for the parameter only an assignment to it
-// does that, and an asm that is not quiet overwrites it. Anything else overwrites every value.
+// write to the accumulator by name (rax = 24, pop(eax)), a call whose result is the accumulator and
+// an asm that puts a value there give it the program's new value, and any other asm leaves it; for
+// the parameter only an assignment to it does that, and an asm that is not quiet overwrites it.
+// Anything else overwrites every value.
 static void acc_after_expr(Codegen* cg, AstNode* n) {
     const char* text = asm_text(n);
     int param = ACC_LOSE, named = ACC_LOSE, kept = 64;
