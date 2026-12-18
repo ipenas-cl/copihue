@@ -2968,17 +2968,37 @@ static int const_size_call(AstNode* n, long long* out, AstNode** stop) {
     return 1;
 }
 
-// The constant expression n has the type u64: a literal of 2^63 or more (AF_WIDE_LIT; a use of a
-// constant is its number, const_use), arithmetic on one, - or ~ of one (0.45.41, finding 147), or a
-// cast to u64. With a value of 2^63 or more (a negative i64) only a u64 holds it.
-static int const_typed_u64(AstNode* n) {
+// The constant expression n is an address, as its type is at run time (ty_binop): a cast to a
+// pointer, an address plus or minus a number, or a number plus an address.
+static int const_is_address(AstNode* n) {
+    int l, r;
+    if (!n) return 0;
+    if (n->type == AST_CAST) return (n->is_pointer & 1) != 0;
+    if (n->type != AST_BINOP || n->child_count != 2 || !n->op || n->op[1]) return 0;
+    l = const_is_address(n->children[0]);
+    r = const_is_address(n->children[1]);
+    if (n->op[0] == '+') return l != r;
+    return n->op[0] == '-' && l && !r;
+}
+
+// The constant expression n is unsigned, as the same expression is at run time: a literal of 2^63
+// or more (AF_WIDE_LIT; a use of a constant is its number, const_use), a cast to u64 or to a pointer
+// (0.45.42, finding 153: before, `(0xF000000000000000 as *u8) >> 60` was -1 in a const and 15 in a
+// function), arithmetic on one, - or ~ of one (0.45.41, finding 147). The difference of two
+// addresses is an i64, as at run time. With a value of 2^63 or more (a negative i64) only an
+// unsigned type holds it.
+static int const_unsigned(AstNode* n) {
     if (!n) return 0;
     if (n->type == AST_NUMBER) return (n->flags & AF_WIDE_LIT) != 0;
-    if (n->type == AST_BINOP && n->child_count == 2)
-        return const_typed_u64(n->children[0]) || const_typed_u64(n->children[1]);
+    if (n->type == AST_BINOP && n->child_count == 2) {
+        if (n->op && !strcmp(n->op, "-") && const_is_address(n->children[0]) &&
+            const_is_address(n->children[1]))
+            return 0;
+        return const_unsigned(n->children[0]) || const_unsigned(n->children[1]);
+    }
     if (n->type == AST_UNARY && n->op && (n->op[0] == '-' || n->op[0] == '~') && n->child_count == 1)
-        return const_typed_u64(n->children[0]);
-    return n->type == AST_CAST && !(n->is_pointer & 1) && n->value && !strcmp(n->value, "u64");
+        return const_unsigned(n->children[0]);
+    return const_is_address(n) || (n->type == AST_CAST && n->value && !strcmp(n->value, "u64"));
 }
 
 // The one evaluator of constant expressions (0.45.11): the value of a const, an
@@ -3011,8 +3031,8 @@ static int const_eval(AstNode* n, long long* out, AstNode** stop) {
         if (!n->op || n->child_count != 2) break;
         if ((r = const_eval(n->children[0], &a, stop)) != 1) return r;
         if ((r = const_eval(n->children[1], &b, stop)) != 1) return r;
-        ua = a < 0 && const_typed_u64(n->children[0]);
-        ub = b < 0 && const_typed_u64(n->children[1]);
+        ua = a < 0 && const_unsigned(n->children[0]);
+        ub = b < 0 && const_unsigned(n->children[1]);
         if (u64_mixes_sign(n->op, a, ua, b, ub)) {
             *stop = n;
             return CONST_MIXED_SIGN;
@@ -3143,7 +3163,7 @@ static void const_report(const char* what, int r, AstNode* stop, int line, int c
     if (r == -1) diag_error(line, col, "%s divides by zero", what);
     else if (r == 0) diag_not_const(what, stop);
     else if (r == CONST_MIXED_SIGN)
-        diag_mixed_sign(stop, const_typed_u64(stop->children[0]) ? 0 : 1, "u64", NULL, 64);
+        diag_mixed_sign(stop, const_unsigned(stop->children[0]) ? 0 : 1, "u64", NULL, 64);
 }
 
 // A constant integer in the source, needed now: an array length, or the value
@@ -3201,7 +3221,7 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     snprintf(nb, sizeof nb, "%lld", cd->val);
     n->value = strdup(nb);
     if (cd->state != CONST_OK) n->flags |= AF_BAD;
-    if (cd->val < 0 && const_typed_u64(cd->expr)) n->flags |= AF_WIDE_LIT;
+    if (cd->val < 0 && const_unsigned(cd->expr)) n->flags |= AF_WIDE_LIT;
     return n;
 }
 
@@ -8258,6 +8278,10 @@ static VTy ty_named_int(int bits, int sg) {
 // A 64-bit result is i64, or u64 with a u64 operand (below).
 static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
+    // An integer operation on an address that does not give an address (& | ^ * / % << >>, a number
+    // minus an address, unary - and ~) gives its bits as a u64 (0.45.42, finding 154: before, an i64,
+    // so with p = 0xF000000000000010 `(p | 1) >> 60` was -1 and `(p & k) > 5` false).
+    if (L.kind == VK_PTR || (!shift && R.kind == VK_PTR)) return ty_named_int(64, 0);
     if (shift) {
         if (L.kind == VK_INT && !L.lit && L.bits < 64) return ty_named_int(L.bits, L.sg);
         if (ty_is_u64(L)) return L.lit ? ty_named_int(64, 0) : L;
@@ -8472,7 +8496,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
             if (n->op[0] == '-' && c.kind == VK_INT && c.lit) return ty_negated_lit(c);
             // The operand's type, also a u64 (0.45.41, finding 147; before, -x and ~x of a u64 were
             // i64, so with x = 2^63 `(-x) >> 60` was sar, -8, and `(-x) / 2` and `(-x) > 1` signed).
+            // Of a pointer, its bits as a u64, as `0 - p` (0.45.42, finding 154).
             if (c.kind == VK_INT && !c.lit) return ty_named_int(c.bits, c.sg);
+            if (c.kind == VK_PTR) return ty_int_result(c, ty_unk(), 0);
         }
         return ty_i64();
     }

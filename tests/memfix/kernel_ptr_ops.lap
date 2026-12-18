@@ -1,0 +1,137 @@
+// Flat kernel at 0x8000 for QEMU (0.45.42), with and without --checked: an integer operation on a
+// pointer that does not give a pointer (| & ^ * / % << >> with a number, a number minus a pointer,
+// unary - and ~) gives its bits as a u64, so a shift, a division, a remainder or an ordered comparison
+// of the result is unsigned (finding 154), in 64-bit code with an address of 2^63 or more and in
+// bits 32 with one of 2^31 or more; and a constant or the initializer of a global reads a cast to a
+// pointer as the code does (finding 153). 0.45.41 typed those results i64 (sar, idiv, signed jumps)
+// and folded the constants with their sign. _start calls the bits 32 functions before long mode and
+// kmain checks what they stored. No address here is dereferenced. COM1 says MEMOK, or FAIL and the
+// number of the first check that failed.
+
+const TOP = (0xF000000000000000 as *u8) >> 56;
+const REM = (0xF000000000000000 as *u8) % 9;
+
+let bad: i64 = 0;
+let gtop: u64 = (0xF000000000000000 as *u8) >> 60;
+let hp32: *u8;
+let lp32: *u8;
+let o1: u32;
+let o2: u32;
+let o3: u32;
+let o4: u32;
+let o5: u32;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn above(p: *u8, k: i64) -> i64 {
+    if ((p & k) > 5) { return 1; }
+    return 0;
+}
+
+bits 32 naked fn ops32() {
+    o1 = ((hp32 | 1) >> 28) as u32;
+    o2 = ((-lp32) >> 28) as u32;
+    o3 = ((hp32 & 0xFFFFF000) / 16) as u32;
+    if ((hp32 | 1) > 5) { o4 = 1; } else { o4 = 0; }
+    o5 = ((~lp32) % 7) as u32;
+}
+
+fn kmain() -> i64 {
+    let p: *u8 = 0xF000000000000010 as *u8;
+    let low: *u8 = 0x1000 as *u8;
+    check(1, ((p | 1) >> 60) == 15);
+    check(2, above(p, -1) == 1);
+    check(3, ((-low) >> 60) == 15);
+    check(4, ((~low) >> 56) == 255);
+    check(5, ((0 - low) / 2 >> 62) == 1);
+    check(6, TOP == 240);
+    check(7, REM == 6);
+    check(8, gtop == 15);
+    check(9, o1 == 9);
+    check(10, o2 == 15);
+    check(11, o3 == 0x09000100);
+    check(12, o4 == 1);
+    check(13, o5 == 2);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    hp32 = 0x90001004 as *u8;
+    lp32 = 0x1000 as *u8;
+    ops32();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
