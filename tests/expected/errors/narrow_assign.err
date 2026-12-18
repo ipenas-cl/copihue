@@ -1,13 +1,13 @@
-tests/errors/narrow_assign.lap:7:12: error: return value: expected u8, found i64
+tests/errors/narrow_assign.lap:7:12: error: return value: expected u8, found i64; write 'n as u8' for its low 8 bits
       7 |     return n;
         |            ^
-tests/errors/narrow_assign.lap:16:17: error: expected u8, found i64
+tests/errors/narrow_assign.lap:16:17: error: expected u8, found i64; write 'n as u8' for its low 8 bits
      16 |     let b: u8 = n;
         |                 ^
 tests/errors/narrow_assign.lap:18:19: error: expected *u16, found *u8
      18 |     let q: *u16 = p;
         |                   ^
-tests/errors/narrow_assign.lap:19:13: error: argument 1 of 'take_u8': expected u8, found i64
+tests/errors/narrow_assign.lap:19:13: error: argument 1 of 'take_u8': expected u8, found i64; write 'n as u8' for its low 8 bits
      19 |     take_u8(n);
         |             ^
 tests/errors/narrow_assign.lap:20:14: error: argument 1 of 'take_ptr': expected *u16, found *u8

@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.39** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.40** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -80,6 +80,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.37): a `u8`, `i8`, `u16`, `i16`, `u32` or `i32` local, parameter or global whose address is taken is read at its width (a store through `&x` writes only those bytes, and the whole 8-byte slot kept the old high bytes: `*(&x) = -2` with `x: i8` read 254). An atomic on a `*volatile i32` gives back the value with its sign (it was zero-extended: -5 read 4294967291). `compare_exchange` on a 32-bit cell assembles (it emitted `pop eax`), and `--boot` says where a global or a string goes instead of leaving nasm a `symbol not defined` (below).
 - Values that were wrong in silence (0.45.38): in `bits 16`/`bits 32` the first parameter of a naked function lives in `ax`/`eax`, and a read after code that overwrote it read that code's value (`*p = 90; o = *p;` read the address 90); now it is an error that names the line and says to copy the parameter to a local. A `return;` in a naked function is the one `ret` (it zeroed `rax`). A decimal literal that does not fit in `i64`, or any literal past 64 bits, is an error (`99999999999999999999` was -1). `--boot` refuses a sector that is not one: something outside the section of `_start`, or more than 510 bytes of code (below).
 - Values that were wrong in silence (0.45.39): a `u64` is unsigned in `>>`, `/`, `%` and `<`/`>` (it used the signed instructions: `(-1 as u64) >> 60` was -1, `/ 2` was 0). In a naked function, reading the accumulator by name (`rax`, `eax`, `ax`, `al`, `ah`) or a bare `syscall()` after code that overwrote it is an error that names the line (`rax = 24; if (n == 0) {...} rax = rax + 1;` gave `n + 1`). A field of a struct literal and an element of a local array literal take only a value that fits (`P { a: 300 }` with `a: u8` stored 44). A shift by a constant count outside 0..63 is an error (`1 << 64` was 1 at run time and 0 as a `const`), and `9223372036854775808` without a minus sign too. A `u64` takes `0xFFFFFFFFFFFFFFFF` (below).
+- Values that were wrong in silence (0.45.40): an ordered comparison with a pointer is unsigned (`p < q` used the signed jumps, so an address of 2^63 or more, in a higher-half kernel, was below a low one). An operation on a literal of 2^63 or more is a `u64` operation, also between two literals and in a constant (`0xFFFFFFFFFFFFFFFF / 3` was 0, `1 < 0xFFFFFFFFFFFFFFFF` false). A `u64` or a pointer with a signed value that can be negative under `/`, `%` or `<`/`>` is an error that says which conversion to write (the unsigned instruction read -3 as 2^64 - 3). In a naked loop, a read of the accumulator after the same turn put a new value there is no longer refused. Messages say what to write for a literal out of range, a wider integer, `push`/`pop` of a register of another mode, and `x >>= 1` (not an operator).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -3562,7 +3563,7 @@ fn main() -> i64 {
 With the check, a value that does not fit the pointee is the error of `*p = v`. `widthbad.lap` (the same program with `*(q + 1) = 300;`):
 
 ```
-widthbad.lap:5:16: error: expected u8, found integer literal 300
+widthbad.lap:5:16: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       5 |     *(q + 1) = 300;
         |                ^
 1 error, compilation failed
@@ -4005,7 +4006,7 @@ It prints `15` and `5`, each on its line (with `-1 as u64` in place of the liter
 `let x: u64 = 0xFFFFFFFFFFFFFFFF;` was `expected u64, found integer literal -1` (finding 136). A literal written as 2^63 or more (in hex or binary) is its 64 bits: a `u64` takes it, also as an argument, in a comparison and as the value of a `const`; an `i64` takes it as before (`0xFFFFFFFFFFFFFFFF` is -1). A narrower destination names it as written, `u64bad.lap` with `let w: u32 = 0xFFFFFFFFFFFFFFFF;`:
 
 ```
-u64bad.lap:2:18: error: expected u32, found integer literal 0xFFFFFFFFFFFFFFFF
+u64bad.lap:2:18: error: expected u32, found integer literal 0xFFFFFFFFFFFFFFFF; u32 holds 0 to 4294967295: write a value in that range, or '0xFFFFFFFFFFFFFFFF as u32' for its low 32 bits (4294967295)
       2 |     let w: u32 = 0xFFFFFFFFFFFFFFFF;
         |                  ^
 1 error, compilation failed
@@ -4070,13 +4071,13 @@ fn main() -> i64 {
 ```
 
 ```
-fitbad.lap:4:20: error: field 'a' of P: expected u8, found integer literal 300
+fitbad.lap:4:20: error: field 'a' of P: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       4 |     let p = P { a: 300, b: 1 };
         |                    ^
 1 error, compilation failed
 ```
 
-Fix: a value that fits, or the conversion on purpose, `a: 300 as u8`, which prints `44` (run in QEMU). An element is `element 1: expected u8, found integer literal 300`. The bytes of a string are taken as they are, also into an `[i8; N]`. One program of this repository put an `i64` into a `[u8; 2]` literal, `tests/lang/arr_lit_narrow.lap` (`[x, x + 1]`); its source now says `[x as u8, (x + 1) as u8]`, with the same output. Test: `tests/errors/memfix_literal_fit.lap`.
+Fix: a value that fits, or the conversion on purpose, `a: 300 as u8`, which prints `44` (run in QEMU). An element is `element 1: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)` (the range and the two fixes since 0.45.40). The bytes of a string are taken as they are, also into an `[i8; N]`. One program of this repository put an `i64` into a `[u8; 2]` literal, `tests/lang/arr_lit_narrow.lap` (`[x, x + 1]`); its source now says `[x as u8, (x + 1) as u8]`, with the same output. Test: `tests/errors/memfix_literal_fit.lap`.
 
 ### A shift count is 0 to 63 (0.45.39)
 
@@ -4103,7 +4104,106 @@ The `bits 32` probes of 0.45.37 (`gen32.sh`: 18 places, each stored with an imme
 - `rep_stosq() is not available in bits 16: it moves 8-byte units; use rep_stosd() with twice the count`.
 - New: the ones above for the accumulator, struct and array literals, shift counts, 2^63 and a `u64` literal. Six `.err` files change their message line: `call_indirect`, `jmp_reg_bits`, `reg_bits`, `reg_legacy`, `rep_bits`, `store_wide`.
 
-Not done in 0.45.39: a naked parameter wider than its register (above). An ordered comparison of two pointers is still signed (an address of 2^63 or more, in a higher-half kernel, compares below a low one; finding 141). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
+Not done in 0.45.39: a naked parameter wider than its register (above). An ordered comparison of two pointers is still signed (an address of 2^63 or more, in a higher-half kernel, compares below a low one; finding 141). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux. (The pointer comparison is closed in 0.45.40, below.)
+
+### An ordered comparison with a pointer is unsigned (0.45.40)
+
+`p < q` of two pointers used the signed jumps (`jl`, `jge`, `setl`), so an address of 2^63 or more, the upper half where a kernel lives, compared below a low one, with no message (finding 141; in `bits 32`, an address of 2^31 or more). Measured with 0.45.39 in QEMU: 7 of 8 forms in 64-bit code and 4 of 5 in `bits 32` gave 0 where 1 was meant. Since 0.45.40 `<`, `<=`, `>` and `>=` with a pointer operand use `jb`/`ja` (`setb`, ...), at every level. No program of this repository compares pointers that way, so none changes. `ptrok.lap`:
+
+```copihue
+fn below(p: *u8, q: *u8) -> i64 {
+    if (p < q) { return 1; }
+    return 0;
+}
+
+fn main() -> i64 {
+    let low: *u8 = 0x1000 as *u8;
+    let high: *u8 = 0xFFFF800000000000 as *u8;
+    print_int(below(low, high));
+    println("");
+    return 0;
+}
+```
+
+It prints `1` (the same function runs in QEMU; 0.45.39 gave 0). A pointer compared with an integer that can be negative is the error of the next section. Test: `tests/memfix/kernel_ptr_order.lap` (QEMU, 64 bits and `bits 32`: `MEMOK`; 0.45.39 `FAIL01`).
+
+### An operation on a literal of 2^63 or more is a `u64` operation (0.45.40)
+
+The probes of 64-bit widths again, now with a `u64` of 2^63 or more (all bits set) in `>>`, `/`, `%`, the power-of-two rewrite of `-O2`, the ordered comparisons, `/=` and `%=`, as an index and as a shift count, in the 79 places of `wp64/places.txt` plus a local and a global, and 27 more forms: 1283 probes in QEMU, at `-O0`, `-O2`, with and without `--checked`. With 0.45.39 every form on a place was right. Wrong in silence were two literals where one is 2^63 or more, which the folding and the code took as its negative `i64`: `0xFFFFFFFFFFFFFFFF / 3` was 0, and `1 < 0xFFFFFFFFFFFFFFFF` was false; `0xFFFFFFFFFFFFFFFF >> 60` and `% 10` were `expected u64, found integer literal -1`, and so was such a literal as an element of a global `[u64; N]`. Since 0.45.40 a literal that only a `u64` holds makes the operation a `u64` one, between two literals, in a `const` (also one written `-1 as u64`) and in the initializer of a global; arithmetic on it that stays 2^63 or more is again such a literal. `u64ops.lap`:
+
+```copihue
+const ALL = 0xFFFFFFFFFFFFFFFF;
+
+fn main() -> i64 {
+    let third: u64 = ALL / 3;
+    print_int((third >> 56) as i64);
+    println("");
+    if (1 < 0xFFFFFFFFFFFFFFFF) { print_int(1); } else { print_int(0); }
+    println("");
+    return 0;
+}
+```
+
+It prints `85` and `1`, each on its line (0.45.39: `0` and `0`; the same expressions run in QEMU). No program of this repository changes. `>>=` is not an operator (see Messages). Test: `tests/lang/u64_literal_ops.lap`.
+
+### A `u64` or a pointer with a signed value under `/`, `%` or `<` is an error (0.45.40)
+
+With a `u64` or a pointer operand (in `bits 16`/`bits 32`, a `u32`), `/`, `%` and the ordered comparisons are unsigned, and the instruction reads a negative value as 2^64 more: with `x = 0xFFFFFFFFFFFFFFF0` and `k = -3`, `x < k` was true, `x / k` was 0 and `x / -2` was 0, with no message (C does the same). There is no instruction for the mixed pair, so it is an error that says which conversion to write. `mixbad.lap`:
+
+```copihue
+fn main() -> i64 {
+    let x: u64 = 0xFFFFFFFFFFFFFFF0;
+    let k: i64 = -3;
+    if (x < k) { print_int(1); } else { print_int(0); }
+    println("");
+    return 0;
+}
+```
+
+```
+mixbad.lap:4:13: error: 'x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write 'x < (k as u64)' if k is never negative, or '(x as i64) < k' if x is below 2^63
+      4 |     if (x < k) { print_int(1); } else { print_int(0); }
+        |             ^
+1 error, compilation failed
+```
+
+Fix: the conversion meant. `if ((x as i64) < k)` compares -16 with -3 and prints `1`. A negative literal says `'x / -2' mixes u64 and a negative literal: the division is unsigned and would read -2 as -2 + 2^64; write 'x / (-2 as u64)' for those bits, or '(x as i64) / -2' if x is below 2^63`. The same holds between two literals, in a `const` and in the initializer of a global. `>>` is not affected (it depends on its left operand only), and a `u32` with an `i64` in 64-bit code is still a signed comparison (the `u32` is zero-extended). No program of this repository mixes them. Test: `tests/errors/memfix_mixed_sign.lap`.
+
+### A read of the accumulator after a new value of the same turn of a loop (0.45.40)
+
+In a naked function the first read of the accumulator in a loop was taken for a read that the next turn makes again, even when an earlier write of the same turn gave it its value; when the end of the loop overwrote it, that was an error (a refusal too many, not a wrong value). Since 0.45.40 a read after a new value of the same turn (`rax = 5`, a call's result, both arms of an `if`) reads that value. `accloop.lap`:
+
+```copihue
+naked fn sum3(n) {
+    rsi = 0;
+    rdx = 3;
+    while (rdx != 0) {
+        rax = 5;
+        rsi = rax + rsi;
+        rdx = rdx - 1;
+    }
+    rax = rsi;
+    return rax;
+}
+
+fn main() -> i64 {
+    print_int(sum3(0));
+    println("");
+    return 0;
+}
+```
+
+It prints `15` (the function runs in QEMU; 0.45.39 refused the read of `rax` on line 6). A `pop(rax)`, an `asm` and a write to `al` give the accumulator a value that may be one from before, so a read after them in such a loop is still the error of 0.45.39, `'rax' is the accumulator, which line 13 overwrites before the loop comes back to this read; write rax after that line, or push(rax) before that line and pop(rax) after it`. Tests: `tests/memfix/kernel_acc_loop_ok.lap` (QEMU, 64 bits and `bits 32`), `tests/errors/memfix_acc_loop.lap`.
+
+### Messages (0.45.40)
+
+- A literal or a constant that does not fit: `expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)` (before, it stopped at `300`). In a field, an element, an argument and a global as well.
+- A wider integer: `widebad.lap` (`let wide = 300; let z: u8 = wide;`) gives `widebad.lap:3:17: error: expected u8, found i64; write 'wide as u8' for its low 8 bits` (before, it stopped at `i64`).
+- `push`/`pop` of a register of another mode: `register 'rax' cannot be pushed in bits 16; write 'ax'` (before, it stopped at the mode).
+- `x >>= 1` (and `<<=`, `&=`, `|=`, `^=`, which are not operators): `opassign.lap:3:7: error: '>>=' is not an operator: the compound assignments are +=, -=, *=, /= and %=; write 'x = x >> 1'` (before, `expected an expression, found '='`, at the `=`).
+- New: the error of a `u64` or a pointer with a signed value, above. Nine `.err` files change their message lines: `ginit_range`, `literal_range`, `memfix_lit_arith_over`, `memfix_literal_fit`, `memfix_literal_u64`, `memfix_store_width`, `narrow_assign`, `store_range`, `push_bits`.
+
+Not done in 0.45.40: a naked parameter wider than its register (above, a design decision). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 
@@ -4409,7 +4509,7 @@ fn main() -> i64 {
 Before 0.45.16 this was `argument 1 of 'take16': expected i16, found i64` and `expected u8, found i64` at `-O0`, and compiled at `-O1` and `-O2`, where the parser had already folded `0 - 3` into `-3`. A value that does not fit is the literal error at every level (`litop_bad.lap`):
 
 ```
-litop_bad.lap:2:23: error: expected u8, found integer literal 300
+litop_bad.lap:2:23: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       2 |     let u: u8 = 200 + 100;
         |                       ^
 1 error, compilation failed

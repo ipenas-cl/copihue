@@ -1,0 +1,47 @@
+// In a naked function a read of rax in a loop after the same turn wrote rax by name or with a call
+// reads that new value (0.45.40; tests/memfix/kernel_acc_loop_ok.lap). A pop, an asm and a write to
+// al are not a new value of the whole register: what follows them may be what the end of the
+// previous turn left (here twice()'s result), so each read is still a read the next turn makes
+// again, refused as in 0.45.39.
+naked fn twice(n) {
+    return n + n;
+}
+
+naked fn popped(n) {
+    rdx = 2;
+    while (rdx != 0) {
+        push(rax);
+        rax = 5;
+        pop(rax);
+        rsi = rax;
+        rdi = twice(n);
+        rdx = rdx - 1;
+    }
+    return;
+}
+
+naked fn from_asm(n) {
+    rdx = 2;
+    while (rdx != 0) {
+        asm("add rax, 1");
+        rsi = rax;
+        rdi = twice(n);
+        rdx = rdx - 1;
+    }
+    return;
+}
+
+naked fn low_byte(n) {
+    rdx = 2;
+    while (rdx != 0) {
+        al = 5;
+        rsi = rax;
+        rdi = twice(n);
+        rdx = rdx - 1;
+    }
+    return;
+}
+
+fn main() -> i64 {
+    return 0;
+}
