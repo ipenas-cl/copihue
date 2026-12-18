@@ -1,4 +1,4 @@
-tests/errors/call_indirect.lap:3:5: error: an indirect call is not available in bits 16
+tests/errors/call_indirect.lap:3:5: error: an indirect call is not available in bits 16; call the function by its name, or make the call from a 64-bit function
       3 |     f();
         |     ^
 1 error, compilation failed

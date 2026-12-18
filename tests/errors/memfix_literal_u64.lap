@@ -1,0 +1,9 @@
+// A literal written as 2^63 or more is its 64 bits: a u64 takes it (0.45.39, finding 136), and a
+// narrower destination names it as written. Before, the message named the wrapped value:
+// `expected u32, found integer literal -1` for 0xFFFFFFFFFFFFFFFF. -1 is still not a u64.
+fn main() -> i64 {
+    let w: u32 = 0xFFFFFFFFFFFFFFFF;
+    let h: u64 = -1;
+    let ok: u64 = 0xFFFFFFFFFFFFFFFF;
+    return w as i64 + h as i64 + ok as i64;
+}

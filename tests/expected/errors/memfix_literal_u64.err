@@ -1,0 +1,7 @@
+tests/errors/memfix_literal_u64.lap:5:18: error: expected u32, found integer literal 0xFFFFFFFFFFFFFFFF
+      5 |     let w: u32 = 0xFFFFFFFFFFFFFFFF;
+        |                  ^
+tests/errors/memfix_literal_u64.lap:6:18: error: expected u64, found integer literal -1
+      6 |     let h: u64 = -1;
+        |                  ^
+2 errors, compilation failed

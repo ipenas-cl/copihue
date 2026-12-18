@@ -625,6 +625,8 @@ typedef struct AstNode {
                             // and its two syscall2 calls (parse_pair_let: the first with the
                             // arguments, the second without)
 #define AF_TEXT    67108864 // an array literal made of the bytes of a string (text_as_array_literal)
+#define AF_WIDE_LIT 134217728 // a literal written as 2^63 or more (0x8000000000000000 and up): its
+                              // value is those 64 bits, so it fits a u64 (finding 136)
 
 // Symbol table
 typedef struct {
@@ -860,6 +862,25 @@ static const MachReg* mach_reg(const char* n) {
     return NULL;
 }
 
+// The register name that this function does not have, with what to write instead (0.45.39; before,
+// the message stopped at the mode): the same register in this mode (rax is ax in bits 16 and eax in
+// bits 32; esi is rsi in 64-bit code), except bx and bp in 64-bit code, where rbx is the scratch and
+// rbp the frame, and r8 to r15, which bits 16/32 do not have.
+static void refuse_reg_mode(AstNode* at, const char* name) {
+    int bits = g_fn_bits ? g_fn_bits : 64;
+    const char* base = name[0] == 'r' || name[0] == 'e' ? name + 1 : name;
+    const char* p = bits == 64 ? "r" : bits == 32 ? "e" : "";
+    if (isdigit((unsigned char)base[0]))
+        diag_error(at->line, at->col, "register '%s' is not available in bits %d; use %sax, %sbx, %scx, %sdx, "
+                   "%ssi or %sdi", name, bits, p, p, p, p, p, p);
+    else if (bits == 64 && (!strcmp(base, "bx") || !strcmp(base, "bp")))
+        diag_error(at->line, at->col, "register '%s' is not available in bits 64: rbx is the scratch and rbp "
+                   "the frame of 64-bit code; use rsi, rdi or rdx", name);
+    else
+        diag_error(at->line, at->col, "register '%s' is not available in bits %d; write '%s%s'", name, bits, p,
+                   base);
+}
+
 // 1 if this naked function may name the register. Diagnoses and returns 0
 // when the name is a register the current function must not use.
 static int mach_here(AstNode* at, const MachReg* r) {
@@ -868,13 +889,8 @@ static int mach_here(AstNode* at, const MachReg* r) {
         diag_error(at->line, at->col, "register '%s' is only available in a naked function", r->name);
         return 0;
     }
-    if (r->bits == 64 && legacy_bits()) {
-        diag_error(at->line, at->col, "register '%s' is not available in bits %d", r->name, g_fn_bits);
-        return 0;
-    }
-    if (r->legacy_only && !legacy_bits()) {
-        diag_error(at->line, at->col, "register '%s' is not available in bits %d",
-                   r->name, g_fn_bits ? g_fn_bits : 64);
+    if ((r->bits == 64 && legacy_bits()) || (r->legacy_only && !legacy_bits())) {
+        refuse_reg_mode(at, r->name);
         return 0;
     }
     return 1;
@@ -3109,6 +3125,7 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     snprintf(nb, sizeof nb, "%lld", cd->val);
     n->value = strdup(nb);
     if (cd->state != CONST_OK) n->flags |= AF_BAD;
+    if (cd->expr && cd->expr->type == AST_NUMBER) n->flags |= cd->expr->flags & AF_WIDE_LIT;
     return n;
 }
 
@@ -3811,6 +3828,7 @@ AstNode* parse_primary(Parser* p) {
         Tok t = advance_tok(p);
         AstNode* n = ast_new(AST_NUMBER);
         n->value = number_literal_to_decimal(t, negated);
+        if (n->value[0] == '-' && !negated) n->flags |= AF_WIDE_LIT;
         return n;
     }
     if (check_tok(p, T_STR)) {
@@ -7664,13 +7682,15 @@ typedef struct {
     VKind kind;
     int bits;
     int sg;
-    int lit;
+    int lit;          // 1: an integer literal, litv; 2: one written as 2^63 or more (AF_WIDE_LIT)
     int addr_int;
     int own;          // 1: this pointer value is `own *T` (a local, or a call that returns one)
     long long litv;
     char disp[160];
 } VTy;
 
+// The literal value v fits an integer of bits bits, signed or not. A literal written as 2^63 or
+// more (AF_WIDE_LIT, VTy.lit == 2) is those 64 bits: lit_value_fits takes it for a u64 too.
 static int lit_fits(int bits, int sg, long long v) {
     if (bits >= 64) return sg ? 1 : v >= 0;
     if (sg) {
@@ -7681,6 +7701,16 @@ static int lit_fits(int bits, int sg, long long v) {
     if (v < 0) return 0;
     unsigned long long max = (bits >= 32) ? 4294967295ULL : ((1ULL << bits) - 1ULL);
     return (unsigned long long)v <= max;
+}
+
+static int lit_value_fits(int bits, int sg, VTy lit) {
+    return lit_fits(bits, sg, lit.litv) || (lit.lit == 2 && bits >= 64);
+}
+
+// The literal as the source wrote it: a literal of 2^63 or more in hex (0xFFFFFFFFFFFFFFFF, not -1).
+static void lit_spelling(VTy lit, char* out, size_t n) {
+    if (lit.lit == 2) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
+    else snprintf(out, n, "%lld", lit.litv);
 }
 
 static void canon_type(const char* in, char* out, int n) {
@@ -8141,11 +8171,11 @@ static VTy ty_int_result(VTy L, VTy R, int shift) {
         return ty_is_u64(L) ? L : ty_i64();
     }
     if (L.kind != VK_INT || R.kind != VK_INT) return ty_i64();
-    if (L.lit && !R.lit && lit_fits(R.bits, R.sg, L.litv)) {
+    if (L.lit && !R.lit && lit_value_fits(R.bits, R.sg, L)) {
         L.bits = R.bits;
         L.sg = R.sg;
         L.lit = 0;
-    } else if (R.lit && !L.lit && lit_fits(L.bits, L.sg, R.litv)) {
+    } else if (R.lit && !L.lit && lit_value_fits(L.bits, L.sg, R)) {
         R.bits = L.bits;
         R.sg = L.sg;
         R.lit = 0;
@@ -8301,7 +8331,11 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
     if (!n) return ty_unk();
     if (rests_on_bad(cg, n)) return ty_unk();
     if (n->line) { g_use_line = n->line; g_use_col = n->col; }
-    if (n->type == AST_NUMBER) return ty_lit(n->value ? atoll(n->value) : 0);
+    if (n->type == AST_NUMBER) {
+        VTy t = ty_lit(n->value ? atoll(n->value) : 0);
+        if (n->flags & AF_WIDE_LIT) t.lit = 2;
+        return t;
+    }
     if (n->type == AST_STRING) return ty_from_spelled(NULL, "*u8");
     if (n->type == AST_CAST) return ty_decl(cg, 0, n->is_pointer, n->value);
     if (n->type == AST_IDENT && n->name) {
@@ -8340,7 +8374,8 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         if (n->op && (n->op[0] == '-' || n->op[0] == '~') && !n->op[1]) {
             VTy c = expr_ty(cg, n->children[0]);
             generic_op_check(n, c, ty_unk());
-            if (n->op[0] == '-' && c.kind == VK_INT && c.lit) return ty_lit(-c.litv);
+            if (n->op[0] == '-' && c.kind == VK_INT && c.lit)
+                return ty_lit((long long)(0ULL - (unsigned long long)c.litv));  // -(-2^63) wraps
             if (c.kind == VK_INT && !c.lit && c.bits < 64) return ty_named_int(c.bits, c.sg);
         }
         return ty_i64();
@@ -8433,13 +8468,13 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_MEM) return;
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
-            if (!lit_fits(dst.bits, dst.sg, src.litv)) {
+            char lit[32];
+            lit_spelling(src, lit, sizeof lit);
+            if (!lit_value_fits(dst.bits, dst.sg, src)) {
                 if (ctx && ctx[0])
-                    diag_error(at->line, at->col, "%s: expected %s, found integer literal %lld",
-                               ctx, dst.disp, src.litv);
+                    diag_error(at->line, at->col, "%s: expected %s, found integer literal %s", ctx, dst.disp, lit);
                 else
-                    diag_error(at->line, at->col, "expected %s, found integer literal %lld",
-                               dst.disp, src.litv);
+                    diag_error(at->line, at->col, "expected %s, found integer literal %s", dst.disp, lit);
             }
             return;
         }
@@ -9116,7 +9151,7 @@ static void widen_compare(Codegen* cg, AstNode* n) {
     for (int i = 0; i < 2; i++) {
         VTy o = t[1 - i];
         if (!is_arith_node(n->children[i]) || t[i].lit || t[i].bits >= 64) continue;
-        if (o.lit ? !lit_fits(t[i].bits, t[i].sg, o.litv) : o.bits > t[i].bits) {
+        if (o.lit ? !lit_value_fits(t[i].bits, t[i].sg, o) : o.bits > t[i].bits) {
             wide[i] = 1;
         } else if (arith_can_wrap(cg, n->children[i])) {
             diag_narrow_compare(n->children[i], t[i]);
@@ -11610,7 +11645,8 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
         int mode = g_fn_bits;
         int argc = n->child_count;
         if (indirect) {
-            diag_error(n->line, n->col, "an indirect call is not available in bits %d", mode);
+            diag_error(n->line, n->col, "an indirect call is not available in bits %d; call the function by "
+                       "its name, or make the call from a 64-bit function", mode);
             return;
         }
         if (argc > 4) {
@@ -12346,7 +12382,8 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
                 return 1;
             }
             if (wide && legacy_bits()) {
-                diag_error(n->line, n->col, "%s() is not available in bits %d", f, g_fn_bits);
+                diag_error(n->line, n->col, "%s() is not available in bits %d: it moves 8-byte units; use "
+                           "%.*sd() with twice the count", f, g_fn_bits, (int)strlen(f) - 1, f);
                 return 1;
             }
             emit(cg, "    %s\n", mnem);
@@ -17516,7 +17553,9 @@ static int imm_store_enc(int elem, long long v, long long* enc);
 
 static void emit_acc_store(Codegen* cg, const char* mem, int size, int line, int col) {
     if (size >= 8 && legacy_bits()) {
-        diag_error(line, col, "an 8-byte store is not available in bits %d", g_fn_bits);
+        diag_error(line, col, "an 8-byte store is not available in bits %d: a register holds 4 bytes here; "
+                   "store through a *u32 (the low half at the address, the high half 4 bytes after), or store "
+                   "it in a 64-bit function", g_fn_bits);
         return;
     }
     if (size <= 1) emit(cg, "    mov byte [%s], al\n", mem);
@@ -17536,7 +17575,9 @@ static void emit_acc_load(Codegen* cg, const char* mem, int size, int is_signed,
         return;
     }
     if (size >= 8) {
-        diag_error(line, col, "an 8-byte load is not available in bits %d", g_fn_bits);
+        diag_error(line, col, "an 8-byte load is not available in bits %d: a register holds 4 bytes here; "
+                   "read through a *u32 (the low half at the address, the high half 4 bytes after), or read "
+                   "it in a 64-bit function", g_fn_bits);
         return;
     }
     if (size <= 1) emit(cg, "    %s eax, byte [%s]%s\n", ext, mem, m);
@@ -20991,13 +21032,12 @@ static void gen_jmp(Codegen* cg, AstNode* n) {
     if (n->name) {
         int cls = stack_reg_class(n->name);
         if (cls >= 2) {
-            int bits = g_fn_bits ? g_fn_bits : 64;
             if (!(g_fn_flags & AF_NAKED)) {
                 diag_error(n->line, n->col, "an indirect jmp is only available in a naked function");
                 return;
             }
             if (!stack_reg_here(cls)) {
-                diag_error(n->line, n->col, "register '%s' is not available in bits %d", n->name, bits);
+                refuse_reg_mode(n, n->name);
                 return;
             }
             emit(cg, "    jmp %s\n", n->name);

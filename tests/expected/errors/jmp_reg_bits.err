@@ -1,4 +1,4 @@
-tests/errors/jmp_reg_bits.lap:3:5: error: register 'rax' is not available in bits 16
+tests/errors/jmp_reg_bits.lap:3:5: error: register 'rax' is not available in bits 16; write 'ax'
       3 |     jmp rax;
         |     ^
 1 error, compilation failed

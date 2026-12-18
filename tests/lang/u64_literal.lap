@@ -1,0 +1,28 @@
+// A u64 takes a literal written as 2^63 or more, in hex or binary (0.45.39, finding 136): its 64 bits.
+// Before, `let a: u64 = 0xFFFFFFFFFFFFFFFF;` was `expected u64, found integer literal -1`, and the way out
+// was `-1 as u64`. The same in an argument, a comparison and a const whose value is such a literal.
+const ALL = 0xFFFFFFFFFFFFFFFF;
+
+fn top(x: u64) -> i64 {
+    return (x >> 60) as i64;
+}
+
+fn main() -> i64 {
+    let a: u64 = 0xFFFFFFFFFFFFFFFF;
+    let b: u64 = 0x8000000000000000;
+    let c: u64 = ALL;
+    let d: u64 = 0b1000000000000000000000000000000000000000000000000000000000000001;
+    print_int(top(a));
+    println("");
+    print_int(top(0xF000000000000000));
+    println("");
+    print_int((b >> 63) as i64);
+    println("");
+    if (c == a) { print_int(1); } else { print_int(0); }
+    println("");
+    if (a > b) { print_int(1); } else { print_int(0); }
+    println("");
+    print_int((d & 7) as i64);
+    println("");
+    return 0;
+}
