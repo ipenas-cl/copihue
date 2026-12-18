@@ -1,0 +1,12 @@
+// flags: --boot
+// --boot writes no data section (0.45.37, finding 132): a global outside a section and a string
+// literal had no bytes in the sector, and nasm refused it (`symbol `count' not defined`). Each is a
+// compiler error that says where to put it. tests/boot/section_let.lap is the global that works.
+let count: u16;
+
+bits 16 naked fn _start() {
+    count = 1;
+    let s: *u8 = "hi" as *u8;
+    outb(0x3F8, s[0]);
+    hlt();
+}

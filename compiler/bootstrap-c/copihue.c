@@ -18999,6 +18999,9 @@ void gen_expr(Codegen* cg, AstNode* n) {
     } else if (n->type == AST_STRING) {
         int slen = n->array_size;
         char* label = strtab_add(cg->strtab, n->value, slen);
+        if (g_boot)
+            diag_error(n->line, n->col, "--boot writes no data section, so this string literal would not exist; "
+                       "put its bytes in a data block (data msg { db 104, 105, 0; }) and use &msg");
         if (legacy_bits()) emit(cg, "    mov eax, %s\n", label);
         else {
             emit_sym_addr(cg, "rax", label);
@@ -30151,6 +30154,13 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
             }
             const char* symn = gvar->mod ? link_sym(gvar->mod, gvar->name) : gvar->name;
             if (gvar->file) focus_file(gvar->file);
+            // A boot sector is its code: outside a section, a global had no bytes and nasm said
+            // `symbol not defined` (0.45.37, finding 132).
+            if (g_boot && !gvar->section && !(gvar->flags & AF_EXTERN))
+                diag_error(gvar->line, gvar->col,
+                           "--boot writes no data section, so global '%s' would not exist; declare it in the "
+                           "section of _start: section \".boot\" @ 0x7C00 { let %s ... }",
+                           gvar->name ? gvar->name : "?", gvar->name ? gvar->name : "?");
             global_symtab_add_full(&global_symtab, (char*)symn, type_name, 0, is_initialized, init_value,
                                    is_array, array_count, is_pointer, is_mutable);
             global_symtab.vars[global_symtab.count - 1].bad = (gvar->flags & AF_BAD) != 0;
