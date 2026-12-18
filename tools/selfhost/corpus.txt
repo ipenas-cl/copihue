@@ -145,6 +145,7 @@ tests/lang/global_shadow_store.lap
 tests/lang/global_struct_fields.lap
 tests/lang/let_discard.lap
 tests/lang/lit_arith_narrow.lap
+tests/lang/literal_edges.lap
 tests/lang/local_arr_bound_ok.lap
 tests/lang/local_arr_const_ok.lap
 tests/lang/local_arr_oob_addr.lap

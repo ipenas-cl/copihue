@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.37"
+#define LANG_VERSION  "0.45.38"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -17534,8 +17534,8 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
     return 1;
 }
 
-// ---- bits 16/32: the first parameter in the accumulator (0.45.38, finding 131; the state is
-// with legacy_bits) ----
+// ---- bits 16/32: the first parameter in the accumulator (0.45.38, finding 131; g_acc_lost and the
+// loop state are declared next to legacy_bits) ----
 
 static void refuse_acc_read(AstNode* n, const Symbol* s, int line, const char* when) {
     char decl[96];
