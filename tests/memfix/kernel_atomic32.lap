@@ -1,8 +1,11 @@
 // Flat kernel at 0x8000 for QEMU (0.45.37), with and without --checked: an atomic on a *volatile i32
 // gives back an i32, sign-extended (finding 130), and on a *volatile u32 a u32, zero-extended. The
 // checks read -5 back through atomic_load_acquire, atomic_load_seq_cst, swap, fetch_add and
-// atomic_add, compare it with 0, and read 4000000000 from a u32 cell. With 0.45.36 the i32 results
-// were zero-extended (FAIL01). COM1 says MEMOK, or FAIL and the number of the first check that failed.
+// atomic_add, compare it with 0, and read 4000000000 from a u32 cell. compare_exchange on both cells
+// swaps when the expected value matches and leaves the cell when not, and gives back the old value
+// (finding 129: 0.45.36 emitted `pop eax` there, which nasm refuses in 64-bit code). With 0.45.36
+// the i32 results were zero-extended (FAIL01) and compare_exchange did not assemble. COM1 says
+// MEMOK, or FAIL and the number of the first check that failed.
 
 let bad: i64 = 0;
 let ci: i32;
@@ -57,6 +60,10 @@ fn kmain() -> i64 {
     atomic_store_release(q, 4000000000);
     let u: i64 = atomic_load_acquire(q);
     check(7, u == 4000000000);
+    check(8, compare_exchange(p, -4, -9) == -4 && atomic_load_acquire(p) == -9);
+    check(9, compare_exchange(p, 0, 1) == -9 && atomic_load_acquire(p) == -9);
+    check(10, compare_exchange(q, 4000000000, 7) == 4000000000 && atomic_load_acquire(q) == 7);
+    check(11, compare_exchange(q, 1, 2) == 7 && atomic_load_acquire(q) == 7);
 
     if (bad == 0) {
         serial_putc(77);

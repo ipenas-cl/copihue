@@ -12014,8 +12014,10 @@ static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
             emit(cg, "    push rax\n");
         }
         if (n->child_count >= 3) gen_expr(cg, n->children[2]);
+        // The expected value was pushed as rax; cmpxchg compares its low half for a 32-bit cell
+        // (0.45.37, finding 129: `pop eax` does not exist in 64-bit code).
         emit(cg, "    mov %s, %s\n", accd, acc);
-        emit(cg, "    pop %s\n", acc);
+        emit(cg, "    pop rax\n");
         if (!direct) emit(cg, "    pop r11\n");
         emit(cg, "    lock cmpxchg %s [%s], %s\n", width, direct ? mem : "r11", accd);
         return atomic_value(cg, bits, sg);
