@@ -1,0 +1,32 @@
+// /, % and the ordered comparisons are unsigned when an operand is a u64 or a pointer (bits 16/32: a
+// u32), and the unsigned instruction reads a negative value as 2^64 more (2^32 in bits 16/32). A
+// signed operand that can be negative there, or a negative literal, is an error that says which
+// conversion to write (0.45.40). Before, it compiled without a word: with x = 0xFFFFFFFFFFFFFFF0 and
+// k = -3, `x < k` was true, `x / k` 0, `x / -2` 0, `p < k` true for every p, and in bits 32
+// `u < j` with u = 5 and j = -3 true. A literal of 2^63 or more is a u64 too, also from a constant.
+const BIG = 0xFFFFFFFFFFFFFFFF;
+let gq: u64 = BIG / -2;
+let gu: u32;
+let gj: i32;
+let go: u32;
+
+bits 32 naked fn legacy() {
+    if (gu < gj) { go = 1; }
+}
+
+fn main() -> i64 {
+    let x: u64 = 0xFFFFFFFFFFFFFFF0;
+    let k: i64 = -3;
+    let j: i32 = -3;
+    let p: *u8 = 0x1000 as *u8;
+    let r: i64 = 0;
+    if (x < k) { r = 1; }
+    if (x > -1) { r = 2; }
+    let d = x / k;
+    let m = x % j;
+    let h = x / -2;
+    if (p < k) { r = 3; }
+    if (k <= BIG) { r = 4; }
+    let w = 0xFFFFFFFFFFFFFFFF / -1;
+    return r + d as i64 + m as i64 + h as i64 + w as i64;
+}

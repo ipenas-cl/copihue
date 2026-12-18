@@ -2117,11 +2117,19 @@ int can_fold_constants(AstNode* left, AstNode* right) {
 
 static int const_binop(const char* o, long long a, long long b, int uns, long long* out);
 static int op_is_test(const char* o);
+static int op_sign_sensitive(const char* o);
 
 // A number node whose value is 2^63 or more as a u64: written so (AF_WIDE_LIT), its i64 value is
 // negative. Only a u64 holds it, so an operation on it is a u64 one.
 static int num_is_u64(AstNode* n) {
     return (n->flags & AF_WIDE_LIT) && atoll(n->value) < 0;
+}
+
+// Constants a and b under op, where ua (ub) says a (b) is a u64 of 2^63 or more: one is, and the other
+// is negative, under /, % or an ordered comparison. The u64 operation would read the negative one as
+// 2^64 plus it; refuse_mixed_sign and const_eval report it.
+static int u64_mixes_sign(const char* op, long long a, int ua, long long b, int ub) {
+    return op_sign_sensitive(op) && ((ua && !ub && b < 0) || (ub && !ua && a < 0));
 }
 
 // A u64 operation (uns) whose result v only a u64 holds: arithmetic of 2^63 or more, a literal like
@@ -2141,6 +2149,7 @@ AstNode* fold_binary_op(AstNode* left, AstNode* right, char* op) {
     b = atoll(right->value);
     ua = num_is_u64(left);
     ub = num_is_u64(right);
+    if (u64_mixes_sign(op, a, ua, b, ub)) return NULL;   // left for refuse_mixed_sign
     if (const_binop(op, a, b, ua || ub, &result) != 1) return NULL;
 
     AstNode* folded = ast_new(AST_NUMBER);
@@ -2483,6 +2492,12 @@ static int op_is_test(const char* o) {
     return 0;
 }
 
+// An operator whose result depends on whether its operands are signed: /, % and the ordered
+// comparisons (>> depends on its left operand only).
+static int op_sign_sensitive(const char* o) {
+    return !strcmp(o, "/") || !strcmp(o, "%") || ((o[0] == '<' || o[0] == '>') && o[1] != o[0]);
+}
+
 // One binary operator on two folded values. 1 = done, 0 = not an operator we fold,
 // -1 = division by zero. uns: an operand is a u64 (a literal of 2^63 or more, AF_WIDE_LIT), so
 // /, %, >> and the ordered comparisons are unsigned, as at run time (0.45.40; before, the literal
@@ -2699,6 +2714,7 @@ static char* demangle_disp(const char* m);
 static const char* tparam_in(const char* name);
 
 #define CONST_USES_BAD (-2)
+#define CONST_MIXED_SIGN (-3)   // a u64 of 2^63 or more with a negative value under /, % or <
 
 // A struct or an enum declared in a file outside every function, registered
 // before the file is parsed (decl_prescan): a constant expression above it reads
@@ -2964,10 +2980,11 @@ static int const_typed_u64(AstNode* n) {
 // array length and the initializer of a global. Integer literals, consts, the
 // operators, casts (to an integer: cut and sign-extended as at run time; to a
 // pointer: the same number), sizeof and offsetof. An operand only a u64 holds makes the
-// operation a u64 one (0.45.40).
+// operation a u64 one (0.45.40), and a negative operand with it under /, % or an ordered
+// comparison is an error (refuse_mixed_sign).
 // 1 = constant (value in *out), 0 = not a constant expression (*stop is the part
 // that is not), -1 = division by zero, CONST_USES_BAD = it uses something whose
-// own error is already reported.
+// own error is already reported, CONST_MIXED_SIGN = *stop mixes a u64 with a negative value.
 static int const_eval(AstNode* n, long long* out, AstNode** stop) {
     long long a, b;
     int r, bits = 64, sg = 1, ua, ub;
@@ -2991,6 +3008,10 @@ static int const_eval(AstNode* n, long long* out, AstNode** stop) {
         if ((r = const_eval(n->children[1], &b, stop)) != 1) return r;
         ua = a < 0 && const_typed_u64(n->children[0]);
         ub = b < 0 && const_typed_u64(n->children[1]);
+        if (u64_mixes_sign(n->op, a, ua, b, ub)) {
+            *stop = n;
+            return CONST_MIXED_SIGN;
+        }
         if ((r = const_binop(n->op, a, b, ua || ub, out)) != 0) return r;
         break;
     case AST_CAST:
@@ -3111,9 +3132,13 @@ static void diag_not_const(const char* what, AstNode* stop) {
 // The error of a constant expression that const_eval did not fold (r), at its
 // part stop; line:col is the start of the expression, for a division by zero.
 // Nothing when it uses something whose own error is already reported.
+static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, int w);
+
 static void const_report(const char* what, int r, AstNode* stop, int line, int col) {
     if (r == -1) diag_error(line, col, "%s divides by zero", what);
     else if (r == 0) diag_not_const(what, stop);
+    else if (r == CONST_MIXED_SIGN)
+        diag_mixed_sign(stop, const_typed_u64(stop->children[0]) ? 0 : 1, "u64", NULL, 64);
 }
 
 // A constant integer in the source, needed now: an array length, or the value
@@ -9192,6 +9217,104 @@ static void diag_narrow_compare(AstNode* e, VTy t) {
     free(exact);
 }
 
+// The text of operand i of binary n, as `(e as ty)` when ty is given, with e's own parentheses when
+// e is an operation.
+static void append_side(AstNode* n, int i, const char* ty, char** s, int* len, int* cap) {
+    AstNode* e = as_written(n->children[i]);
+    int keep = 0;
+    if (ty) buf_add(s, len, cap, "(");
+    append_operand(e, is_binary_text(e), &keep, s, len, cap);
+    if (ty) {
+        buf_add(s, len, cap, " as ");
+        buf_add(s, len, cap, ty);
+        buf_add(s, len, cap, ")");
+    }
+}
+
+// Binary n written with operand i converted to ty: `x < (k as u64)`.
+static char* binop_text_cast(AstNode* n, int i, const char* ty) {
+    char* s = NULL;
+    int len = 0, cap = 0;
+    buf_add(&s, &len, &cap, "");
+    append_side(n, 0, i == 0 ? ty : NULL, &s, &len, &cap);
+    buf_add(&s, &len, &cap, " ");
+    buf_add(&s, &len, &cap, n->op);
+    buf_add(&s, &len, &cap, " ");
+    append_side(n, 1, i == 1 ? ty : NULL, &s, &len, &cap);
+    return s;
+}
+
+// Binary n, under /, % or an ordered comparison, mixes operand ui of unsigned type ut (a u64, a
+// pointer; a u32 in bits 16/32) with a signed one: a value of signed type st, or a negative literal
+// (st NULL). The instruction is the unsigned one, of w bits, which reads a negative value as 2^w more.
+// The fixes: convert the signed side; or, when the unsigned side is not a literal (which is 2^63 or
+// more), the unsigned side.
+static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, int w) {
+    char* text = expr_text(n, 0);
+    char* s_text = expr_text(n->children[1 - ui], 0);
+    char* u_text = expr_text(n->children[ui], 0);
+    char* as_u = binop_text_cast(n, 1 - ui, ut);
+    char* as_s = binop_text_cast(n, ui, w == 64 ? "i64" : "i32");
+    const char* what = n->op[0] == '/' ? "division" : n->op[0] == '%' ? "remainder" : "comparison";
+    char* other = NULL;
+    int olen = 0, ocap = 0;
+    buf_add(&other, &olen, &ocap, "");
+    if (as_written(n->children[ui])->type != AST_NUMBER) {
+        char below[16];
+        snprintf(below, sizeof below, "%d", w - 1);
+        buf_add(&other, &olen, &ocap, ", or '");
+        buf_add(&other, &olen, &ocap, as_s);
+        buf_add(&other, &olen, &ocap, "' if ");
+        buf_add(&other, &olen, &ocap, u_text);
+        buf_add(&other, &olen, &ocap, " is below 2^");
+        buf_add(&other, &olen, &ocap, below);
+    }
+    if (st)
+        diag_error(n->line, n->col, "'%s' mixes %s and %s: the %s is unsigned and would read a negative %s "
+                   "as %s + 2^%d; write '%s' if %s is never negative%s",
+                   text, ut, st, what, s_text, s_text, w, as_u, s_text, other);
+    else
+        diag_error(n->line, n->col, "'%s' mixes %s and a negative literal: the %s is unsigned and would read "
+                   "%s as %s + 2^%d; write '%s' for those bits%s",
+                   text, ut, what, s_text, s_text, w, as_u, other);
+    free(text);
+    free(s_text);
+    free(u_text);
+    free(as_u);
+    free(as_s);
+    free(other);
+}
+
+// An operand that makes /, % or an ordered comparison unsigned (op_unsigned): a pointer, a u64 (or a
+// literal only a u64 holds), and in bits 16/32 an unsigned type of 32 bits.
+static int ty_unsigned_operand(VTy t) {
+    if (t.kind == VK_PTR || ty_is_u64(t)) return 1;
+    return legacy_bits() && t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32;
+}
+
+// An operand that can be negative: of a signed integer type, or a negative literal no u64 holds.
+static int ty_may_be_negative(VTy t) {
+    return t.kind == VK_INT && (t.lit ? t.litv < 0 && !ty_is_u64(t) : t.sg);
+}
+
+// 0.45.40. /, % or an ordered comparison n with an unsigned operand and one that can be negative: the
+// instruction is the unsigned one, which reads -3 as 2^64 - 3, so with k = -3 `x < k` was true and
+// `x / k` 0 for nearly every x, without a word (C does the same). There is no instruction for a mixed
+// pair: an error asks for the conversion meant. Reported once (AF_DIAG).
+static void refuse_mixed_sign(Codegen* cg, AstNode* n) {
+    VTy t[2];
+    if (!n->op || n->child_count != 2 || (n->flags & AF_DIAG) || !op_sign_sensitive(n->op)) return;
+    t[0] = expr_ty(cg, n->children[0]);
+    t[1] = expr_ty(cg, n->children[1]);
+    for (int ui = 0; ui < 2; ui++) {
+        VTy s = t[1 - ui];
+        if (!ty_unsigned_operand(t[ui]) || !ty_may_be_negative(s)) continue;
+        n->flags |= AF_DIAG;
+        diag_mixed_sign(n, ui, t[ui].lit ? "u64" : t[ui].disp, s.lit ? NULL : s.disp, legacy_bits() ? 32 : 64);
+        return;
+    }
+}
+
 // 0.45.13. A comparison has no destination. A side that is arithmetic narrower
 // than 64 bits is computed at 64 bits (i64) when the other side is wider, or is a
 // literal that does not fit its type: `buf[0] + buf[15] == 510` with u8 elements
@@ -9221,12 +9344,14 @@ static void widen_compare(Codegen* cg, AstNode* n) {
         if (wide[i]) widen_arith(cg, n->children[i], 64, 1);
 }
 
-// Every comparison in the expressions of statement n (not in its blocks), before
-// any of its code: the -O2 branches read a comparison without gen_expr.
-static void widen_compares(Codegen* cg, AstNode* n) {
+// Every comparison, / and % in the expressions of statement n (not in its blocks),
+// before any of its code: the -O2 branches read a comparison without gen_expr. The
+// width of a comparison's arithmetic, and the sign of the operands.
+static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
     if (n->type == AST_COMPARE) widen_compare(cg, n);
-    for (int i = 0; i < n->child_count; i++) widen_compares(cg, n->children[i]);
+    if (n->type == AST_COMPARE || n->type == AST_BINOP) refuse_mixed_sign(cg, n);
+    for (int i = 0; i < n->child_count; i++) check_operators(cg, n->children[i]);
 }
 
 // `x = e` for a scalar integer local or global. The statement form at -O2
@@ -12886,7 +13011,7 @@ static void refuse_struct_scalars(Codegen* cg, AstNode* s);
 // It may run more than once on a statement; its checks report once.
 static void lower_stmt(Codegen* cg, AstNode* n) {
     lower_slice_eq(cg, n);
-    widen_compares(cg, n);
+    check_operators(cg, n);
     if (n && !(n->flags & AF_SCALARS)) {
         n->flags |= AF_SCALARS;
         refuse_struct_scalars(cg, n);
@@ -15963,7 +16088,13 @@ static void append_receiver(AstNode* o, char* buf, int len) {
 
 static void append_place(AstNode* n, char* buf, int len) {
     if (!n) { append_text(buf, len, "this expression"); return; }
-    if ((n->type == AST_IDENT && n->name) || (n->type == AST_NUMBER && n->value)) {
+    if (n->type == AST_NUMBER && n->value && (n->flags & AF_WIDE_LIT)) {
+        char lit[32];
+        VTy t = ty_lit(atoll(n->value));
+        t.lit = 2;
+        lit_spelling(t, lit, sizeof lit);   // as written: 0xFFFFFFFFFFFFFFFF, not -1
+        append_text(buf, len, lit);
+    } else if ((n->type == AST_IDENT && n->name) || (n->type == AST_NUMBER && n->value)) {
         append_text(buf, len, n->type == AST_IDENT ? n->name : n->value);
     } else if (n->type == AST_INDEX && n->child_count >= 2) {
         char* index = expr_text(n->children[1], 0);
