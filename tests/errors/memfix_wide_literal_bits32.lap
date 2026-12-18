@@ -1,0 +1,44 @@
+// In bits 16/32 a signed value is the 32-bit register, read with the signed instructions, which read a
+// literal of 2^31 to 2^32 - 1 as that minus 2^32 (0.45.43). A signed comparison, /, % or >> with such
+// a literal and a value was the signed instruction on a negative number: with a = 5, `a < 0x90000000`
+// was false, `0x90000000 / a` and `0x90000000 >> a` negative (finding 159). `let x: i64 = 0x90000000`
+// left x negative, so `x < 5` was true (finding 160). Each was silent; each is an error that gives the
+// unsigned form. Two literals fold at 64 bits, an unsigned operand is the unsigned instruction, and
+// ==, +, | and a literal argument (an MSR number) keep the same bits: none is refused.
+let go: u32;
+
+bits 32 naked fn ops(a: i64) {
+    let t: i64 = a;
+    if (t < 0x90000000) { go = 1; }
+    go = (t / 0x90000000) as u32;
+    go = (0x90000000 % t) as u32;
+    go = (0x90000000 >> t) as u32;
+}
+
+bits 32 naked fn store() {
+    let x: i64 = 0x90000000;
+    let y = 0xC0000000;
+    x = 0x80000000;
+    go = (x + y) as u32;
+}
+
+bits 16 naked fn ops16() {
+    let t: i32 = 5;
+    if (0x90000000 > t) { go = 1; }
+}
+
+bits 32 naked fn kept(a: i64, u: u32) {
+    let t: i64 = a;
+    if (t == 0x90000000) { go = 1; }
+    go = (t + 0x90000000) as u32;
+    go = (t | 0x80000000) as u32;
+    go = (0x90000000 / 3) as u32;
+    if (u < 0x90000000) { go = 2; }
+    if ((t as u32) < 0x90000000) { go = 3; }
+    go = (0x90000000 as u32) >> t;
+    wrmsr(0xC0000080, 1);
+}
+
+fn main() -> i64 {
+    return 0;
+}

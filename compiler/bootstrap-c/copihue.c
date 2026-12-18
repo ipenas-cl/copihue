@@ -7778,6 +7778,12 @@ static int lit_value_fits(int bits, int sg, VTy lit) {
     return lit_fits(bits, sg, lit.litv) || (lit.lit == 2 && bits >= 64);
 }
 
+// A literal of 2^31 to 2^32 - 1: in bits 16/32 a register holds its 32 bits, which the signed
+// instructions read as the literal minus 2^32.
+static int lit_past_i32(VTy lit) {
+    return lit.lit == 1 && lit.litv > 2147483647LL && lit.litv <= 4294967295LL;
+}
+
 // The literal as the source wrote it: a literal of 2^63 or more in hex (0xFFFFFFFFFFFFFFFF, not -1).
 static void lit_spelling(VTy lit, char* out, size_t n) {
     if (lit.lit == 2) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
@@ -9469,13 +9475,80 @@ static void refuse_wide_signed_cast(Codegen* cg, AstNode* n) {
     free(x);
 }
 
+// 0.45.43 (finding 159). In bits 16/32 a signed /, %, ordered comparison or >> is the 32-bit signed
+// instruction, which reads a literal of 2^31 or more as negative: with a: i64, `a < 0x90000000` was
+// false for a = 5, `0x90000000 / a` and `0x90000000 >> a` were negative, without a word (in 64-bit
+// code the literal is positive). Two literals fold at 64 bits, so only a literal with a value is
+// refused; the message gives the unsigned form, which is the value meant when the other side is
+// never negative.
+static void refuse_wide_literal_operand(Codegen* cg, AstNode* n) {
+    const char* op = node_sign_op(n);
+    int shift = op && !strcmp(op, ">>");
+    VTy t[2];
+    if (!legacy_bits() || !op || n->child_count != 2 || (n->flags & AF_DIAG)) return;
+    if (shift ? shift_unsigned(cg, n) : !op_sign_sensitive(op) || op_unsigned(cg, n)) return;
+    t[0] = expr_ty(cg, n->children[0]);
+    t[1] = expr_ty(cg, n->children[1]);
+    for (int li = 0; li < (shift ? 1 : 2); li++) {
+        if (!lit_past_i32(t[li]) || t[1 - li].lit) continue;
+        char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
+        char* fixed = binop_text_cast(n, shift ? 0 : 1 - li, "u32");
+        char* other = expr_text(n->children[1 - li], 0);
+        const char* what = shift ? "shift" : op[0] == '/' ? "division" : op[0] == '%' ? "remainder" : "comparison";
+        n->flags |= AF_DIAG;
+        if (shift)
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed (sar), and the 32-bit register reads %lld "
+                       "as %lld; write '%s' to shift in zeros", text, g_fn_bits, what, t[li].litv,
+                       t[li].litv - 4294967296LL, fixed);
+        else
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed, and the 32-bit register reads %lld "
+                       "as %lld; write '%s' if %s is never negative", text, g_fn_bits, what, t[li].litv,
+                       t[li].litv - 4294967296LL, fixed, other);
+        free(text);
+        free(fixed);
+        free(other);
+        return;
+    }
+}
+
+// 0.45.43 (finding 160). `let x: i64 = L` or `x = L` with a literal L of 2^31 or more in bits 16/32:
+// x is the 32-bit register with the signed instructions (finding 127), so with L = 0x90000000 `x < 5`
+// was true and `x >> 28` was -7, without a word. A u32 holds L. An argument or a return value is the
+// call's register as finding 127 leaves it (an MSR number for wrmsr is such a literal).
+static void refuse_wide_literal_store(Codegen* cg, AstNode* n) {
+    AstNode* v = n->child_count > 0 ? n->children[0] : NULL;
+    Symbol* s;
+    VTy lit, dst;
+    if (!legacy_bits() || !n->name || !v || (v->flags & AF_DIAG)) return;
+    lit = expr_ty(cg, v);
+    if (!lit_past_i32(lit)) return;
+    if (n->type == AST_LET) {
+        dst = n->value || (n->is_pointer & 1) ? ty_decl(cg, 0, n->is_pointer, n->value) : ty_i64();
+    } else {
+        s = symtab_lookup_symbol(cg->symtab, n->name);
+        if (!s || s->is_array) return;
+        dst = sym_vty(cg, s);
+    }
+    if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
+    v->flags |= AF_DIAG;
+    diag_error(v->line, v->col, "'%s' is an i64, and in bits %d an i64 is the 32-bit register, which the signed "
+               "instructions read from -2147483648 to 2147483647: %lld would be %lld; declare %s u32 for %lld, or "
+               "write '%lld as i32' for %lld", n->name, g_fn_bits, lit.litv, lit.litv - 4294967296LL, n->name,
+               lit.litv, lit.litv, lit.litv - 4294967296LL);
+}
+
 // Every comparison, / and % in the expressions of statement n (not in its blocks),
 // before any of its code: the -O2 branches read a comparison without gen_expr. The
-// width of a comparison's arithmetic, the sign of the operands, and a cast to i64 in bits 16/32.
+// width of a comparison's arithmetic, the sign of the operands, and, in bits 16/32, a cast to i64
+// and a literal of 2^31 or more (an operand, or the value of an i64 local).
 static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
+    if (n->type == AST_LET || n->type == AST_ASSIGN) refuse_wide_literal_store(cg, n);
     if (n->type == AST_COMPARE) widen_compare(cg, n);
-    if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) refuse_mixed_sign(cg, n);
+    if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) {
+        refuse_mixed_sign(cg, n);
+        refuse_wide_literal_operand(cg, n);
+    }
     if (n->type == AST_CAST) refuse_wide_signed_cast(cg, n);
     for (int i = 0; i < n->child_count; i++) check_operators(cg, n->children[i]);
 }

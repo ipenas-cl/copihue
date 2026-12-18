@@ -1,0 +1,25 @@
+tests/errors/memfix_wide_literal_bits32.lap:12:11: error: 't < 2415919104' in bits 32: the comparison is signed, and the 32-bit register reads 2415919104 as -1879048192; write '(t as u32) < 2415919104' if t is never negative
+     12 |     if (t < 0x90000000) { go = 1; }
+        |           ^
+tests/errors/memfix_wide_literal_bits32.lap:13:13: error: 't / 2415919104' in bits 32: the division is signed, and the 32-bit register reads 2415919104 as -1879048192; write '(t as u32) / 2415919104' if t is never negative
+     13 |     go = (t / 0x90000000) as u32;
+        |             ^
+tests/errors/memfix_wide_literal_bits32.lap:14:22: error: '2415919104 % t' in bits 32: the remainder is signed, and the 32-bit register reads 2415919104 as -1879048192; write '2415919104 % (t as u32)' if t is never negative
+     14 |     go = (0x90000000 % t) as u32;
+        |                      ^
+tests/errors/memfix_wide_literal_bits32.lap:15:22: error: '2415919104 >> t' in bits 32: the shift is signed (sar), and the 32-bit register reads 2415919104 as -1879048192; write '(2415919104 as u32) >> t' to shift in zeros
+     15 |     go = (0x90000000 >> t) as u32;
+        |                      ^
+tests/errors/memfix_wide_literal_bits32.lap:19:18: error: 'x' is an i64, and in bits 32 an i64 is the 32-bit register, which the signed instructions read from -2147483648 to 2147483647: 2415919104 would be -1879048192; declare x u32 for 2415919104, or write '2415919104 as i32' for -1879048192
+     19 |     let x: i64 = 0x90000000;
+        |                  ^
+tests/errors/memfix_wide_literal_bits32.lap:20:13: error: 'y' is an i64, and in bits 32 an i64 is the 32-bit register, which the signed instructions read from -2147483648 to 2147483647: 3221225472 would be -1073741824; declare y u32 for 3221225472, or write '3221225472 as i32' for -1073741824
+     20 |     let y = 0xC0000000;
+        |             ^
+tests/errors/memfix_wide_literal_bits32.lap:21:9: error: 'x' is an i64, and in bits 32 an i64 is the 32-bit register, which the signed instructions read from -2147483648 to 2147483647: 2147483648 would be -2147483648; declare x u32 for 2147483648, or write '2147483648 as i32' for -2147483648
+     21 |     x = 0x80000000;
+        |         ^
+tests/errors/memfix_wide_literal_bits32.lap:27:20: error: '2415919104 > t' in bits 16: the comparison is signed, and the 32-bit register reads 2415919104 as -1879048192; write '2415919104 > (t as u32)' if t is never negative
+     27 |     if (0x90000000 > t) { go = 1; }
+        |                    ^
+8 errors, compilation failed
