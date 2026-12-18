@@ -362,7 +362,17 @@ Al auditar construcciones que cambian un valor en silencio aparecieron tres más
 
 Ningún tamaño ni orden de struct cambia (1210 tablas iguales, `-O0` y `--flat`). De `tests/`, `examples/` y `bench/` en los 7 modos cambia el `-S` de tres programas, con la misma salida (`examples/lowlat/bench/book.lap`, `match.lap`, `tests/lang/assign_wide.lap`: `u64`, 140), y uno se corrige en su fuente (`tests/lang/arr_lit_narrow.lap`, 138). Cambian seis `.err` (mensajes que ahora dicen qué escribir). Pruebas: `tests/errors/memfix_acc_rax.lap`, `memfix_acc_named.lap`, `memfix_literal_min.lap`, `memfix_literal_fit.lap`, `memfix_shift_count.lap`, `memfix_literal_u64.lap`, `tests/memfix/kernel_acc_rax_ok.lap`, `kernel_acc_named_ok.lap`, `kernel_u64_ops.lap`, `tests/freestanding/acc_stack_ok.lap`, `tests/lang/u64_unsigned.lap`, `u64_literal.lap`.
 
-Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio) y una comparación de orden entre dos punteros, que es con signo (141).
+Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio) y una comparación de orden entre dos punteros, que es con signo (141; se cierra en 0.45.40, §2.39).
+
+### 2.39 Punteros sin signo; literales de 2^63 o más; `u64` con un valor con signo; el acumulador en un bucle (0.45.40)
+
+Medido antes con 0.45.39 (`bd36259`). Una comparación de orden con un puntero usaba los saltos con signo, así que una dirección de 2^63 o más (la mitad alta de un kernel; 2^31 o más en `bits 32`) quedaba debajo de una baja, sin mensaje ([DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, 141; 7 de 8 formas de 64 bits y 4 de 5 de `bits 32` en QEMU equivocadas). Ahora es sin signo en todo modo. Ningún programa del repositorio compara punteros así.
+
+Las sondas de anchos de 64 bits, repetidas con un `u64` de 2^63 o más en `>>`, `/`, `%`, las comparaciones, `/=`, `%=`, como índice y como cuenta (1283 en QEMU), daban bien sobre todos los lugares con 0.45.39; mal en silencio estaban dos literales con uno de 2^63 o más, que el plegado tomaba con signo (`0xFFFFFFFFFFFFFFFF / 3` era 0; 142): ahora la operación es de `u64`, también en una `const`. Un `u64` o un puntero con un valor con signo que puede ser negativo en `/`, `%` o una comparación de orden era la operación sin signo, que lee -3 como 2^64 - 3 (`x < k` verdadero, `x / k` 0; 143); no hay una instrucción para el par mezclado, y ahora es error con la conversión que hay que escribir. El acumulador leído en un bucle después de un valor nuevo de la misma vuelta ya no se rechaza (146), sin abrir un caso silencioso: un `pop`, un `asm` o una escritura más angosta no cuentan como valor nuevo.
+
+Ningún tamaño ni orden de struct cambia, y ningún programa existente cambia su `-S` ni deja de compilar (7 modos). Cambian nueve `.err` (mensajes que ahora dicen qué escribir). Pruebas: `tests/memfix/kernel_ptr_order.lap`, `kernel_acc_loop_ok.lap`, `tests/lang/u64_literal_ops.lap`, `tests/errors/memfix_mixed_sign.lap`, `memfix_acc_loop.lap`, `memfix_op_assign.lap`.
+
+Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio).
 
 ## 3. Reglas propuestas
 
