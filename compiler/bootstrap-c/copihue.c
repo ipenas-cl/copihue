@@ -8793,12 +8793,19 @@ static int ordered_unsigned(Codegen* cg, AstNode* n) {
     return n->type == AST_COMPARE && n->op && (n->op[0] == '<' || n->op[0] == '>') && op_unsigned(cg, n);
 }
 
-// `x >> k` in 64-bit code shifts in zeros when x is a u64 (shr), and copies the sign bit otherwise
-// (sar) (0.45.39, finding 140; before, always sar: (-1 as u64) >> 60 was -1). bits 16/32 choose in
-// emit_binop_legacy.
+// An operand that makes /, % or an ordered comparison unsigned (op_unsigned): a pointer, a u64 (or a
+// literal only a u64 holds), and in bits 16/32 an unsigned type of 32 bits.
+static int ty_unsigned_operand(VTy t) {
+    if (t.kind == VK_PTR || ty_is_u64(t)) return 1;
+    return legacy_bits() && t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32;
+}
+
+// `x >> k` shifts in zeros when x is unsigned (shr): a u64 (0.45.39, finding 140; before, always sar:
+// (-1 as u64) >> 60 was -1), a pointer (0.45.41, finding 148; before, sar, so an address of 2^63 or
+// more, 2^31 in bits 32, shifted in ones), and in bits 16/32 a u32. Otherwise it copies the sign bit (sar).
 static int shift_unsigned(Codegen* cg, AstNode* n) {
-    return !legacy_bits() && n && n->type == AST_BINOP && n->op && !strcmp(n->op, ">>") && n->child_count == 2 &&
-           ty_is_u64(expr_ty(cg, n->children[0]));
+    return n && n->type == AST_BINOP && n->op && !strcmp(n->op, ">>") && n->child_count == 2 &&
+           ty_unsigned_operand(expr_ty(cg, n->children[0]));
 }
 
 static void widen_to_ty(Codegen* cg, AstNode* e, VTy dst);
@@ -9347,13 +9354,6 @@ static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, 
     free(as_u);
     free(as_s);
     free(other);
-}
-
-// An operand that makes /, % or an ordered comparison unsigned (op_unsigned): a pointer, a u64 (or a
-// literal only a u64 holds), and in bits 16/32 an unsigned type of 32 bits.
-static int ty_unsigned_operand(VTy t) {
-    if (t.kind == VK_PTR || ty_is_u64(t)) return 1;
-    return legacy_bits() && t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32;
 }
 
 // An operand that can be negative: of a signed integer type, or a negative literal no u64 holds.
@@ -16982,18 +16982,25 @@ static void emit_rbx(Codegen* cg, AstNode* n) {
     emit_leaf_reg(cg, n, "rbx");
 }
 
+// The division of edx:eax (rdx:rax in 64-bit code) by ebx (rbx), with the dividend's high half set
+// for it: zero for the unsigned div (uns), the sign for idiv.
+static const char* div_insn(int uns) {
+    if (legacy_bits()) return uns ? "xor edx, edx\n    div ebx" : "cdq\n    idiv ebx";
+    return uns ? "xor edx, edx\n    div rbx" : "cqo\n    idiv rbx";
+}
+
 // eax/ebx form for bits 16 and bits 32. + - & | ^ * do not touch edx, so an
 // rdmsr high half survives `rdmsr(m) | imm`. The caller push/pops ebx, and
 // has already popped edx from around the right-hand operand. / and % then
 // push edx again: cdq/idiv and `xor edx`/`div` both destroy it, including
 // the remainder (`mov eax, edx` runs before the pop) and the zero-divisor
-// path. u32 / and % are `div`. u32 >> is logical.
-static void emit_binop_legacy(Codegen* cg, const char* op, int u32) {
+// path. uns (a u32 or a pointer: shift_unsigned, op_unsigned): / and % are `div`, >> is logical.
+static void emit_binop_legacy(Codegen* cg, const char* op, int uns) {
     // A shift count lives in cl. ecx is also a named register (the E820
     // buffer size), so put it back after shl/shr/sar, in a condition and outside.
     if (!strcmp(op, "<<") || !strcmp(op, ">>")) {
         const char* ins = "shl";
-        if (op[0] == '>') ins = u32 ? "shr" : "sar";
+        if (op[0] == '>') ins = uns ? "shr" : "sar";
         emit(cg, "    push ecx\n");
         emit(cg, "    mov ecx, ebx\n    %s eax, cl\n", ins);
         emit(cg, "    pop ecx\n");
@@ -17011,8 +17018,7 @@ static void emit_binop_legacy(Codegen* cg, const char* op, int u32) {
         emit(cg, "    xor eax, eax\n");
         emit(cg, "    jmp .L%d_end\n", skip_label);
         emit(cg, ".L%d:\n", skip_label);
-        if (u32) emit(cg, "    xor edx, edx\n    div ebx\n");
-        else emit(cg, "    cdq\n    idiv ebx\n");
+        emit(cg, "    %s\n", div_insn(uns));
         if (op[0] == '%') emit(cg, "    mov eax, edx\n");
         emit(cg, ".L%d_end:\n", skip_label);
         emit(cg, "    pop edx\n");
@@ -17608,12 +17614,12 @@ static int assign_direct(Codegen* cg, AstNode* n) {
     return 1;
 }
 
-// The operator op on rax and rbx, into rax. uns: in 64-bit code, a u64 >>, / or % (shift_unsigned,
-// op_unsigned): shr, and div with rdx cleared, where a signed one is sar, and idiv with cqo.
-static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg, int uns) {
-    int u32 = legacy_bits() && !sg && bits >= 32 && bits < 64;
-    const char* div = uns ? "xor edx, edx\n    div rbx" : "cqo\n    idiv rbx";
-    if (legacy_bits()) { emit_binop_legacy(cg, op, u32); return; }
+// The operator op on rax and rbx, into rax (eax and ebx in bits 16/32). uns: an unsigned >>, / or %
+// (shift_unsigned, op_unsigned): shr, and div with rdx cleared, where a signed one is sar, and idiv
+// with cqo.
+static void emit_binop_rax_rbx(Codegen* cg, const char* op, int uns) {
+    const char* div = div_insn(uns);
+    if (legacy_bits()) { emit_binop_legacy(cg, op, uns); return; }
     if (!strcmp(op, "<<")) emit(cg, "    mov rcx, rbx\n    shl rax, cl\n");
     else if (!strcmp(op, ">>")) emit(cg, "    mov rcx, rbx\n    %s rax, cl\n", uns ? "shr" : "sar");
     else if (op[0] == '&') emit(cg, "    and rax, rbx\n");
@@ -17647,12 +17653,9 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg, in
 }
 
 static void emit_node_binop(Codegen* cg, AstNode* n) {
-    VTy t = ty_binop(cg, n);
-    int bits = 64, sg = 1;
     int uns = shift_unsigned(cg, n) || (n->op && (n->op[0] == '/' || n->op[0] == '%') && op_unsigned(cg, n));
     if (legacy_bits()) refuse_shift_count(n, 31);
-    if (t.kind == VK_INT) { bits = t.bits; sg = t.sg; }
-    emit_binop_rax_rbx(cg, n->op, bits, sg, uns);
+    emit_binop_rax_rbx(cg, n->op, uns);
 }
 
 static void emit_reg_read(Codegen* cg, const char* name, int bits);
