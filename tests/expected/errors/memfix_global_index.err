@@ -10,9 +10,9 @@ tests/errors/memfix_global_index.lap:14:8: error: index 2 is out of range for ps
 tests/errors/memfix_global_index.lap:15:22: error: index -1 is out of range for g of type [i64; 3]; the valid indices are 0 to 2
      15 |     let p: *i64 = &g[-1];
         |                      ^
-tests/errors/memfix_global_index.lap:16:25: error: index 2 is out of range for ps of type [P; 2]; the valid indices are 0 to 1
+tests/errors/memfix_global_index.lap:16:23: error: index 2 is out of range for ps of type [P; 2]; the valid indices are 0 to 1
      16 |     let q: *P = &ps[1 + 1];
-        |                         ^
+        |                       ^
 tests/errors/memfix_global_index.lap:18:8: error: index 2 is out of range for ps of type [P; 2]; the valid indices are 0 to 1
      18 |     ps[2] = t;
         |        ^

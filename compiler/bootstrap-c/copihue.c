@@ -4362,6 +4362,22 @@ AstNode* parse_cast(Parser* p) {
     return left;
 }
 
+// The node of binary operator op (a token) on l and r, of type t. Its position is the operator's
+// (0.45.42; before, the last token of r, so an error about `x < f(a)` pointed at the `)`).
+static AstNode* binary_node(AstType t, Tok op, AstNode* l, AstNode* r) {
+    AstNode* b = ast_new(t);
+    b->op = strndup(op.s, op.len);
+    b->line = op.line;
+    b->col = op.col;
+    ast_add(b, l);
+    ast_add(b, r);
+    return b;
+}
+
+AstNode* make_binop(Tok op, AstNode* l, AstNode* r) {
+    return binary_node(AST_BINOP, op, l, r);
+}
+
 AstNode* parse_multiplicative(Parser* p) {
     AstNode* left = parse_cast(p);
     while (check_tok(p, T_STAR) || check_tok(p, T_SLASH) || check_tok(p, T_MOD)) {
@@ -4378,11 +4394,7 @@ AstNode* parse_multiplicative(Parser* p) {
             }
         }
 
-        AstNode* binop = ast_new(AST_BINOP);
-        binop->op = strndup(op.s, op.len);
-        ast_add(binop, left);
-        ast_add(binop, right);
-        left = binop;
+        left = make_binop(op, left, right);
     }
     return left;
 }
@@ -4403,20 +4415,9 @@ AstNode* parse_additive(Parser* p) {
             }
         }
 
-        AstNode* binop = ast_new(AST_BINOP);
-        binop->op = strndup(op.s, op.len);
-        ast_add(binop, left);
-        ast_add(binop, right);
-        left = binop;
+        left = make_binop(op, left, right);
     }
     return left;
-}
-
-AstNode* make_binop(Tok op, AstNode* l, AstNode* r) {
-    AstNode* b = ast_new(AST_BINOP);
-    b->op = strndup(op.s, op.len);
-    ast_add(b, l); ast_add(b, r);
-    return b;
 }
 // A shift n by a constant count outside 0..max is an error (0.45.39, finding 139). The instruction
 // takes only the low bits of its count (6 in 64-bit code, 5 in bits 16/32): 1 << 64 was 1 at run
@@ -4492,12 +4493,7 @@ AstNode* parse_comparison(Parser* p) {
            check_tok(p, T_LT) || check_tok(p, T_GT) ||
            check_tok(p, T_LTE) || check_tok(p, T_GTE)) {
         Tok op = advance_tok(p);
-        AstNode* right = parse_bitor(p);
-        AstNode* cmp = ast_new(AST_COMPARE);
-        cmp->op = strndup(op.s, op.len);
-        ast_add(cmp, left);
-        ast_add(cmp, right);
-        left = cmp;
+        left = binary_node(AST_COMPARE, op, left, parse_bitor(p));
     }
     return left;
 }
@@ -4505,13 +4501,8 @@ AstNode* parse_comparison(Parser* p) {
 AstNode* parse_logical_and(Parser* p) {
     AstNode* left = parse_comparison(p);
     while (check_tok(p, T_AND_AND)) {
-        advance_tok(p);  // consume &&
-        AstNode* right = parse_comparison(p);
-        AstNode* logical = ast_new(AST_LOGICAL);
-        logical->op = strdup("&&");
-        ast_add(logical, left);
-        ast_add(logical, right);
-        left = logical;
+        Tok op = advance_tok(p);
+        left = binary_node(AST_LOGICAL, op, left, parse_comparison(p));
     }
     return left;
 }
@@ -4519,13 +4510,8 @@ AstNode* parse_logical_and(Parser* p) {
 AstNode* parse_logical_or(Parser* p) {
     AstNode* left = parse_logical_and(p);
     while (check_tok(p, T_OR_OR)) {
-        advance_tok(p);  // consume ||
-        AstNode* right = parse_logical_and(p);
-        AstNode* logical = ast_new(AST_LOGICAL);
-        logical->op = strdup("||");
-        ast_add(logical, left);
-        ast_add(logical, right);
-        left = logical;
+        Tok op = advance_tok(p);
+        left = binary_node(AST_LOGICAL, op, left, parse_logical_and(p));
     }
     return left;
 }

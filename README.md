@@ -424,9 +424,9 @@ op_bad.lap:6:9: error: cannot initialize 'c' of type Point with a + b on struct 
 Since 0.45.6 `return a + b` in a function that returns `Point` says the same (`ret_op_bad.lap`, `fn add(a: Point, b: Point) -> Point { return a + b; }`; 0.45.5 said `return value: expected Point, found i64`):
 
 ```
-ret_op_bad.lap:4:16: error: return value: expected Point, found a + b on struct Point; a struct has no '+'; build the result field by field: Point { x: a.x + b.x, ... }
+ret_op_bad.lap:4:14: error: return value: expected Point, found a + b on struct Point; a struct has no '+'; build the result field by field: Point { x: a.x + b.x, ... }
       4 |     return a + b;
-        |                ^
+        |              ^
 1 error, compilation failed
 ```
 
@@ -843,9 +843,9 @@ fn main() -> i64 {
 With 0.45.12 it printed `254`, `254` and `0`: the sum was cut to 8 bits before it reached the parameter, the return value and the comparison. When the other side of a comparison is as narrow as the arithmetic, or a literal that fits its type, the program could mean the wrapped value or the exact one, so it is an error that shows both (`wrap.lap`, with `x: u8 = 255` and `one: u8 = 1`):
 
 ```
-wrap.lap:4:13: error: 'x + one' is computed as u8 in this comparison and can wrap around; write '((x + one) as u8)' to compare the wrapped value, or 'x as i64 + one' for the exact value
+wrap.lap:4:11: error: 'x + one' is computed as u8 in this comparison and can wrap around; write '((x + one) as u8)' to compare the wrapped value, or 'x as i64 + one' for the exact value
       4 |     if (x + one == 0) {
-        |             ^
+        |           ^
 1 error, compilation failed
 ```
 
@@ -887,9 +887,9 @@ fn main() -> i64 {
 Before 0.45.14 a non-volatile `*p` read 8 bytes whatever its type: `show(*p)` printed the four bytes of `b` and the four after them as one number (151455231 when those were zero), `*q` printed 844433520197631, `*p == -1` was false, and `first(p)`, `let v: i64 = *p` and an argument took the same 8 bytes. Only a sum given to a wider destination cut a narrow `*p` to its type. Reading 8 bytes of a 1-byte object also read memory that was not the object, past the end of a buffer or of a page. A pointer, an `i64`/`u64` and a struct pointee still read 8 bytes, and so does an address with no pointer type (an integer, a register, a parameter without `: T`). Narrow arithmetic on `*p` follows the rule above: `*p + *p == -2` with `p: *i8` is an `i8` sum compared with a literal that fits, so it is an error (`derefwrap.lap`):
 
 ```
-derefwrap.lap:4:15: error: '*p + *p' is computed as i8 in this comparison and can wrap around; write '((*p + *p) as i8)' to compare the wrapped value, or '*p as i64 + *p' for the exact value
+derefwrap.lap:4:12: error: '*p + *p' is computed as i8 in this comparison and can wrap around; write '((*p + *p) as i8)' to compare the wrapped value, or '*p as i64 + *p' for the exact value
       4 |     if (*p + *p == -2) {
-        |               ^
+        |            ^
 1 error, compilation failed
 ```
 
@@ -1332,9 +1332,9 @@ Fix: declare the type you mean (`let k: u8 = 2;` runs the impl for `u8`), or pas
 The same type makes a `let` without a type an integer offset in pointer arithmetic: `foffset.lap` has `let q: *i64 = &t; let k = 8; return q - k;` in `fn below() -> *i64`, which 0.45.19 compiled (it only took a declared integer type as an offset, so `q - k` did not come from `q`):
 
 ```
-foffset.lap:5:16: error: cannot return q - k: it comes from &t (line 3), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
+foffset.lap:5:14: error: cannot return q - k: it comes from &t (line 3), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
       5 |     return q - k;
-        |                ^
+        |              ^
 1 error, compilation failed
 ```
 
@@ -2246,9 +2246,9 @@ fn main() -> i64 {
 ```
 
 ```
-qk.lap:5:17: error: cannot return &t - gk: it comes from &t (line 5), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
+qk.lap:5:15: error: cannot return &t - gk: it comes from &t (line 5), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn below(out: *i64)) and fill it
       5 |     return &t - gk;
-        |                 ^
+        |               ^
 1 error, compilation failed
 ```
 
@@ -4162,9 +4162,9 @@ fn main() -> i64 {
 ```
 
 ```
-mixbad.lap:4:13: error: 'x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write 'x < (k as u64)' if k is never negative, or '(x as i64) < k' if x is below 2^63
+mixbad.lap:4:11: error: 'x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write 'x < (k as u64)' if k is never negative, or '(x as i64) < k' if x is below 2^63
       4 |     if (x < k) { print_int(1); } else { print_int(0); }
-        |             ^
+        |           ^
 1 error, compilation failed
 ```
 
@@ -4235,9 +4235,9 @@ fn main() -> i64 {
 ```
 
 ```
-negbad.lap:4:14: error: '-x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write '-x < (k as u64)' if k is never negative, or '(-x as i64) < k' if -x is below 2^63
+negbad.lap:4:12: error: '-x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write '-x < (k as u64)' if k is never negative, or '(-x as i64) < k' if -x is below 2^63
       4 |     if (-x < k) { print_int(1); } else { print_int(0); }
-        |              ^
+        |            ^
 1 error, compilation failed
 ```
 
@@ -4269,9 +4269,9 @@ fn main() -> i64 {
 ```
 
 ```
-ptrdivbad.lap:4:20: error: 'p % k' mixes *u8 and i64: the remainder is unsigned and would read a negative k as k + 2^64; write 'p % (k as *u8)' if k is never negative, or '(p as i64) % k' if p is below 2^63
+ptrdivbad.lap:4:18: error: 'p % k' mixes *u8 and i64: the remainder is unsigned and would read a negative k as k + 2^64; write 'p % (k as *u8)' if k is never negative, or '(p as i64) % k' if p is below 2^63
       4 |     print_int((p % k) as i64);
-        |                    ^
+        |                  ^
 1 error, compilation failed
 ```
 
@@ -4502,9 +4502,9 @@ fn main() -> i64 {
 sscalar.lap:6:18: error: 'a' is a struct P, not a number; write a field (a.x), &a for its address, or compare field by field
       6 |     let n: i64 = a;
         |                  ^
-sscalar.lap:7:14: error: cannot compare structs with '=='; compare the fields (a.x == b.x && ...), or use a comparison function
+sscalar.lap:7:11: error: cannot compare structs with '=='; compare the fields (a.x == b.x && ...), or use a comparison function
       7 |     if (a == b) { return 1; }
-        |              ^
+        |           ^
 2 errors, compilation failed
 ```
 
@@ -4672,9 +4672,9 @@ fn main() -> i64 {
 Before 0.45.16 this was `argument 1 of 'take16': expected i16, found i64` and `expected u8, found i64` at `-O0`, and compiled at `-O1` and `-O2`, where the parser had already folded `0 - 3` into `-3`. A value that does not fit is the literal error at every level (`litop_bad.lap`):
 
 ```
-litop_bad.lap:2:23: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+litop_bad.lap:2:21: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
       2 |     let u: u8 = 200 + 100;
-        |                       ^
+        |                     ^
 1 error, compilation failed
 ```
 
