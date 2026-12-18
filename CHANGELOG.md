@@ -2,6 +2,55 @@
 
 Todos los cambios importantes del proyecto.
 
+## [0.45.41] - 2026-12-18
+
+Corrección primero, medido antes con 0.45.40 (`5d5c0a6`). Las sondas de `bits 32` con un `u32` de 2^31 o más en `/`, `%`, `>>` y las comparaciones (55 formas en QEMU) y la comparación de punteros en `bits 16` (16 formas en sectores de arranque) dan bien con 0.45.40; al agregar un puntero apareció `>>` de un puntero (148). La auditoría de la unaria sobre un literal de 2^63 o más encontró que `-x` y `~x` de un `u64` eran `i64` (147), y la de los caminos de `-O2` y de las divisiones, la rama temprana (150), tres reescrituras de bucles (151) y `div_raw`/`rem_raw` (149). Después, mensajes: `-p[1]` (152) y una llamada escrita con sus argumentos. El parámetro naked más ancho que su registro (127) queda como estaba.
+
+### Fixed
+- **`-x` y `~x` de un `u64` son un `u64`** (hallazgo 147). `expr_ty` les daba el tipo del operando solo si era más angosto que 64 bits: con `x = 2^63`, `(-x) >> 60` era `sar` (-8), `(-x) / 2` negativo y `-x > 1` falso; con `z = 0`, `(~z) >> 60` era -1; lo mismo con `-(0x8000000000000000)` y en una `const` (`~(0 as u64)`, `-(0x8000000000000000)`). Medido con 0.45.40 en QEMU: 9 de 33 y 12 de 14 sondas equivocadas, sin mensaje. Ahora la unaria tiene el tipo de su operando, como `0 - x` (`ty_negated_lit`, `const_typed_u64`, `numeral_ty`). `-0x8000000000000000` sin paréntesis sigue siendo el `i64` más chico.
+- **`>>` de un puntero es sin signo, y en `bits 16`/`32` también `/` y `%`** (hallazgo 148). `p >> 60` de una dirección de la mitad alta era `sar` (-1); en `bits 32`, `hp >> 28`, `hp / 16` y `hp % 4096` de `0x90001004` eran `sar` e `idiv`, porque `emit_binop_legacy` decidía por el tipo del resultado. Ahora `shift_unsigned` usa `ty_unsigned_operand` en todo modo y `bits 16`/`32` reciben el `uns` de `op_unsigned`; `div_insn` es la única división.
+- **`div_raw` y `rem_raw` dividen como `/` y `%`** (hallazgo 149). Eran `idiv` en 64 bits con cualquier tipo (REFERENCE decía que usaban la división de `/`), y su resultado siempre `i64`: `div_raw(x, 16)` de `0xF000000000000007` era negativo, y en `bits 32` el cociente de un `u32` de 2^31 o más se comparaba como negativo. Ahora `div` con un `u64` o un puntero (un `u32` en `bits 16`/`32`), el tipo de `/`, y la mezcla con un valor con signo es el error de `/`: `'div_raw(x, k)' mixes u64 and i64: the division is unsigned and would read a negative k as k + 2^64; write 'div_raw(x, k as u64)' if k is never negative, or 'div_raw(x as i64, k)' if x is below 2^63`.
+- **La rama temprana de `-O2` compara dos `u64` o dos punteros sin signo** (hallazgo 150). `match_early_ret` decide `if (a < b) { return a; }` antes de que los parámetros estén en la tabla de símbolos, así que no veía su tipo y emitía `jl`/`jg`: `early(2^63, 5)` daba 2^63. Ahora usa los tipos declarados (`early_leaf_ty`, `ty_pair_unsigned`). Es también un resto del 141: `higher` de `tests/memfix/kernel_ptr_order.lap` era `jg` en `-S -O2` (QEMU corre esa prueba con `--flat`, sin esa forma).
+- **Reescrituras de bucles de `-O2` con un `u64`** (hallazgo 151). `try_linear_sum` plegaba `while (i < N)` con valores `i64` (`i = 0xFFFFFFFFFFFFFFFE`: 5 vueltas en lugar de ninguna); `try_insert_shift` y `try_link_walk` tomaban `j >= 0` de un `u64` como la parada en -1. Ahora dejan el bucle cuando la comparación es sin signo.
+
+### Medido sin cambio
+- Sondas de `bits 32` con `u32` de 2^31 o más (`build/s61/rax/u32a.spec`, `u32b.spec`: global, local, parámetro, campo, elemento, `*p`, `/=`, `%=`, bucles, llamadas, literales de 2^31 y más, `u8`/`u16` mezclados, `as i32`): 55 formas, exactas con 0.45.40 y con la rama a `-O0` y `-O2`. `bits 16` (`u16.spec`, sectores de arranque en QEMU, dos sondas por sector): 16 formas con `u32` y punteros de bit 15, exactas con los dos.
+- La unaria sobre un literal de 2^63 o más: `~` de uno da un valor menor que 2^63, que se lee igual con los dos signos, y `-0x8000000000000000` sin paréntesis no es ese literal (es el `i64` más chico). Lo equivocado era el tipo de la unaria (147).
+- Revisados sin cambio en `-O2`: `cond_cmp_ok`, `match_proven`, `try_strength_dot`, `try_byte_fill`, `try_sink_masks`, `try_byte_copy`, `try_byte_bump`, `try_byte_suminc`, `stride_while` y la reescritura de `/` y `%` por potencia de dos (ya con `op_unsigned`).
+- El parámetro naked más ancho que su registro (127): sin cambio.
+
+### Changed
+- **`-p[1]` es `-(p[1])`** (hallazgo 152): `-`, `!` y `~` toman una expresión postfija. Antes `-p[1]` era `(-p)[1]` y `-q.f` `(-q).f`, rechazados con `cannot index this expression: the expression has type i64, not a pointer`.
+- Un mensaje escribe una llamada con sus argumentos (`write 'let _ = bump(&x) == 1;'`, antes `bump(...)`, que no se puede copiar) y un cast a puntero con su tipo (`&n as *volatile i64`, antes `&n as i64`). Un lugar nombrado en un mensaje sigue con `f(...)`.
+- **Qué puede romper:**
+  - Un programa que desplaza, divide o compara `-x` o `~x` de un `u64` (o `-(0x8000000000000000)`, o una `const` de una unaria de un `u64`) cambia de resultado: ahora el de `u64`. Con un valor con signo que puede ser negativo en `/`, `%` o `<` deja de compilar (el error de 0.45.40); arreglo: la conversión que se quiere, como dice el mensaje.
+  - Un programa que desplaza a la derecha un puntero de 2^63 o más (2^31 en `bits 16`/`32`), o que divide uno en `bits 16`/`32`, cambia de resultado: ahora el sin signo.
+  - Un programa que usa `div_raw` o `rem_raw` con un `u64` o un puntero (un `u32` en `bits 16`/`32`) cambia de resultado; con un valor con signo que puede ser negativo deja de compilar. El tipo de su resultado es el de `/` (antes `i64`): un `div_raw` de dos `u32` puesto en un `u32` compila ahora.
+  - Un programa con `-p[1]`, `-q.f`, `!s.ok()` o `~a[i]` compila ahora (antes era error).
+  - Un script que compare el texto de un mensaje que cita una llamada debe tomar el texto nuevo.
+- **Programas de `tests/`, `examples/` y `bench/` que cambian o dejan de compilar** (contra 0.45.40, `5d5c0a6`; 7 modos: `-O0`, `-O2`, `--freestanding`, `--flat`, `--flat --checked`, `--flat --pic`, `--flat --pic --checked`; 614 programas con los nuevos): uno de los existentes, `tests/memfix/kernel_ptr_order.lap` en `-O2` (150: `higher` pierde la rama temprana con `jg`; misma salida). Ninguno deja de compilar. `--boot` (604 programas, 18 sectores): ninguno cambia. Ningún tamaño ni orden de struct cambia (1228 tablas iguales, `-O0` y `--flat`).
+
+### Archivos existentes que cambiaron
+- `compiler/bootstrap-c/copihue.c`: `ty_number`, `ty_negated_lit`, `expr_ty` (la unaria y `div_raw`), `const_typed_u64`, `numeral_ty`, `is_numeral`, `fold_init_value` (147); `ty_unsigned_operand` (movida), `shift_unsigned`, `div_insn`, `emit_binop_legacy`, `emit_binop_rax_rbx`, `emit_node_binop` (148); `raw_div_op`, la tabla de builtins, la llamada de `div_raw`/`rem_raw`, `node_sign_op`, `append_side`, `binop_text_cast`, `diag_mixed_sign`, `refuse_mixed_sign`, `check_operators` (149); `ty_pair_unsigned`, `op_unsigned`, `early_leaf_ty`, `match_early_ret` (150); `try_linear_sum`, `try_insert_shift`, `try_link_walk` (151); `parse_unary` (152); `append_call`, `append_expr` (mensajes); `LANG_VERSION`.
+- `tests/expected/errors/memfix_dropped_value.err`, `memfix_frame_call.err`, `memfix_frame_field_part.err`, `memfix_frame_generic.err`, `memfix_frame_int_part.err`, `memfix_frame_method.err`, `memfix_frame_offset_any.err`, `memfix_frame_read.err`, `memfix_frame_struct_param.err`: las líneas que citan una llamada (17 líneas).
+- `tests/memfix/run.sh`: los tres kernels nuevos en la lista de QEMU (cuatro construcciones cada uno) y sus líneas en la cabecera.
+- `tools/selfhost/corpus.txt` (362 → 365: `u64_o2_shapes`, `u64_unary`, `unary_postfix`).
+- README (versión, la lista, cinco secciones nuevas, Messages (0.45.41), «Not done»; los mensajes citados de `fcall.lap` y `freads.lap`), `docs/REFERENCE.md` (la tabla de operadores, tres reglas nuevas, `div_raw`/`rem_raw`, los límites conocidos, los mensajes citados de `fcall.lap`, `first(&q)` y `k.give(&t)`), `docs/DESIGN_SECURITY.md` (§2.40), `docs/DESIGN_SELFHOST_S1.md` §7 (nuevos 147 a 152, estado).
+
+### Pruebas
+- `tests/memfix/kernel_u64_unary.lap` (QEMU, 12 comprobaciones; 0.45.40 no lo compila: lee `-x` como `i64` y da el error de la mezcla; la rama `MEMOK` en las cuatro construcciones).
+- `tests/memfix/kernel_ptr_shift.lap` (QEMU, 6 comprobaciones en 64 bits y `bits 32`; 0.45.40 `FAIL01`, la rama `MEMOK`).
+- `tests/memfix/kernel_raw_div.lap` (QEMU, 5 comprobaciones en 64 bits y `bits 32`; 0.45.40 no lo compila: el cociente `i64` en un `u32`; la rama `MEMOK`).
+- `tests/lang/u64_unary.lap` (golden a mano: 8 4 15 5 1 5 8 127 8 -8; las mismas expresiones dan esos valores en QEMU a `-O0` y `-O2`; 0.45.40 no lo compila).
+- `tests/lang/u64_o2_shapes.lap` (golden a mano: 6 4096 0 15 15; la suite lo corre a `-O0` y `-O2` y exige lo mismo; con 0.45.40 el `-S -O2` tiene `jl .Lbase_early`, `mov r12, 5` e `idiv`; sus funciones dan esos valores en QEMU).
+- `tests/lang/unary_postfix.lap` (golden a mano: -2 -3 -1 -5 0 -1 -7; las mismas expresiones en QEMU; 0.45.40 no lo compila).
+- `tests/errors/memfix_raw_div_sign.lap` (4 errores, también `bits 32`; 0.45.40 da en los 6 modos un solo error, otro: `expected u32, found i64` por el cociente `i64` de la línea de `bits 32`, y las tres llamadas de 64 bits compilan sin mensaje). Sección 1 de `tests/memfix/run.sh`: 6 comprobaciones, 0 fallas.
+- `tests/run_tests.sh` en esta Mac (sin `--nasm` ni `--native`; macOS no ejecuta ELF, así que los programas se compilan y no se corren): 638 pasan, 2 fallan, 5 omitidas (antes 637/2/5); las 2 de siempre con el nasm 3.02 local, `tests/flat/generic.lap` y `tests/boot/edx_keep.lap`. `tests/memfix` 2078 comprobaciones, 0 fallas (antes 2060: el `memfix_` nuevo x 6 modos y los tres kernels x 4 construcciones). `tests/errors` 404, todos iguales a su `.err`. Ensamblador nativo contra nasm 3.02 sobre el corpus: `-S` 754 idénticos; `-c` 768 idénticos y los 12 de `tests/link/parts` que el modo de archivos rechaza por `extern`, como antes.
+- No probado aquí: los goldens hosted (a mano; sus expresiones corren en QEMU), gcc-14 `-Werror`, `--nasm`, `--native`, los tiempos del hallazgo 40; las formas de `try_insert_shift` y `try_link_walk` con un `u64` (con `-O0` leen fuera del arreglo: se comprobó el `-S`).
+
+### Abierto
+- 127: el parámetro naked más ancho que su registro (diseño, sin cambio).
+
 ## [0.45.40] - 2026-12-18
 
 Corrección primero, medido antes con 0.45.39 (`bd36259`): la comparación de orden con un puntero (141), las sondas de anchos de 64 bits repetidas con un `u64` de 2^63 o más (dos literales con uno así se plegaban con signo: 142; un elemento de un global `[u64; N]`: 144), un `u64` o un puntero con un valor con signo en `/`, `%` y las comparaciones (143, ahora error), y el rechazo de más del acumulador en un bucle (146). Después, mensajes: un literal fuera de rango, un entero más ancho, `push`/`pop` de otro modo y `>>=` (145) dicen qué escribir. El parámetro naked más ancho que su registro (127) queda como estaba.

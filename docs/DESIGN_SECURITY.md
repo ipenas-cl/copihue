@@ -374,6 +374,14 @@ Ningún tamaño ni orden de struct cambia, y ningún programa existente cambia s
 
 Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio).
 
+### 2.40 La unaria de un `u64`; `>>` de un puntero; `div_raw`; los caminos de `-O2` (0.45.41)
+
+Medido antes con 0.45.40 (`5d5c0a6`). Las sondas de `bits 32` con un `u32` de 2^31 o más en `/`, `%`, `>>` y las comparaciones (55 formas en QEMU) y las de `bits 16` con punteros (16) daban bien. Mal en silencio estaban cinco cosas que dan otro número sin mensaje ([DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, 147 a 151): `-x` y `~x` de un `u64` eran un `i64`, así que `(-x) >> 60` de 2^63 era -8 (147); `>>` de un puntero era `sar`, y en `bits 32` `/` y `%` de uno `idiv` (148); `div_raw` y `rem_raw` eran `idiv` con un `u64` (149); la rama temprana de `-O2` comparaba dos `u64` o dos punteros con `jl` (150), y el plegado de una suma en un bucle contaba un `u64` como `i64` (151). Ahora todas son la operación sin signo, y un valor con signo que puede ser negativo junto a uno sin signo en `div_raw` es el error de `/`. Además `-p[1]` es `-(p[1])` (152; antes era siempre error).
+
+Ningún tamaño ni orden de struct cambia (1228 tablas iguales, `-O0` y `--flat`). De `tests/`, `examples/` y `bench/` en los 7 modos cambia el `-S -O2` de un programa, con el mismo resultado (`tests/memfix/kernel_ptr_order.lap`, 150); ninguno deja de compilar. Cambian nueve `.err` (un mensaje escribe ahora una llamada con sus argumentos). Pruebas: `tests/memfix/kernel_u64_unary.lap`, `kernel_ptr_shift.lap`, `kernel_raw_div.lap`, `tests/lang/u64_unary.lap`, `u64_o2_shapes.lap`, `unary_postfix.lap`, `tests/errors/memfix_raw_div_sign.lap`.
+
+Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio).
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
