@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.38** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.39** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -79,6 +79,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.36): `*e = v` through a typed pointer that is not a bare name (`*(q + 1) = v`, `*h.p = v`, `**pp = v`) stored 8 bytes whatever the pointee; it stores the pointee's width now, as the read does. In `bits 16`/`bits 32` a global, a field, an element and `*p` are read and stored with `eax` at their width (they were 64-bit code that nasm refused); an 8-byte integer, a variable index and a store that would overwrite the first parameter in `eax` are errors that say what to write. A `*volatile T` field keeps its mark. A frame address stored through a pointer of a struct a call returns (`mk().p.x = &y`) or through a local that holds what a call gives back (`let p = getp(); p.x = &y;`) is refused as through the call. An `i16` parameter of a `bits 16` function is read with its sign, and a naked pointer parameter is its register (it was `[rbp0]`) (below).
 - Values that were wrong in silence (0.45.37): a `u8`, `i8`, `u16`, `i16`, `u32` or `i32` local, parameter or global whose address is taken is read at its width (a store through `&x` writes only those bytes, and the whole 8-byte slot kept the old high bytes: `*(&x) = -2` with `x: i8` read 254). An atomic on a `*volatile i32` gives back the value with its sign (it was zero-extended: -5 read 4294967291). `compare_exchange` on a 32-bit cell assembles (it emitted `pop eax`), and `--boot` says where a global or a string goes instead of leaving nasm a `symbol not defined` (below).
 - Values that were wrong in silence (0.45.38): in `bits 16`/`bits 32` the first parameter of a naked function lives in `ax`/`eax`, and a read after code that overwrote it read that code's value (`*p = 90; o = *p;` read the address 90); now it is an error that names the line and says to copy the parameter to a local. A `return;` in a naked function is the one `ret` (it zeroed `rax`). A decimal literal that does not fit in `i64`, or any literal past 64 bits, is an error (`99999999999999999999` was -1). `--boot` refuses a sector that is not one: something outside the section of `_start`, or more than 510 bytes of code (below).
+- Values that were wrong in silence (0.45.39): a `u64` is unsigned in `>>`, `/`, `%` and `<`/`>` (it used the signed instructions: `(-1 as u64) >> 60` was -1, `/ 2` was 0). In a naked function, reading the accumulator by name (`rax`, `eax`, `ax`, `al`, `ah`) or a bare `syscall()` after code that overwrote it is an error that names the line (`rax = 24; if (n == 0) {...} rax = rax + 1;` gave `n + 1`). A field of a struct literal and an element of a local array literal take only a value that fits (`P { a: 300 }` with `a: u8` stored 44). A shift by a constant count outside 0..63 is an error (`1 << 64` was 1 at run time and 0 as a `const`), and `9223372036854775808` without a minus sign too. A `u64` takes `0xFFFFFFFFFFFFFFFF` (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -3980,7 +3981,129 @@ Not changed, as decided in 0.45.37: ten programs of this repository take an `i64
 - `--boot writes one sector, the section of _start (...); data block 'msg' is in section '.text', which would land outside it, in front of _start or past the signature; move it into the section of _start` (also `function`, `global`), `--boot: the code of the sector is N bytes, ...` (before, nasm's `TIMES value -N is negative`) and `--boot: the sector is N bytes, not 512: ...` (before, no message).
 - `integer literal ... does not fit in i64 (at most 9223372036854775807); write its 64 bits in hex: 0x...` and `integer literal ... does not fit in 64 bits` (before, no message).
 
-Not done in 0.45.38: a `u64` takes no literal of 2^63 or more, and the message names the wrapped value (`expected u64, found integer literal -1` for `0xFFFFFFFFFFFFFFFF`; write `-1 as u64`); `let b: i64 = 9223372036854775808;` is still the smallest `i64` (that literal is accepted for `-9223372036854775808`). A naked parameter wider than its register (above). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
+Not done in 0.45.38: a `u64` takes no literal of 2^63 or more, and the message names the wrapped value (`expected u64, found integer literal -1` for `0xFFFFFFFFFFFFFFFF`; write `-1 as u64`); `let b: i64 = 9223372036854775808;` is still the smallest `i64` (that literal is accepted for `-9223372036854775808`). A naked parameter wider than its register (above). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux. (The `u64` literal and `9223372036854775808` are closed in 0.45.39, below.)
+
+### A `u64` is unsigned (0.45.39)
+
+In 64-bit code a `u64` used the signed instructions, so a value of 2^63 or more was a negative number in `>>`, `/`, `%` and the ordered comparisons, with no message (finding 140). Measured with 0.45.38 in QEMU, with `x = -1 as u64`: `x >> 60` was -1, `x / 2` was 0, `x % 10` was -1, and `1 < x` was false. Since 0.45.39 an operation with a `u64` operand shifts with `shr`, divides with `div` and compares with `jb`/`ja`, and its result is a `u64` (so `(x | 0) >> 60` stays unsigned). A `u32` is zero-extended into 64 bits, so with an `i64` it still compares signed. `u64ok.lap`:
+
+```copihue
+fn main() -> i64 {
+    let x: u64 = 0xFFFFFFFFFFFFFFFF;
+    print_int((x >> 60) as i64);
+    println("");
+    print_int((x % 10) as i64);
+    println("");
+    return 0;
+}
+```
+
+It prints `15` and `5`, each on its line (with `-1 as u64` in place of the literal, 0.45.38 printed `-1` and `-1`). Three programs of this repository change their `-S` with the same output: `examples/lowlat/bench/book.lap` and `match.lap` (`(rng >> 16) & 32767` with `rng: u64`: `sar` becomes `shr`; the mask keeps the same bits) and `tests/lang/assign_wide.lap` (a `u64` divided by 1000: `cqo`/`idiv` becomes `xor edx, edx`/`div`). Tests: `tests/lang/u64_unsigned.lap`, `tests/memfix/kernel_u64_ops.lap` (QEMU: `MEMOK`; 0.45.38 `FAIL01`).
+
+### A `u64` takes a literal of 2^63 or more (0.45.39)
+
+`let x: u64 = 0xFFFFFFFFFFFFFFFF;` was `expected u64, found integer literal -1` (finding 136). A literal written as 2^63 or more (in hex or binary) is its 64 bits: a `u64` takes it, also as an argument, in a comparison and as the value of a `const`; an `i64` takes it as before (`0xFFFFFFFFFFFFFFFF` is -1). A narrower destination names it as written, `u64bad.lap` with `let w: u32 = 0xFFFFFFFFFFFFFFFF;`:
+
+```
+u64bad.lap:2:18: error: expected u32, found integer literal 0xFFFFFFFFFFFFFFFF
+      2 |     let w: u32 = 0xFFFFFFFFFFFFFFFF;
+        |                  ^
+1 error, compilation failed
+```
+
+Fix: a literal that fits (`0xFFFFFFFF`), or the conversion `0xFFFFFFFFFFFFFFFF as u32`. `-1` is still not a `u64` (`-1 as u64` is). Tests: `tests/lang/u64_literal.lap`, `tests/errors/memfix_literal_u64.lap`.
+
+### `9223372036854775808` only after a minus sign (0.45.39)
+
+The literal 2^63 was accepted everywhere because `-9223372036854775808`, the smallest `i64`, is that literal negated, so `let low: i64 = 9223372036854775808;` was the smallest `i64` with no message. It is accepted now only right after a unary minus. `litmin.lap`:
+
+```
+litmin.lap:2:20: error: integer literal 9223372036854775808 does not fit in i64 (at most 9223372036854775807); write -9223372036854775808 for the smallest i64, or its 64 bits in hex: 0x8000000000000000
+      2 |     let low: i64 = 9223372036854775808;
+        |                    ^
+1 error, compilation failed
+```
+
+Fix: `let low: i64 = -9223372036854775808;` (`print_int(low + 1); println("");` prints `-9223372036854775807`). After a binary minus (`5 - 9223372036854775808`) or in parentheses (`-(9223372036854775808)`) it is the same error. Test: `tests/errors/memfix_literal_min.lap`.
+
+### The accumulator by name in a naked function (0.45.39)
+
+`rax` (`eax`, `ax` in `bits 32`/`bits 16`) is the accumulator, where every expression leaves its value. A naked function that wrote it by name and read it back after other code read what that code left, with no message: `rax = 24; if (n == 0) { ... } rax = rax + 1;` gave `n + 1`, because the condition loads `n` into `rax` (finding 137 for `bits 16`/`bits 32`, where `eax = 24` and then `ecx == 0` gave 7 for `ecx = 7`). Measured with 0.45.38 in QEMU: six 64-bit forms and five `bits 32` forms, all wrong. Since 0.45.39 the compiler follows what the accumulator holds, as it does for the first parameter in `bits 16`/`bits 32` (0.45.38): what it held when the function began, a write by name (`rax = 24`, `pop(rax)`), the result of a call to a function of the program or of `syscall`, and an `asm` that names it (`asm("mov rax, cr2")`) or writes it without naming it (`cpuid`, `rdtsc`, `in`, ...); a read of `rax` or `eax`, a quiet instruction (`cli()`), a `push`, another `asm`, a store and a comparison that only jumps on the flags keep it; reading `al` (or `ax`) zero-extends it, which keeps `al` and changes the wider names. Anything else overwrites it, and a read by name after that, or a bare `syscall()` (it takes its number from `rax`), is an error with the line. `raxbad.lap`:
+
+```copihue
+naked fn next(n) {
+    rax = 24;
+    if (n == 0) { rsi = 1; }
+    rax = rax + 1;
+    return;
+}
+
+fn main() -> i64 {
+    print_int(next(5));
+    println("");
+    return 0;
+}
+```
+
+```
+raxbad.lap:4:11: error: 'rax' is the accumulator, which line 3 overwrites before this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+      4 |     rax = rax + 1;
+        |           ^
+1 error, compilation failed
+```
+
+Fix: `rax = 24;` after the `if`; the function gives `25` (run in QEMU). When the code in front of the read on its own line overwrites it (`rsi = n + rax;`), the message says `put rax first in the expression, or copy it before this line: rsi = rax;`. In `bits 32`, `eaxbad.lap` (`eax = 24; if (ecx == 0) { esi = 1; } o = eax as u32;`) gives `eaxbad.lap:6:9: error: 'eax' is the accumulator, which line 5 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it`. No program of this repository reads the accumulator after code that overwrote it; the first version, which counted a call as overwriting it, refused `tests/freestanding/rax_branch.lap`, which reads the result of `syscall()` in `rax` as REFERENCE documents. `push()` and `pop()` of another register no longer count as overwriting the first parameter in `bits 16`/`bits 32` (0.45.38 refused the read after them). Tests: `tests/errors/memfix_acc_rax.lap`, `memfix_acc_named.lap`, `tests/memfix/kernel_acc_rax_ok.lap`, `kernel_acc_named_ok.lap` (QEMU, the forms that keep it), `tests/freestanding/acc_stack_ok.lap`.
+
+### A struct literal and an array literal take values that fit (0.45.39)
+
+`p.a = v`, `a[i] = v` and a global array check that the value fits; a field of a struct literal and an element of a local array literal did not, and the store kept the low bytes (finding 138): `P { a: 300 }` with `a: u8` stored 44, `40000` in an `i16` -25536, `[7, 300, -1]` in a `[u8; 3]` 44 and 255, and an `i64` variable lost its high bytes. `fitbad.lap`:
+
+```copihue
+struct P { a: u8, b: i16 }
+
+fn main() -> i64 {
+    let p = P { a: 300, b: 1 };
+    print_int(p.a as i64);
+    println("");
+    return 0;
+}
+```
+
+```
+fitbad.lap:4:20: error: field 'a' of P: expected u8, found integer literal 300
+      4 |     let p = P { a: 300, b: 1 };
+        |                    ^
+1 error, compilation failed
+```
+
+Fix: a value that fits, or the conversion on purpose, `a: 300 as u8`, which prints `44` (run in QEMU). An element is `element 1: expected u8, found integer literal 300`. The bytes of a string are taken as they are, also into an `[i8; N]`. One program of this repository put an `i64` into a `[u8; 2]` literal, `tests/lang/arr_lit_narrow.lap` (`[x, x + 1]`); its source now says `[x as u8, (x + 1) as u8]`, with the same output. Test: `tests/errors/memfix_literal_fit.lap`.
+
+### A shift count is 0 to 63 (0.45.39)
+
+The shift instruction takes only the low 6 bits of its count (5 in `bits 16`/`bits 32`), while a constant folded a count of 64 or more to 0: `let a: i64 = 1 << 64;` was 1 at run time and `const C = 1 << 64;` was 0, with no message (finding 139). A constant count outside 0..63 (0..31 in `bits 16`/`bits 32`) is an error now, also a `const` or a constant expression; a count that is not a constant is taken modulo 64 (or 32), as the instruction does, and a constant expression folds the same way. `shiftbad.lap`, with `let big: i64 = 1 << 64;`:
+
+```
+shiftbad.lap:2:25: error: shift count 64 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 0; write a count from 0 to 63
+      2 |     let big: i64 = 1 << 64;
+        |                         ^
+1 error, compilation failed
+```
+
+Fix: a count from 0 to 63 (`1 << 63`). No program of this repository changes. Test: `tests/errors/memfix_shift_count.lap`.
+
+### Probes again: pointers as the type of the place in `bits 32` (0.45.39)
+
+The `bits 32` probes of 0.45.37 (`gen32.sh`: 18 places, each stored with an immediate and with a variable and read back, before the switch to long mode) again with `*u8` and `*u32` as the type of the place: 110 probes in QEMU, at `-O0`, `-O2` and with `--checked`. With 0.45.38 and with 0.45.39 all of them write their 8 bytes (the address and four zero bytes) and read it back; the 10 reads through the first parameter after a store are the error of 0.45.38, and pass with the fix its message gives.
+
+### Messages (0.45.39)
+
+- `register 'rax' is not available in bits 16; write 'ax'` (`'eax'` in `bits 32`; in 64-bit code `register 'esi' is not available in bits 64; write 'rsi'`, and `bx`/`bp` say `rbx is the scratch and rbp the frame of 64-bit code; use rsi, rdi or rdx`), also for `jmp`.
+- `an 8-byte store is not available in bits 16: a register holds 4 bytes here; store through a *u32 (the low half at the address, the high half 4 bytes after), or store it in a 64-bit function`, and the same for a read.
+- `an indirect call is not available in bits 16; call the function by its name, or make the call from a 64-bit function`.
+- `rep_stosq() is not available in bits 16: it moves 8-byte units; use rep_stosd() with twice the count`.
+- New: the ones above for the accumulator, struct and array literals, shift counts, 2^63 and a `u64` literal. Six `.err` files change their message line: `call_indirect`, `jmp_reg_bits`, `reg_bits`, `reg_legacy`, `rep_bits`, `store_wide`.
+
+Not done in 0.45.39: a naked parameter wider than its register (above). An ordered comparison of two pointers is still signed (an address of 2^63 or more, in a higher-half kernel, compares below a low one; finding 141). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 

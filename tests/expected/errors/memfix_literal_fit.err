@@ -1,0 +1,22 @@
+tests/errors/memfix_literal_fit.lap:14:20: error: field 'a' of P: expected u8, found integer literal 300
+     14 |     let p = P { a: 300, b: 40000 };
+        |                    ^
+tests/errors/memfix_literal_fit.lap:14:28: error: field 'b' of P: expected i16, found integer literal 40000
+     14 |     let p = P { a: 300, b: 40000 };
+        |                            ^
+tests/errors/memfix_literal_fit.lap:15:30: error: element 1: expected u8, found integer literal 300
+     15 |     let bytes: [u8; 3] = [7, 300, -1];
+        |                              ^
+tests/errors/memfix_literal_fit.lap:15:35: error: element 2: expected u8, found integer literal -1
+     15 |     let bytes: [u8; 3] = [7, 300, -1];
+        |                                   ^
+tests/errors/memfix_literal_fit.lap:17:20: error: field 'a' of P: expected u8, found i64
+     17 |     let q = P { a: x, b: 1 };
+        |                    ^
+tests/errors/memfix_literal_fit.lap:18:33: error: field 'b' of P: expected i16, found integer literal -40000
+     18 |     let h = H { p: P { a: 1, b: -40000 }, k: 1 };
+        |                                 ^
+tests/errors/memfix_literal_fit.lap:19:25: error: field 'a' of P: expected u8, found integer literal 256
+     19 |     let r = take(P { a: 256, b: 1 });
+        |                         ^
+7 errors, compilation failed

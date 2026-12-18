@@ -1,0 +1,25 @@
+// also-o2
+// push() and pop() of another register write nothing into the accumulator (0.45.39), so the first
+// parameter of a bits 16 or bits 32 naked function is still there after them; 0.45.38 counted every
+// push and pop as overwriting it and refused the read after them (finding 131). In 64-bit naked code
+// push(rax) and pop(rax) keep what the program put in rax around code that overwrites it.
+bits 32 naked fn around(p: *u32) {
+    push(ecx);
+    pop(ecx);
+    *p = 1;
+}
+
+bits 16 naked fn around16(n: u16) -> u16 {
+    push(dx);
+    pop(dx);
+    return n + 1;
+}
+
+naked fn kept(n) {
+    rax = 5;
+    push(rax);
+    if (n == 0) { rsi = 1; }
+    pop(rax);
+    rax = rax + 1;
+    return;
+}

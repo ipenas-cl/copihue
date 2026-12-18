@@ -1,0 +1,170 @@
+// Flat kernel at 0x8000 for QEMU (0.45.39), with and without --checked: in bits 32 the accumulator read
+// by name (eax, ax, al) is what the program put there, and since 0.45.39 reading it after code that
+// overwrote it is an error (finding 137). These forms keep it and must compile and give it back: a
+// write after the code, ax read twice (a read of ax keeps ax), push(eax) and pop(eax) around the code,
+// eax as the left operand, a call's result, an asm that writes eax, and al read twice. _start calls
+// them before long mode with ecx = 7; kmain checks what they stored. COM1 says MEMOK, or FAIL and the
+// number of the first check that failed.
+
+let bad: i64 = 0;
+let o1: u32;
+let o2: u32;
+let o3: u32;
+let o4: u32;
+let o5: u32;
+let o6: u32;
+let o7: u32;
+let g: u32;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+bits 32 naked fn seven() -> u32 {
+    return 7;
+}
+
+bits 32 naked fn written_after() {
+    eax = 24;
+    if (ecx == 0) { esi = 1; }
+    eax = 25;
+    o1 = eax as u32;
+}
+
+bits 32 naked fn ax_twice() {
+    ax = 300;
+    cx = ax;
+    dx = ax;
+    o2 = (cx + dx) as u32;
+}
+
+bits 32 naked fn saved() {
+    eax = 5;
+    push(eax);
+    if (ecx == 0) { esi = 1; }
+    pop(eax);
+    o3 = eax as u32;
+}
+
+bits 32 naked fn left_operand() {
+    eax = 9;
+    o4 = (eax + ecx) as u32;
+}
+
+bits 32 naked fn call_result() {
+    seven();
+    o5 = eax as u32;
+}
+
+bits 32 naked fn asm_value() {
+    if (ecx == 0) { esi = 1; }
+    asm("mov eax, 33");
+    o6 = eax as u32;
+}
+
+bits 32 naked fn al_twice() {
+    eax = 0x1234;
+    g = al as u32;
+    o7 = al as u32;
+}
+
+fn kmain() -> i64 {
+    check(1, o1 == 25);
+    check(2, o2 == 600);
+    check(3, o3 == 5);
+    check(4, o4 == 16);
+    check(5, o5 == 7);
+    check(6, o6 == 33);
+    check(7, o7 == 52 && g == 52);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("mov ecx, 7");
+    written_after();
+    asm("mov ecx, 7");
+    ax_twice();
+    asm("mov ecx, 7");
+    saved();
+    asm("mov ecx, 7");
+    left_operand();
+    asm("mov ecx, 7");
+    call_result();
+    asm("mov ecx, 7");
+    asm_value();
+    asm("mov ecx, 7");
+    al_twice();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

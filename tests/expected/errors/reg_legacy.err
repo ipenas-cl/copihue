@@ -1,4 +1,4 @@
-tests/errors/reg_legacy.lap:2:9: error: register 'ebx' is not available in bits 64
+tests/errors/reg_legacy.lap:2:9: error: register 'ebx' is not available in bits 64: rbx is the scratch and rbp the frame of 64-bit code; use rsi, rdi or rdx
       2 |     ebx = 1;
         |         ^
 1 error, compilation failed

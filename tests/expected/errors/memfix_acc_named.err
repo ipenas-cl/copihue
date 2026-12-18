@@ -1,0 +1,22 @@
+tests/errors/memfix_acc_named.lap:12:9: error: 'eax' is the accumulator, which line 11 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it
+     12 |     o = eax as u32;
+        |         ^
+tests/errors/memfix_acc_named.lap:18:9: error: 'eax' is the accumulator, which line 17 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it
+     18 |     o = eax as u32;
+        |         ^
+tests/errors/memfix_acc_named.lap:24:9: error: 'al' is part of eax, the accumulator, which line 23 overwrites before this read; write al after that line, or push(eax) before that line and pop(eax) after it
+     24 |     o = al as u32;
+        |         ^
+tests/errors/memfix_acc_named.lap:29:16: error: 'eax' is the accumulator, which the code in front of it on this line overwrites before this read; put eax first in the expression, or copy it before this line: esi = eax;
+     29 |     o = (ecx + eax) as u32;
+        |                ^
+tests/errors/memfix_acc_named.lap:35:9: error: 'eax' is the accumulator, which line 34 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it
+     35 |     o = eax as u32;
+        |         ^
+tests/errors/memfix_acc_named.lap:41:9: error: 'eax' is the accumulator, which line 40 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it
+     41 |     o = eax as u32;
+        |         ^
+tests/errors/memfix_acc_named.lap:47:10: error: 'ah' is part of ax, the accumulator, which line 46 overwrites before this read; write ah after that line, or push(ax) before that line and pop(ax) after it
+     47 |     al = ah;
+        |          ^
+7 errors, compilation failed

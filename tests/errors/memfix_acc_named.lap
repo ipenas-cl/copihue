@@ -1,0 +1,52 @@
+// In bits 16 and bits 32 the accumulator read by name (eax, ax, al, ah) is what the program put there,
+// and every expression leaves its own value in it (0.45.39, finding 137). A read after code that
+// overwrote it is an error with the line; before, it read what that code left, with no message.
+// Called with ecx = 7, 0.45.38 gave 7, 14, 7, 14 and 7 below instead of 24, 7, 52, 12 and 24. Reading
+// al zero-extends it into eax, so a later read of eax is not what the program put there either.
+let o: u32;
+let g: u32;
+
+bits 32 naked fn after_if() {
+    eax = 24;
+    if (ecx == 0) { esi = 1; }
+    o = eax as u32;
+}
+
+bits 32 naked fn after_expr() {
+    eax = 7;
+    edx = ecx * 2;
+    o = eax as u32;
+}
+
+bits 32 naked fn low_byte() {
+    eax = 0x1234;
+    if (ecx == 0) { esi = 1; }
+    o = al as u32;
+}
+
+bits 32 naked fn right_operand() {
+    eax = 5;
+    o = (ecx + eax) as u32;
+}
+
+bits 32 naked fn after_store() {
+    eax = 24;
+    g = ecx as u32;
+    o = eax as u32;
+}
+
+bits 32 naked fn wider_after_low() {
+    eax = 0x1234;
+    g = al as u32;
+    o = eax as u32;
+}
+
+bits 16 naked fn high_byte() {
+    ah = 0x0E;
+    if (cx == 0) { si = 1; }
+    al = ah;
+}
+
+fn main() -> i64 {
+    return 0;
+}

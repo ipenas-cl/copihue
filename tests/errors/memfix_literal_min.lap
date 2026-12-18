@@ -1,0 +1,14 @@
+// 9223372036854775808 (2^63) is accepted only right after a unary minus, where -9223372036854775808 is
+// the smallest i64 (0.45.39). Alone, after a binary minus or inside parentheses it does not fit in i64
+// and is an error; before, it was the smallest i64 with no message (let b: i64 = 9223372036854775808;
+// was -9223372036854775808). The negated forms below, a const among them, still compile.
+const LOW = -9223372036854775808;
+
+fn main() -> i64 {
+    let alone: i64 = 9223372036854775808;
+    let sub: i64 = 5 - 9223372036854775808;
+    let paren: i64 = -(9223372036854775808);
+    let low: i64 = -9223372036854775808;
+    let spaced: i64 = - 9_223_372_036_854_775_808;
+    return alone + sub + paren + low + spaced + LOW;
+}

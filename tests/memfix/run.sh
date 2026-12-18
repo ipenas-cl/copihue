@@ -168,6 +168,15 @@
 #    tests/memfix/kernel_atomic32.lap (0.45.37, with and without --checked) reads -5 back through the
 #    atomics of a *volatile i32 and 4000000000 through a *volatile u32: sign- and zero-extended.
 #    0.45.36 zero-extended the i32 results.
+#    tests/memfix/kernel_acc_rax_ok.lap (0.45.39, with and without --checked) runs the forms that keep
+#    what a 64-bit naked function put in rax (an immediate into another register, push(rax) and
+#    pop(rax), a write after the code, a loop that tests rax, rax as the left operand, a call's result,
+#    instructions that write no register) and checks the value each one gives back.
+#    tests/memfix/kernel_acc_named_ok.lap (0.45.39, with and without --checked) does the same in bits 32
+#    before long mode with eax, ax and al by name (finding 137): a write after the code, ax and al read
+#    twice, push(eax) and pop(eax), eax as the left operand, a call's result, an asm that writes eax.
+#    tests/memfix/kernel_u64_ops.lap (0.45.39, with and without --checked) shifts, divides and compares
+#    a u64 of 2^63 and up (finding 140): unsigned. 0.45.38 used sar, idiv and signed jumps.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -432,7 +441,13 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_slot_width.lap -O0" "kernel_slot_width.lap -O2" \
               "kernel_slot_width.lap -O0 --checked" "kernel_slot_width.lap -O2 --checked" \
               "kernel_atomic32.lap -O0" "kernel_atomic32.lap -O2" \
-              "kernel_atomic32.lap -O0 --checked" "kernel_atomic32.lap -O2 --checked"; do
+              "kernel_atomic32.lap -O0 --checked" "kernel_atomic32.lap -O2 --checked" \
+              "kernel_acc_rax_ok.lap -O0" "kernel_acc_rax_ok.lap -O2" \
+              "kernel_acc_rax_ok.lap -O0 --checked" "kernel_acc_rax_ok.lap -O2 --checked" \
+              "kernel_acc_named_ok.lap -O0" "kernel_acc_named_ok.lap -O2" \
+              "kernel_acc_named_ok.lap -O0 --checked" "kernel_acc_named_ok.lap -O2 --checked" \
+              "kernel_u64_ops.lap -O0" "kernel_u64_ops.lap -O2" \
+              "kernel_u64_ops.lap -O0 --checked" "kernel_u64_ops.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

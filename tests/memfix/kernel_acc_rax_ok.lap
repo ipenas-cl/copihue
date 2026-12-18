@@ -1,0 +1,166 @@
+// Flat kernel at 0x8000 for QEMU (0.45.39), with and without --checked: in a 64-bit naked function rax
+// is the accumulator, and since 0.45.39 reading it by name after code that overwrote it is an error.
+// These forms keep what the program put there and must compile and give it back: a register written
+// with an immediate, push(rax) and pop(rax) around the code, a write to rax after the code, a loop
+// whose test reads rax and whose body writes it, rax as the left operand, rax computed from itself,
+// the result of a call, instructions that write no register, and an asm that writes rax after code
+// that overwrote it. COM1 says MEMOK, or FAIL and the
+// number of the first check that failed.
+
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+naked fn twice(n) {
+    return n + n;
+}
+
+naked fn imm_other(n) {
+    rax = 24;
+    rdi = 5;
+    return rax;
+}
+
+naked fn saved(n) {
+    rax = 5;
+    push(rax);
+    if (n == 0) { rsi = 1; }
+    pop(rax);
+    rax = rax + 1;
+    return;
+}
+
+naked fn written_after(n) {
+    if (n == 0) { rsi = 1; }
+    rax = 9;
+    return rax;
+}
+
+naked fn loop_test(n) {
+    rax = 3;
+    while (rax == 0) { rax = 1; }
+    return rax;
+}
+
+naked fn left_operand(n) {
+    rax = 7;
+    rsi = rax + n;
+    rax = rsi;
+    return;
+}
+
+naked fn from_itself(n) {
+    rax = n;
+    rax = rax * 3;
+    return;
+}
+
+naked fn call_result(n) {
+    twice(n);
+    rax = rax + 1;
+    return;
+}
+
+naked fn quiet(n) {
+    rax = 4;
+    asm("nop");
+    cli();
+    return rax;
+}
+
+naked fn asm_value(n) {
+    if (n == 0) { rsi = 1; }
+    asm("mov rax, 33");
+    return rax;
+}
+
+fn kmain() -> i64 {
+    check(1, imm_other(5) == 24);
+    check(2, saved(5) == 6);
+    check(3, written_after(5) == 9);
+    check(4, loop_test(5) == 3);
+    check(5, left_operand(5) == 12);
+    check(6, from_itself(5) == 15);
+    check(7, call_result(5) == 11);
+    check(8, quiet(5) == 4);
+    check(9, asm_value(5) == 33);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

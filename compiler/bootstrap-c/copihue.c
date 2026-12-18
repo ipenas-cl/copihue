@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.38"
+#define LANG_VERSION  "0.45.39"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -624,6 +624,9 @@ typedef struct AstNode {
                             // `return (a, b)`, and of `let (a, b)` the block of its two lets
                             // and its two syscall2 calls (parse_pair_let: the first with the
                             // arguments, the second without)
+#define AF_TEXT    67108864 // an array literal made of the bytes of a string (text_as_array_literal)
+#define AF_WIDE_LIT 134217728 // a literal written as 2^63 or more (0x8000000000000000 and up): its
+                              // value is those 64 bits, so it fits a u64 (finding 136)
 
 // Symbol table
 typedef struct {
@@ -725,7 +728,8 @@ typedef struct {
     int bad;            // parse_type already reported this type; the caller reports nothing more
 } TypeSpec;
 
-typedef struct { Tok* tokens; int pos, count; int split_shr; } Parser;
+// negated_literal: the next primary is a number right after a unary minus (check_literal_range).
+typedef struct { Tok* tokens; int pos, count; int split_shr; int negated_literal; } Parser;
 #define MAX_TRAP_TEXTS 8
 typedef struct {
     FILE* out;
@@ -794,20 +798,32 @@ static int g_naked_slot_bytes = 0;
 
 static int legacy_bits(void) { return g_fn_bits == 16 || g_fn_bits == 32; }
 
-// bits 16/32 (0.45.38, finding 131): the first parameter of a naked function is ax or eax, where
-// every expression leaves its value. g_acc_lost is 0 while the accumulator still holds the
-// parameter, and after that the line of the code that overwrote it; reading the parameter then is
-// an error (acc_param_read). It cannot be kept: a naked function has no frame, and a slot beside it
-// would be shared by a recursive or an interrupting call. g_acc_loop_read is the first read of the
-// parameter in the loops being generated, which the next turn reads again; g_acc_break_lost and
-// g_acc_cont_lost are a break and a continue of the innermost loop taken with it overwritten.
-static int g_acc_lost = 0;
-static AstNode* g_acc_loop_read = NULL;
-static int g_acc_break_lost = 0, g_acc_cont_lost = 0;
+// The accumulator of a naked function holds values the program reads by name, and every
+// expression leaves its own value there. Each is followed apart: ACC_PARAM, the first parameter in
+// bits 16/32, which lives in ax or eax (0.45.38, finding 131), and, by width, what the accumulator
+// held when the function began or what the program last put there (rax = 24, pop(eax), a call's
+// result), read by name as rax, eax, ax (or ah) and al, or by a bare syscall() (0.45.39; finding 137
+// in bits 16/32): reading al zero-extends it, which keeps al and changes the wider names. lost is 0
+// while the accumulator still holds that value, and after that the line of the code that
+// overwrote it; reading the value then is an error (acc_read). It cannot be kept: a naked function
+// has no frame, and a slot beside it would be shared by a recursive or an interrupting call.
+// loop_read is the first read in the loops being generated, which the next turn reads again;
+// break_lost and cont_lost are a break and a continue of the innermost loop taken with it
+// overwritten.
+typedef struct { int lost; AstNode* loop_read; int break_lost, cont_lost; } AccTrack;
+enum { ACC_PARAM, ACC_RAX, ACC_EAX, ACC_AX, ACC_AL, ACC_TRACKS };
+static AccTrack g_acc[ACC_TRACKS];
+
+static void acc_lose(int t, int line) {
+    if (!g_acc[t].lost) g_acc[t].lost = line > 0 ? line : 1;
+}
 
 static void acc_overwritten(int line) {
-    if (!g_acc_lost) g_acc_lost = line > 0 ? line : 1;
+    for (int t = 0; t < ACC_TRACKS; t++) acc_lose(t, line);
 }
+
+// The accumulator is followed in this function: every function in bits 16/32 is naked.
+static int acc_tracked(void) { return (g_fn_flags & AF_NAKED) || legacy_bits(); }
 
 // Named machine registers. A real local or global of the same name wins.
 // 64-bit names are rejected in bits 16 and bits 32: nasm has no encoding
@@ -846,6 +862,25 @@ static const MachReg* mach_reg(const char* n) {
     return NULL;
 }
 
+// The register name that this function does not have, with what to write instead (0.45.39; before,
+// the message stopped at the mode): the same register in this mode (rax is ax in bits 16 and eax in
+// bits 32; esi is rsi in 64-bit code), except bx and bp in 64-bit code, where rbx is the scratch and
+// rbp the frame, and r8 to r15, which bits 16/32 do not have.
+static void refuse_reg_mode(AstNode* at, const char* name) {
+    int bits = g_fn_bits ? g_fn_bits : 64;
+    const char* base = name[0] == 'r' || name[0] == 'e' ? name + 1 : name;
+    const char* p = bits == 64 ? "r" : bits == 32 ? "e" : "";
+    if (isdigit((unsigned char)base[0]))
+        diag_error(at->line, at->col, "register '%s' is not available in bits %d; use %sax, %sbx, %scx, %sdx, "
+                   "%ssi or %sdi", name, bits, p, p, p, p, p, p);
+    else if (bits == 64 && (!strcmp(base, "bx") || !strcmp(base, "bp")))
+        diag_error(at->line, at->col, "register '%s' is not available in bits 64: rbx is the scratch and rbp "
+                   "the frame of 64-bit code; use rsi, rdi or rdx", name);
+    else
+        diag_error(at->line, at->col, "register '%s' is not available in bits %d; write '%s%s'", name, bits, p,
+                   base);
+}
+
 // 1 if this naked function may name the register. Diagnoses and returns 0
 // when the name is a register the current function must not use.
 static int mach_here(AstNode* at, const MachReg* r) {
@@ -854,13 +889,8 @@ static int mach_here(AstNode* at, const MachReg* r) {
         diag_error(at->line, at->col, "register '%s' is only available in a naked function", r->name);
         return 0;
     }
-    if (r->bits == 64 && legacy_bits()) {
-        diag_error(at->line, at->col, "register '%s' is not available in bits %d", r->name, g_fn_bits);
-        return 0;
-    }
-    if (r->legacy_only && !legacy_bits()) {
-        diag_error(at->line, at->col, "register '%s' is not available in bits %d",
-                   r->name, g_fn_bits ? g_fn_bits : 64);
+    if ((r->bits == 64 && legacy_bits()) || (r->legacy_only && !legacy_bits())) {
+        refuse_reg_mode(at, r->name);
         return 0;
     }
     return 1;
@@ -2190,18 +2220,24 @@ static void error_expected_type(Parser* p);
 // A literal written in decimal that does not fit in i64 or in 64 bits (0.45.38, finding 135; before,
 // it wrapped with no message: 99999999999999999999 was -1, 18446744073709551615 was -1). Hex and
 // binary keep their 64 bits on purpose (0xFFFF800000001000 is an address). 9223372036854775808 is
-// accepted: `-9223372036854775808`, the smallest i64, is that literal negated.
-static void check_literal_range(Tok t, const char* digits, int range_error, unsigned long long u) {
+// accepted only right after a unary minus: `-9223372036854775808` is the smallest i64 (0.45.39; before,
+// the literal alone was that value too, with no message).
+static void check_literal_range(Tok t, const char* digits, int range_error, unsigned long long u, int negated) {
     int decimal = digits[0] >= '1' && digits[0] <= '9';
     if (range_error)
         diag_error(t.line, t.col, "integer literal %.*s does not fit in 64 bits", t.len, t.s);
+    else if (decimal && u == 9223372036854775808ULL && !negated)
+        diag_error(t.line, t.col, "integer literal %.*s does not fit in i64 (at most 9223372036854775807); "
+                   "write -9223372036854775808 for the smallest i64, or its 64 bits in hex: 0x%llX",
+                   t.len, t.s, u);
     else if (decimal && u > 9223372036854775808ULL)
         diag_error(t.line, t.col, "integer literal %.*s does not fit in i64 (at most 9223372036854775807); "
                    "write its 64 bits in hex: 0x%llX", t.len, t.s, u);
 }
 
-// Turn 42, 1_000, 0xFF, 0b1010, 'A', '\n' into a decimal string
-char* number_literal_to_decimal(Tok t) {
+// Turn 42, 1_000, 0xFF, 0b1010, 'A', '\n' into a decimal string. negated: the literal follows a
+// unary minus.
+char* number_literal_to_decimal(Tok t, int negated) {
     char buf[64];
     long long v = 0;
     if (t.s[0] == '\'') {
@@ -2222,7 +2258,7 @@ char* number_literal_to_decimal(Tok t) {
             u = strtoull(digits + 2, NULL, 2);
         else
             u = strtoull(digits, NULL, 0);
-        check_literal_range(t, digits, errno == ERANGE || k == 79, u);
+        check_literal_range(t, digits, errno == ERANGE || k == 79, u, negated);
         v = (long long)u;
     }
     snprintf(buf, sizeof(buf), "%lld", v);
@@ -2432,8 +2468,11 @@ static int const_binop(const char* o, long long a, long long b, long long* out) 
         *out = o[0] == '/' ? a / b : a % b;
         return 1;
     }
-    if (!strcmp(o, "<<")) { *out = (b >= 0 && b < 64) ? (long long)(ua << b) : 0; return 1; }
-    if (!strcmp(o, ">>")) { *out = (b >= 0 && b < 64) ? (a >> b) : (a < 0 ? -1 : 0); return 1; }
+    // A shift takes its count modulo 64, as the instruction does (0.45.39; before, a count outside
+    // 0..63 gave 0 or -1 here and the masked shift at run time). A constant count out of range is an
+    // error where the shift is parsed (refuse_shift_count).
+    if (!strcmp(o, "<<")) { *out = (long long)(ua << (ub & 63)); return 1; }
+    if (!strcmp(o, ">>")) { *out = a >> (ub & 63); return 1; }
     if (!strcmp(o, "&")) { *out = a & b; return 1; }
     if (!strcmp(o, "|")) { *out = a | b; return 1; }
     if (!strcmp(o, "^")) { *out = a ^ b; return 1; }
@@ -3086,6 +3125,7 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     snprintf(nb, sizeof nb, "%lld", cd->val);
     n->value = strdup(nb);
     if (cd->state != CONST_OK) n->flags |= AF_BAD;
+    if (cd->expr && cd->expr->type == AST_NUMBER) n->flags |= cd->expr->flags & AF_WIDE_LIT;
     return n;
 }
 
@@ -3779,13 +3819,16 @@ static AstNode* parse_match(Parser* p) {
 }
 
 AstNode* parse_primary(Parser* p) {
+    int negated = p->negated_literal;
+    p->negated_literal = 0;
     // `match expr { ... }` is an expression. `match(...)` and a bare `match` stay names.
     if (peek_word(p, "match") && match_expr_ahead(p))
         return parse_match(p);
     if (check_tok(p, T_NUM)) {
         Tok t = advance_tok(p);
         AstNode* n = ast_new(AST_NUMBER);
-        n->value = number_literal_to_decimal(t);
+        n->value = number_literal_to_decimal(t, negated);
+        if (n->value[0] == '-' && !negated) n->flags |= AF_WIDE_LIT;
         return n;
     }
     if (check_tok(p, T_STR)) {
@@ -4001,6 +4044,7 @@ AstNode* parse_unary(Parser* p) {
         advance_tok(p);
         AstNode* neg = ast_new(AST_UNARY);
         neg->op = strdup("-");
+        p->negated_literal = check_tok(p, T_NUM);
         ast_add(neg, parse_unary(p));  // Allow chaining
         return neg;
     }
@@ -4306,11 +4350,30 @@ AstNode* make_binop(Tok op, AstNode* l, AstNode* r) {
     ast_add(b, l); ast_add(b, r);
     return b;
 }
+// A shift n by a constant count outside 0..max is an error (0.45.39, finding 139). The instruction
+// takes only the low bits of its count (6 in 64-bit code, 5 in bits 16/32): 1 << 64 was 1 at run
+// time, while a const folded it to 0, with no message. A count that is not constant is taken the
+// same way, as REFERENCE says.
+static void refuse_shift_count(AstNode* n, int max) {
+    long long k;
+    AstNode* stop;
+    if (n->type != AST_BINOP || n->child_count != 2 || !n->op || (strcmp(n->op, "<<") && strcmp(n->op, ">>")))
+        return;
+    stop = n->children[1];
+    if (const_eval(n->children[1], &k, &stop) != 1 || (k >= 0 && k <= max)) return;
+    if (max < 63 && (k < 0 || k > 63)) return;  // parse_shift reported it
+    stop = expr_start(n->children[1]);
+    diag_error(stop->line, stop->col, "shift count %lld is outside 0..%d: the shift instruction takes only the "
+               "low %d bits of its count, so it would shift by %lld; write a count from 0 to %d", k, max,
+               max == 63 ? 6 : 5, k & max, max);
+}
+
 AstNode* parse_shift(Parser* p) {
     AstNode* left = parse_additive(p);
     while (check_tok(p, T_SHL) || check_tok(p, T_SHR)) {
         Tok op = advance_tok(p);
         left = make_binop(op, left, parse_additive(p));
+        refuse_shift_count(left, 63);
     }
     return left;
 }
@@ -7620,13 +7683,15 @@ typedef struct {
     VKind kind;
     int bits;
     int sg;
-    int lit;
+    int lit;          // 1: an integer literal, litv; 2: one written as 2^63 or more (AF_WIDE_LIT)
     int addr_int;
     int own;          // 1: this pointer value is `own *T` (a local, or a call that returns one)
     long long litv;
     char disp[160];
 } VTy;
 
+// The literal value v fits an integer of bits bits, signed or not. A literal written as 2^63 or
+// more (AF_WIDE_LIT, VTy.lit == 2) is those 64 bits: lit_value_fits takes it for a u64 too.
 static int lit_fits(int bits, int sg, long long v) {
     if (bits >= 64) return sg ? 1 : v >= 0;
     if (sg) {
@@ -7637,6 +7702,16 @@ static int lit_fits(int bits, int sg, long long v) {
     if (v < 0) return 0;
     unsigned long long max = (bits >= 32) ? 4294967295ULL : ((1ULL << bits) - 1ULL);
     return (unsigned long long)v <= max;
+}
+
+static int lit_value_fits(int bits, int sg, VTy lit) {
+    return lit_fits(bits, sg, lit.litv) || (lit.lit == 2 && bits >= 64);
+}
+
+// The literal as the source wrote it: a literal of 2^63 or more in hex (0xFFFFFFFFFFFFFFFF, not -1).
+static void lit_spelling(VTy lit, char* out, size_t n) {
+    if (lit.lit == 2) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
+    else snprintf(out, n, "%lld", lit.litv);
 }
 
 static void canon_type(const char* in, char* out, int n) {
@@ -8076,7 +8151,7 @@ static int builtin_ret_ty(const char* f, VTy* out) {
 }
 
 static VTy ty_named_int(int bits, int sg) {
-    const char* name = "i64";
+    const char* name = sg ? "i64" : "u64";
     if (bits <= 8) name = sg ? "i8" : "u8";
     else if (bits <= 16) name = sg ? "i16" : "u16";
     else if (bits <= 32) name = sg ? "i32" : "u32";
@@ -8087,19 +8162,21 @@ static VTy ty_named_int(int bits, int sg) {
 // A bare literal adopts the other side when it fits; if it does not, the
 // operation stays i64. Two literals are one literal (ty_binop), except a
 // division by zero, which stays i64. A shift uses the left operand only.
-// 64-bit results stay i64.
+// A 64-bit result is i64, or u64 with a u64 operand (below).
+static int ty_is_u64(VTy t);
+
 static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
     if (shift) {
         if (L.kind == VK_INT && !L.lit && L.bits < 64) return ty_named_int(L.bits, L.sg);
-        return ty_i64();
+        return ty_is_u64(L) ? L : ty_i64();
     }
     if (L.kind != VK_INT || R.kind != VK_INT) return ty_i64();
-    if (L.lit && !R.lit && lit_fits(R.bits, R.sg, L.litv)) {
+    if (L.lit && !R.lit && lit_value_fits(R.bits, R.sg, L)) {
         L.bits = R.bits;
         L.sg = R.sg;
         L.lit = 0;
-    } else if (R.lit && !L.lit && lit_fits(L.bits, L.sg, R.litv)) {
+    } else if (R.lit && !L.lit && lit_value_fits(L.bits, L.sg, R)) {
         R.bits = L.bits;
         R.sg = L.sg;
         R.lit = 0;
@@ -8107,7 +8184,9 @@ static VTy ty_int_result(VTy L, VTy R, int shift) {
     if (L.lit || R.lit) return ty_i64();
     bits = L.bits > R.bits ? L.bits : R.bits;
     sg = (L.sg && R.sg) ? 1 : 0;
-    if (bits >= 64) return ty_i64();
+    // A 64-bit result is i64, or u64 when an operand is a u64 (0.45.39, finding 140: so `(x + 1) >> 60`
+    // and `x + y < z` stay unsigned); a u32 with an i64 is an i64.
+    if (bits >= 64) return ty_is_u64(L) || ty_is_u64(R) ? ty_named_int(64, 0) : ty_i64();
     return ty_named_int(bits, sg);
 }
 
@@ -8253,7 +8332,11 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
     if (!n) return ty_unk();
     if (rests_on_bad(cg, n)) return ty_unk();
     if (n->line) { g_use_line = n->line; g_use_col = n->col; }
-    if (n->type == AST_NUMBER) return ty_lit(n->value ? atoll(n->value) : 0);
+    if (n->type == AST_NUMBER) {
+        VTy t = ty_lit(n->value ? atoll(n->value) : 0);
+        if (n->flags & AF_WIDE_LIT) t.lit = 2;
+        return t;
+    }
     if (n->type == AST_STRING) return ty_from_spelled(NULL, "*u8");
     if (n->type == AST_CAST) return ty_decl(cg, 0, n->is_pointer, n->value);
     if (n->type == AST_IDENT && n->name) {
@@ -8292,7 +8375,8 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         if (n->op && (n->op[0] == '-' || n->op[0] == '~') && !n->op[1]) {
             VTy c = expr_ty(cg, n->children[0]);
             generic_op_check(n, c, ty_unk());
-            if (n->op[0] == '-' && c.kind == VK_INT && c.lit) return ty_lit(-c.litv);
+            if (n->op[0] == '-' && c.kind == VK_INT && c.lit)
+                return ty_lit((long long)(0ULL - (unsigned long long)c.litv));  // -(-2^63) wraps
             if (c.kind == VK_INT && !c.lit && c.bits < 64) return ty_named_int(c.bits, c.sg);
         }
         return ty_i64();
@@ -8385,13 +8469,13 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_MEM) return;
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
-            if (!lit_fits(dst.bits, dst.sg, src.litv)) {
+            if (!lit_value_fits(dst.bits, dst.sg, src)) {
+                char lit[32];
+                lit_spelling(src, lit, sizeof lit);
                 if (ctx && ctx[0])
-                    diag_error(at->line, at->col, "%s: expected %s, found integer literal %lld",
-                               ctx, dst.disp, src.litv);
+                    diag_error(at->line, at->col, "%s: expected %s, found integer literal %s", ctx, dst.disp, lit);
                 else
-                    diag_error(at->line, at->col, "expected %s, found integer literal %lld",
-                               dst.disp, src.litv);
+                    diag_error(at->line, at->col, "expected %s, found integer literal %s", dst.disp, lit);
             }
             return;
         }
@@ -8536,15 +8620,38 @@ static VTy match_result_ty(Codegen* cg, AstNode* n) {
     return have ? acc : ty_unk();
 }
 
-// Unsigned 32-bit compare in bits 16/32. A zero-extended u8/u16 still
-// compares correctly with signed jl, because bit 31 is clear. u32 does not.
-static int cmp_legacy_unsigned(Codegen* cg, AstNode* n) {
+// A u64 value: not a literal, which adopts the other operand's type.
+static int ty_is_u64(VTy t) {
+    return t.kind == VK_INT && t.bits == 64 && !t.sg && !t.lit;
+}
+
+// The comparison, / or % n is unsigned. In bits 16/32, a 32-bit unsigned one: a zero-extended u8/u16
+// still compares correctly with signed jl, because bit 31 is clear; u32 does not. In 64-bit code,
+// one with a u64 operand (0.45.39, finding 140; before, u64 took the signed instructions: with
+// x = -1 as u64, x / 2 was 0, x % 10 was -1 and 1 < x was false). A u32 is zero-extended into 64
+// bits, so with an i64 it stays signed.
+static int op_unsigned(Codegen* cg, AstNode* n) {
     VTy L, R, t;
-    if (!legacy_bits() || !n || n->child_count < 2) return 0;
+    if (!n || n->child_count < 2) return 0;
     L = expr_ty(cg, n->children[0]);
     R = expr_ty(cg, n->children[1]);
+    if (!legacy_bits()) return ty_is_u64(L) || ty_is_u64(R);
     t = ty_int_result(L, R, 0);
     return t.kind == VK_INT && !t.lit && !t.sg && t.bits >= 32 && t.bits < 64;
+}
+
+// An ordered comparison (<, <=, >, >=) that op_unsigned makes unsigned. The hosted -O2 branch shapes
+// (cond_cmp_ok, match_early_ret) pick signed jumps, so such a comparison stays on emit_cmp_jcc.
+static int ordered_unsigned(Codegen* cg, AstNode* n) {
+    return n->type == AST_COMPARE && n->op && (n->op[0] == '<' || n->op[0] == '>') && op_unsigned(cg, n);
+}
+
+// `x >> k` in 64-bit code shifts in zeros when x is a u64 (shr), and copies the sign bit otherwise
+// (sar) (0.45.39, finding 140; before, always sar: (-1 as u64) >> 60 was -1). bits 16/32 choose in
+// emit_binop_legacy.
+static int shift_unsigned(Codegen* cg, AstNode* n) {
+    return !legacy_bits() && n && n->type == AST_BINOP && n->op && !strcmp(n->op, ">>") && n->child_count == 2 &&
+           ty_is_u64(expr_ty(cg, n->children[0]));
 }
 
 static void widen_to_ty(Codegen* cg, AstNode* e, VTy dst);
@@ -8857,8 +8964,10 @@ static void emit_width_trunc(Codegen* cg, int bits, int sg) {
     if (bits >= 64) return;
     // bits 16/32 already hold the value in eax. movsxd/mov rax are rejected there.
     const char* d = legacy_bits() ? "eax" : "rax";
-    // In bits 16 a 16-bit extension keeps ax, the first parameter; any other one changes eax.
-    if (legacy_bits() && bits < 32 && !(g_fn_bits == 16 && bits == 16)) acc_overwritten(g_use_line);
+    // The extension changes the accumulator, except a 32-bit one in bits 32 and a 16-bit one in
+    // bits 16 (which keeps ax, the first parameter).
+    if (acc_tracked() && !(legacy_bits() && (bits == 32 || (g_fn_bits == 16 && bits == 16))))
+        acc_overwritten(g_use_line);
     if (sg) {
         if (bits <= 8) emit(cg, "    movsx %s, al\n", d);
         else if (bits <= 16) emit(cg, "    movsx %s, ax\n", d);
@@ -9043,7 +9152,7 @@ static void widen_compare(Codegen* cg, AstNode* n) {
     for (int i = 0; i < 2; i++) {
         VTy o = t[1 - i];
         if (!is_arith_node(n->children[i]) || t[i].lit || t[i].bits >= 64) continue;
-        if (o.lit ? !lit_fits(t[i].bits, t[i].sg, o.litv) : o.bits > t[i].bits) {
+        if (o.lit ? !lit_value_fits(t[i].bits, t[i].sg, o) : o.bits > t[i].bits) {
             wide[i] = 1;
         } else if (arith_can_wrap(cg, n->children[i])) {
             diag_narrow_compare(n->children[i], t[i]);
@@ -11537,7 +11646,8 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
         int mode = g_fn_bits;
         int argc = n->child_count;
         if (indirect) {
-            diag_error(n->line, n->col, "an indirect call is not available in bits %d", mode);
+            diag_error(n->line, n->col, "an indirect call is not available in bits %d; call the function by "
+                       "its name, or make the call from a 64-bit function", mode);
             return;
         }
         if (argc > 4) {
@@ -12091,6 +12201,8 @@ static int gen_atomic_builtin(Codegen* cg, AstNode* n) {
 // one instruction, with the registers as the caller set them. Since 0.45.24 the
 // same in hosted code, where no arguments emitted nothing and a seventh one was
 // dropped.
+static void acc_read(Codegen* cg, AstNode* n);
+
 static void gen_syscall(Codegen* cg, AstNode* n) {
     static const char* regs[] = {"rdi", "rsi", "rdx", "r10", "r8", "r9"};
     int narg = n->child_count - 1;
@@ -12103,6 +12215,7 @@ static void gen_syscall(Codegen* cg, AstNode* n) {
         return;
     }
     if (n->child_count == 0) {
+        acc_read(cg, n);
         emit(cg, "    syscall\n");
         return;
     }
@@ -12270,7 +12383,8 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
                 return 1;
             }
             if (wide && legacy_bits()) {
-                diag_error(n->line, n->col, "%s() is not available in bits %d", f, g_fn_bits);
+                diag_error(n->line, n->col, "%s() is not available in bits %d: it moves 8-byte units; use "
+                           "%.*sd() with twice the count", f, g_fn_bits, (int)strlen(f) - 1, f);
                 return 1;
             }
             emit(cg, "    %s\n", mnem);
@@ -15139,6 +15253,12 @@ static void store_literal_fields(Codegen* cg, AstNode* n, int base) {
             emit(cg, "    lea rcx, [rbp%+d]\n", base + field_off);
             emit_copy_mem(cg, "rcx", "rbx", fst->size);
         } else {
+            // A value that does not fit the field is an error, as in `p.a = v` (0.45.39, finding 138;
+            // before, the store kept its low bytes: a: 300 in a u8 was 44).
+            char ctx[160];
+            snprintf(ctx, sizeof ctx, "field '%s' of %s", field_name, n->struct_type);
+            check_types(field_value, ctx, field_vty(cg, typetab_field(cg->types, n->struct_type, field_name)),
+                        expr_ty(cg, field_value));
             gen_expr(cg, field_value);
             int psz = 8, psg = 0, poff = field_off, pvol = 0;
             if (field_mem_info(cg, n->struct_type, field_name, &poff, &psz, &psg, &pvol)) {
@@ -15158,6 +15278,7 @@ static AstNode* text_as_array_literal(AstNode* s) {
     size_t len = strlen(s->value);
     lit->line = s->line;
     lit->col = s->col;
+    lit->flags |= AF_TEXT;
     for (size_t i = 0; i <= len; i++) {
         AstNode* num = ast_new(AST_NUMBER);
         char nb[8];
@@ -15229,6 +15350,13 @@ static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
             emit(cg, "    lea rcx, [rbp%+d]\n", off);
             emit_copy_mem(cg, "rcx", "rbx", est->size);
             continue;
+        }
+        // A value that does not fit the element is an error, as in a global (0.45.39, finding 138);
+        // the bytes of a string are taken as they are, also into an [i8; N].
+        if (!(lit->flags & AF_TEXT)) {
+            char ctx[32];
+            snprintf(ctx, sizeof ctx, "element %d", i);
+            check_types(e, ctx, ty_from_spelled(cg, et), expr_ty(cg, e));
         }
         gen_expr(cg, e);
         if (el >= 8) {
@@ -16545,9 +16673,10 @@ static void emit_leaf_reg(Codegen* cg, AstNode* n, const char* reg) {
     else emit(cg, "    xor %s, %s\n", reg, reg);
 }
 
-static void emit_rbx_binop(Codegen* cg, const char* op) {
+static void emit_rbx_binop(Codegen* cg, AstNode* n) {
+    const char* op = n->op;
     if (!strcmp(op, "<<")) emit(cg, "    shl rbx, cl\n");
-    else if (!strcmp(op, ">>")) emit(cg, "    sar rbx, cl\n");
+    else if (!strcmp(op, ">>")) emit(cg, "    %s rbx, cl\n", shift_unsigned(cg, n) ? "shr" : "sar");
     else if (op[0] == '&') emit(cg, "    and rbx, rcx\n");
     else if (op[0] == '|') emit(cg, "    or rbx, rcx\n");
     else if (op[0] == '^') emit(cg, "    xor rbx, rcx\n");
@@ -16561,7 +16690,7 @@ static void emit_rbx(Codegen* cg, AstNode* n) {
     if (n->type == AST_BINOP) {
         emit_rbx(cg, n->children[0]);
         emit_leaf_reg(cg, n->children[1], "rcx");
-        emit_rbx_binop(cg, n->op);
+        emit_rbx_binop(cg, n);
         {
             VTy t = ty_binop(cg, n);
             if (t.kind == VK_INT && !t.lit && t.bits < 64)
@@ -17034,7 +17163,7 @@ static void place_k_raw(Codegen* cg, AstNode* n, const char* dest, int allow) {
         OpLeaf S;
         scalar_leaf(cg, R, &S);
         place_k(cg, L, dest, allow);
-        emit(cg, "    %s %s, %lld\n", op[0] == '>' ? "sar" : "shl", dest, S.imm);
+        emit(cg, "    %s %s, %lld\n", op[0] == '<' ? "shl" : shift_unsigned(cg, n) ? "shr" : "sar", dest, S.imm);
         return;
     }
     int sh = 0;
@@ -17222,11 +17351,14 @@ static int assign_direct(Codegen* cg, AstNode* n) {
     return 1;
 }
 
-static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
+// The operator op on rax and rbx, into rax. uns: in 64-bit code, a u64 >>, / or % (shift_unsigned,
+// op_unsigned): shr, and div with rdx cleared, where a signed one is sar, and idiv with cqo.
+static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg, int uns) {
     int u32 = legacy_bits() && !sg && bits >= 32 && bits < 64;
+    const char* div = uns ? "xor edx, edx\n    div rbx" : "cqo\n    idiv rbx";
     if (legacy_bits()) { emit_binop_legacy(cg, op, u32); return; }
     if (!strcmp(op, "<<")) emit(cg, "    mov rcx, rbx\n    shl rax, cl\n");
-    else if (!strcmp(op, ">>")) emit(cg, "    mov rcx, rbx\n    sar rax, cl\n");
+    else if (!strcmp(op, ">>")) emit(cg, "    mov rcx, rbx\n    %s rax, cl\n", uns ? "shr" : "sar");
     else if (op[0] == '&') emit(cg, "    and rax, rbx\n");
     else if (op[0] == '|') emit(cg, "    or rax, rbx\n");
     else if (op[0] == '^') emit(cg, "    xor rax, rbx\n");
@@ -17241,7 +17373,7 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
         emit(cg, "    xor rax, rax\n");
         emit(cg, "    jmp .L%d_end\n", skip_label);
         emit(cg, ".L%d:\n", skip_label);
-        emit(cg, "    cqo\n    idiv rbx\n");
+        emit(cg, "    %s\n", div);
         emit(cg, ".L%d_end:\n", skip_label);
     } else if (op[0] == '%') {
         int skip_label = new_label(cg);
@@ -17251,7 +17383,7 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
         emit(cg, "    xor rax, rax\n");
         emit(cg, "    jmp .L%d_end\n", skip_label);
         emit(cg, ".L%d:\n", skip_label);
-        emit(cg, "    cqo\n    idiv rbx\n");
+        emit(cg, "    %s\n", div);
         emit(cg, "    mov rax, rdx  ; Move remainder to rax\n");
         emit(cg, ".L%d_end:\n", skip_label);
     }
@@ -17260,8 +17392,10 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
 static void emit_node_binop(Codegen* cg, AstNode* n) {
     VTy t = ty_binop(cg, n);
     int bits = 64, sg = 1;
+    int uns = shift_unsigned(cg, n) || (n->op && (n->op[0] == '/' || n->op[0] == '%') && op_unsigned(cg, n));
+    if (legacy_bits()) refuse_shift_count(n, 31);
     if (t.kind == VK_INT) { bits = t.bits; sg = t.sg; }
-    emit_binop_rax_rbx(cg, n->op, bits, sg);
+    emit_binop_rax_rbx(cg, n->op, bits, sg, uns);
 }
 
 static void emit_reg_read(Codegen* cg, const char* name, int bits);
@@ -17420,7 +17554,9 @@ static int imm_store_enc(int elem, long long v, long long* enc);
 
 static void emit_acc_store(Codegen* cg, const char* mem, int size, int line, int col) {
     if (size >= 8 && legacy_bits()) {
-        diag_error(line, col, "an 8-byte store is not available in bits %d", g_fn_bits);
+        diag_error(line, col, "an 8-byte store is not available in bits %d: a register holds 4 bytes here; "
+                   "store through a *u32 (the low half at the address, the high half 4 bytes after), or store "
+                   "it in a 64-bit function", g_fn_bits);
         return;
     }
     if (size <= 1) emit(cg, "    mov byte [%s], al\n", mem);
@@ -17440,7 +17576,9 @@ static void emit_acc_load(Codegen* cg, const char* mem, int size, int is_signed,
         return;
     }
     if (size >= 8) {
-        diag_error(line, col, "an 8-byte load is not available in bits %d", g_fn_bits);
+        diag_error(line, col, "an 8-byte load is not available in bits %d: a register holds 4 bytes here; "
+                   "read through a *u32 (the low half at the address, the high half 4 bytes after), or read "
+                   "it in a 64-bit function", g_fn_bits);
         return;
     }
     if (size <= 1) emit(cg, "    %s eax, byte [%s]%s\n", ext, mem, m);
@@ -17491,8 +17629,8 @@ static void emit_legacy_store(Codegen* cg, const char* mem, const LegacyAcc* a, 
     else if (a->high == HIGH_SIGN) emit(cg, "    push eax\n    sar eax, 31\n    mov dword [%s+4], eax\n    pop eax\n", mem);
 }
 
-// The name n is the accumulator of bits 16/32: a naked parameter that lives in eax or ax, or that
-// register (eax, ax, al, ah) by name. NULL if not; else the register.
+// The name n is the accumulator: a naked parameter that lives in eax or ax (bits 16/32), or that
+// register by name (rax, eax, ax, al, ah). NULL if not; else the register.
 static const char* acc_name(Codegen* cg, AstNode* n) {
     Symbol* s;
     const MachReg* mr;
@@ -17502,8 +17640,8 @@ static const char* acc_name(Codegen* cg, AstNode* n) {
     if (global_symtab_lookup(cg->global_symtab, n->name)) return NULL;
     mr = mach_reg(n->name);
     if (!mr || mr->seg) return NULL;
-    return (!strcmp(mr->name, "eax") || !strcmp(mr->name, "ax") || !strcmp(mr->name, "al") ||
-            !strcmp(mr->name, "ah")) ? mr->name : NULL;
+    return (!strcmp(mr->name, "rax") || !strcmp(mr->name, "eax") || !strcmp(mr->name, "ax") ||
+            !strcmp(mr->name, "al") || !strcmp(mr->name, "ah")) ? mr->name : NULL;
 }
 
 // The first name in e that is the accumulator, or NULL.
@@ -17534,94 +17672,195 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
     return 1;
 }
 
-// ---- bits 16/32: the first parameter in the accumulator (0.45.38, finding 131; g_acc_lost and the
-// loop state are declared next to legacy_bits) ----
+// ---- the values a naked function follows in its accumulator (g_acc: ACC_PARAM, and ACC_RAX to
+// ACC_AL by width; declared next to legacy_bits) ----
 
-static void refuse_acc_read(AstNode* n, const Symbol* s, int line, const char* when) {
-    char decl[96];
-    snprintf(decl, sizeof decl, "%s%s", s->type_name ? ": " : "", s->type_name ? s->type_name : "");
-    diag_error(n->line, n->col, "'%s' lives in %s, which line %d overwrites before %s; copy it to a local "
-               "at the start of the function: let t%s = %s;", n->name, s->hwreg, line, when, decl, n->name);
+// The accumulator of this function by its whole name, and the register the message offers for a copy.
+static const char* acc_reg(void) { return g_fn_bits == 16 ? "ax" : g_fn_bits == 32 ? "eax" : "rax"; }
+static const char* acc_copy_reg(void) { return g_fn_bits == 16 ? "si" : g_fn_bits == 32 ? "esi" : "rsi"; }
+
+// n reads a followed value after line overwrote it, there or when the loop comes back to it.
+static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
+    const Symbol* s = symtab_lookup_symbol(cg->symtab, n->name);
+    const char* when = loop_back ? "the loop comes back to this read" : "this read";
+    const char* acc = acc_reg();
+    char what[32], decl[96];
+    if (n->type == AST_CALL) {
+        diag_error(n->line, n->col, "syscall() takes its number from rax, which line %d overwrites before %s; "
+                   "write rax after that line, right before syscall()", line, when);
+    } else if (s) {
+        snprintf(decl, sizeof decl, "%s%s", s->type_name ? ": " : "", s->type_name ? s->type_name : "");
+        diag_error(n->line, n->col, "'%s' lives in %s, which line %d overwrites before %s; copy it to a local "
+                   "at the start of the function: let t%s = %s;", n->name, s->hwreg, line, when, decl, n->name);
+    } else {
+        if (!strcmp(n->name, acc) || (legacy_bits() && !strcmp(n->name, "eax")))
+            snprintf(what, sizeof what, "is");
+        else
+            snprintf(what, sizeof what, "is part of %s,", acc);
+        if (line == n->line && !loop_back)
+            diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
+                       "overwrites before this read; put %s first in the expression, or copy it before this "
+                       "line: %s = %s;", n->name, what, n->name, acc_copy_reg(), acc);
+        else
+            diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s; write %s "
+                       "after that line, or push(%s) before that line and pop(%s) after it", n->name, what, line,
+                       when, n->name, acc, acc);
+    }
 }
 
-// n reads the parameter that lives in the accumulator.
-static void acc_param_read(Codegen* cg, AstNode* n, const Symbol* s) {
-    if (!legacy_bits() || !acc_name(cg, n)) return;
-    if (g_acc_lost) refuse_acc_read(n, s, g_acc_lost, "this read");
-    else if (!g_acc_loop_read) g_acc_loop_read = n;
+// The value n reads: the parameter that lives in the accumulator in bits 16/32, or the accumulator
+// by name or through a bare syscall(), which takes its number from rax; -1 for none.
+static int acc_read_track(Codegen* cg, AstNode* n) {
+    const char* r;
+    if (n->type == AST_CALL) return ACC_RAX;
+    if (!(r = acc_name(cg, n))) return -1;
+    if (symtab_lookup_symbol(cg->symtab, n->name)) return ACC_PARAM;
+    return !strcmp(r, "rax") ? ACC_RAX : !strcmp(r, "eax") ? ACC_EAX : !strcmp(r, "al") ? ACC_AL : ACC_AX;
+}
+
+// The bits of the value the track t follows.
+static int acc_track_bits(int t) {
+    static const int bits[ACC_TRACKS] = { 32, 64, 32, 16, 8 };
+    return t == ACC_PARAM && g_fn_bits == 16 ? 16 : bits[t];
+}
+
+// The low bits of the accumulator that the read n leaves as the program put them: all for rax and
+// eax (no instruction), 16 for ax and 8 for al (zero-extended into it), none for ah (moved into al).
+// A parameter is read as its register.
+static int acc_kept_bits(Codegen* cg, AstNode* n) {
+    const Symbol* s = symtab_lookup_symbol(cg->symtab, n->name);
+    const char* r = s ? s->hwreg : n->name;
+    return !strcmp(r, "rax") || !strcmp(r, "eax") ? 64 : !strcmp(r, "ax") ? 16 : !strcmp(r, "al") ? 8 : 0;
+}
+
+static void acc_read(Codegen* cg, AstNode* n) {
+    int t = acc_tracked() ? acc_read_track(cg, n) : -1;
+    if (t < 0) return;
+    if (g_acc[t].lost) refuse_acc_read(cg, n, g_acc[t].lost, 0);
+    else if (!g_acc[t].loop_read) g_acc[t].loop_read = n;
 }
 
 static int asm_quiet(const char* src);
+static int asm_names_acc(const char* src);
+static const char* asm_text(AstNode* n);
 
 // A call that emits one instruction that writes no register: cli(), hlt(), asm("pause").
 static int quiet_call(Codegen* cg, AstNode* n) {
     if (n->type != AST_CALL || n->qual || !n->name) return 0;
-    if (!strcmp(n->name, "asm"))
-        return n->child_count == 1 && n->children[0]->type == AST_STRING && asm_quiet(n->children[0]->value);
+    if (!strcmp(n->name, "asm")) return asm_text(n) && asm_quiet(asm_text(n));
     return n->child_count == 0 && !find_func(cg, n->name) && asm_quiet(n->name);
 }
 
-// After the expression n in bits 16/32: the parameter is still in the accumulator after its own
-// read, a quiet call, and a store or a register write, whose value (already followed) stays
-// there; an assignment to the parameter gives it its new value; anything else overwrites it,
-// also a write to eax, ax, al or ah by name.
+// n calls the builtin op (push, pop, syscall), not a function of the program.
+static int builtin_call(Codegen* cg, AstNode* n, const char* op) {
+    return n->type == AST_CALL && !n->qual && n->name && !strcmp(n->name, op) && !find_func(cg, n->name);
+}
+
+// n is a call whose result is the accumulator: a function of the program, or syscall (the
+// documented `syscall(); while (rax == 0)` reads that result).
+static int call_result_acc(Codegen* cg, AstNode* n) {
+    return n->type == AST_CALL && n->name && (find_func(cg, n->name) || builtin_call(cg, n, "syscall") ||
+                                             builtin_call(cg, n, "syscall6") || builtin_call(cg, n, "syscall2"));
+}
+
+// What an expression does to a followed value: leaves it, gives the accumulator the program's new
+// value, or overwrites it.
+enum { ACC_KEEP, ACC_SET, ACC_LOSE };
+
+static void acc_apply(int t, int effect, int line) {
+    if (effect == ACC_SET) g_acc[t].lost = 0;
+    else if (effect == ACC_LOSE) acc_lose(t, line);
+}
+
+// After the expression n. Every value stays after a read of the accumulator (its own, or one that
+// leaves at least its bits: acc_kept_bits), a quiet call, a push, a cast (a narrowing is followed in
+// emit_width_trunc), and a store or a register write, whose value (already followed) stays there. A
+// write to the accumulator by name (rax = 24, pop(eax)), a call whose result is the accumulator and
+// an asm that puts a value there give it the program's new value, and any other asm leaves it; for
+// the parameter only an assignment to it does that, and an asm that is not quiet overwrites it.
+// Anything else overwrites every value.
 static void acc_after_expr(Codegen* cg, AstNode* n) {
-    if (n->type == AST_IDENT && acc_name(cg, n) && symtab_lookup_symbol(cg->symtab, n->name)) return;
-    if (quiet_call(cg, n)) return;
-    if (n->type == AST_ASSIGN && n->name) {
-        AstNode dst = assigned_name(n);
-        if (!acc_name(cg, &dst)) return;
-        if (symtab_lookup_symbol(cg->symtab, n->name)) g_acc_lost = 0;
-        else acc_overwritten(n->line);
-        return;
+    const char* text = asm_text(n);
+    int param = ACC_LOSE, named = ACC_LOSE, kept = 64;
+    AstNode dst;
+    if (n->type == AST_IDENT && acc_name(cg, n)) {
+        param = named = ACC_KEEP;
+        kept = acc_kept_bits(cg, n);
+    } else if (text) {
+        param = asm_quiet(text) ? ACC_KEEP : ACC_LOSE;
+        named = asm_names_acc(text) ? ACC_SET : ACC_KEEP;
+    } else if (quiet_call(cg, n) || builtin_call(cg, n, "push") || n->type == AST_FIELD_ASSIGN ||
+               n->type == AST_ARRAY_ASSIGN || n->type == AST_CAST) {
+        param = named = ACC_KEEP;
+    } else if (call_result_acc(cg, n)) {
+        named = ACC_SET;
+    } else if ((n->type == AST_ASSIGN && n->name) || (builtin_call(cg, n, "pop") && n->child_count == 1)) {
+        dst = n->type == AST_ASSIGN ? assigned_name(n) : *n->children[0];
+        if (!acc_name(cg, &dst)) param = named = ACC_KEEP;
+        else {
+            named = ACC_SET;
+            if (symtab_lookup_symbol(cg->symtab, dst.name)) param = ACC_SET;
+        }
     }
-    if (n->type == AST_FIELD_ASSIGN || n->type == AST_ARRAY_ASSIGN) return;
-    acc_overwritten(n->line);
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        int effect = t == ACC_PARAM ? param : named;
+        acc_apply(t, effect == ACC_KEEP && acc_track_bits(t) > kept ? ACC_LOSE : effect, n->line);
+    }
 }
 
 // After the statement n: the statements that write the accumulator only through their expressions
 // are followed there; a break or a continue takes its state to the loop; any other statement (a
 // return, a match, a jmp) overwrites it.
 static void acc_after_stmt(AstNode* n) {
-    switch (n->type) {
-    case AST_BLOCK: case AST_LET: case AST_IF: case AST_WHILE: case AST_CALL: case AST_ASSIGN:
-    case AST_ARRAY_ASSIGN: case AST_FIELD_ASSIGN: case AST_MEM_STORE:
-        return;
-    case AST_BREAK:
-        if (!g_acc_break_lost) g_acc_break_lost = g_acc_lost;
-        return;
-    case AST_CONTINUE:
-        if (!g_acc_cont_lost) g_acc_cont_lost = g_acc_lost;
-        return;
-    default:
-        acc_overwritten(n->line);
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        switch (n->type) {
+        case AST_BLOCK: case AST_LET: case AST_IF: case AST_WHILE: case AST_CALL: case AST_ASSIGN:
+        case AST_ARRAY_ASSIGN: case AST_FIELD_ASSIGN: case AST_MEM_STORE:
+            break;
+        case AST_BREAK:
+            if (!g_acc[t].break_lost) g_acc[t].break_lost = g_acc[t].lost;
+            break;
+        case AST_CONTINUE:
+            if (!g_acc[t].cont_lost) g_acc[t].cont_lost = g_acc[t].lost;
+            break;
+        default:
+            acc_lose(t, n->line);
+        }
     }
 }
 
-// A loop: its reads of the parameter run again after the body and the increment, and after each
-// continue; after the loop come the end of the test and each break.
-typedef struct { AstNode* read; int break_lost; int cont_lost; int entry; } AccLoop;
-
-static void acc_loop_enter(AccLoop* saved) {
-    saved->entry = g_acc_lost;
-    saved->read = g_acc_loop_read;
-    saved->break_lost = g_acc_break_lost;
-    saved->cont_lost = g_acc_cont_lost;
-    g_acc_loop_read = NULL;
-    g_acc_break_lost = 0;
-    g_acc_cont_lost = 0;
+// A loop: its reads run again after the body and the increment, and after each continue; after the
+// loop come the end of the test and each break. saved holds the tracks of the code around it.
+static void acc_loop_enter(AccTrack* saved) {
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        saved[t] = g_acc[t];
+        g_acc[t].loop_read = NULL;
+        g_acc[t].break_lost = g_acc[t].cont_lost = 0;
+    }
 }
 
 // body_leaves: the body always ends in a break or a return, so its end does not come back.
-static void acc_loop_leave(Codegen* cg, const AccLoop* saved, int body_leaves) {
-    int again = body_leaves ? g_acc_cont_lost : g_acc_lost ? g_acc_lost : g_acc_cont_lost;
-    AstNode* r = g_acc_loop_read;
-    if (again && r)
-        refuse_acc_read(r, symtab_lookup_symbol(cg->symtab, r->name), again, "the loop comes back to this read");
-    g_acc_lost = again ? again : saved->entry ? saved->entry : g_acc_break_lost;
-    g_acc_loop_read = saved->read ? saved->read : again ? NULL : r;
-    g_acc_break_lost = saved->break_lost;
-    g_acc_cont_lost = saved->cont_lost;
+static void acc_loop_leave(Codegen* cg, const AccTrack* saved, int body_leaves) {
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        AccTrack* a = &g_acc[t];
+        int again = body_leaves ? a->cont_lost : a->lost ? a->lost : a->cont_lost;
+        AstNode* r = a->loop_read;
+        if (again && r) refuse_acc_read(cg, r, again, 1);
+        a->lost = again ? again : saved[t].lost ? saved[t].lost : a->break_lost;
+        a->loop_read = saved[t].loop_read ? saved[t].loop_read : again ? NULL : r;
+        a->break_lost = saved[t].break_lost;
+        a->cont_lost = saved[t].cont_lost;
+    }
+}
+
+// The lines that overwrote each value, around code after which the accumulator holds again what it
+// held before (a push and a pop around it).
+static void acc_save_lost(int* lost) {
+    for (int t = 0; t < ACC_TRACKS; t++) lost[t] = g_acc[t].lost;
+}
+
+static void acc_restore_lost(const int* lost) {
+    for (int t = 0; t < ACC_TRACKS; t++) g_acc[t].lost = lost[t];
 }
 
 // The right operand of `op eax, ebx` in bits 16/32. ebx (a naked lvalue) and edx (the high half of
@@ -17629,11 +17868,12 @@ static void acc_loop_leave(Codegen* cg, const AccLoop* saved, int body_leaves) {
 // back into eax, so the accumulator holds again what it held before the right operand. The caller
 // pops ebx.
 static void gen_legacy_right(Codegen* cg, AstNode* right) {
-    int lost = g_acc_lost;
+    int lost[ACC_TRACKS];
+    acc_save_lost(lost);
     emit(cg, "    push ebx\n    push eax\n    push edx\n");
     gen_expr(cg, right);
     emit(cg, "    mov ebx, eax\n    pop edx\n    pop eax\n");
-    g_acc_lost = lost;
+    acc_restore_lost(lost);
 }
 
 // A place in bits 16/32: its address is sym+off (a global, a field of a global struct, an element
@@ -19119,11 +19359,11 @@ static void gen_match(Codegen* cg, AstNode* n) {
 
 static void gen_expr_node(Codegen* cg, AstNode* n);
 
-// An expression into the accumulator; in bits 16/32, with what that leaves of the first parameter
-// (finding 131).
+// An expression into the accumulator; in a naked function, with what that leaves of the value it
+// follows there (finding 131).
 void gen_expr(Codegen* cg, AstNode* n) {
     gen_expr_node(cg, n);
-    if (n && legacy_bits()) acc_after_expr(cg, n);
+    if (n && acc_tracked()) acc_after_expr(cg, n);
 }
 
 static void gen_expr_node(Codegen* cg, AstNode* n) {
@@ -19156,7 +19396,7 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
         // A qualified name is `mod__item`. A local does not hide it.
         Symbol* sym0 = (!n->qual && n->name) ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
         if (sym0 && sym0->hwreg) {
-            acc_param_read(cg, n, sym0);
+            acc_read(cg, n);
             emit_param_read(cg, sym0);
             return;
         }
@@ -19231,6 +19471,7 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
             } else {
                 const MachReg* mr = mach_reg(n->name);
                 if (mr) {
+                    acc_read(cg, n);
                     if (mach_here(n, mr)) emit_reg_read(cg, mr->name, mr->seg ? 16 : mr->bits);
                     else if (legacy_bits()) emit(cg, "    xor eax, eax\n");
                     else emit(cg, "    xor rax, rax\n");
@@ -19403,7 +19644,8 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
 
         if (optimization_level >= 2 && !legacy_bits() && right && right->type == AST_NUMBER) {
             right_val = atol(right->value);
-            if (right_val > 1 && is_power_of_2(right_val)) {
+            // The / and % below are signed; a u64 one keeps div (op_unsigned).
+            if (right_val > 1 && is_power_of_2(right_val) && (n->op[0] == '*' || !op_unsigned(cg, n))) {
                 use_shift = 1;
                 shift_amount = get_log2(right_val);
             }
@@ -19467,7 +19709,7 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
         int uns;
         if (g_inst_disp && n->child_count == 2)
             generic_op_check(n, expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]));
-        uns = cmp_legacy_unsigned(cg, n);
+        uns = op_unsigned(cg, n);
         const char* scc;
         if (o2_hosted() && emit_cmp_raw(cg, n)) {
             g_cmp_unsigned = uns;
@@ -20707,7 +20949,8 @@ static EarlyRet match_early_ret(Codegen* cg, AstNode* fn) {
     if (!st || st->type != AST_IF || st->child_count != 2) return e;
     AstNode* cond = st->children[0];
     AstNode* thenb = st->children[1];
-    if (!cond || cond->type != AST_COMPARE || cond->child_count != 2 || !cond->op) return e;
+    if (!cond || cond->type != AST_COMPARE || cond->child_count != 2 || !cond->op || ordered_unsigned(cg, cond))
+        return e;
     if (!thenb || thenb->type != AST_BLOCK || thenb->child_count != 1) return e;
     AstNode* ret = thenb->children[0];
     if (!ret || ret->type != AST_RETURN || ret->child_count != 1) return e;
@@ -20792,13 +21035,12 @@ static void gen_jmp(Codegen* cg, AstNode* n) {
     if (n->name) {
         int cls = stack_reg_class(n->name);
         if (cls >= 2) {
-            int bits = g_fn_bits ? g_fn_bits : 64;
             if (!(g_fn_flags & AF_NAKED)) {
                 diag_error(n->line, n->col, "an indirect jmp is only available in a naked function");
                 return;
             }
             if (!stack_reg_here(cls)) {
-                diag_error(n->line, n->col, "register '%s' is not available in bits %d", n->name, bits);
+                refuse_reg_mode(n, n->name);
                 return;
             }
             emit(cg, "    jmp %s\n", n->name);
@@ -21020,7 +21262,8 @@ static const char* nonneg_reg_of(Codegen* cg, AstNode* n) {
 }
 
 static int cond_cmp_ok(Codegen* cg, AstNode* n) {
-    if (!n || n->type != AST_COMPARE || !n->op || !cmp_fail_jcc(n->op) || n->child_count != 2)
+    if (!n || n->type != AST_COMPARE || !n->op || !cmp_fail_jcc(n->op) || n->child_count != 2 ||
+        ordered_unsigned(cg, n))
         return 0;
     AstNode* a = n->children[0];
     AstNode* b = n->children[1];
@@ -22667,10 +22910,13 @@ static void emit_cmp_acc(Codegen* cg, AstNode* n) {
         emit_rbx(cg, n->children[1]);
         emit(cg, "    cmp rax, rbx\n");
     } else {
+        int lost[ACC_TRACKS];  // the pop gives the accumulator back its left value
+        acc_save_lost(lost);
         emit(cg, "    push rax\n");
         gen_expr(cg, n->children[1]);
         emit(cg, "    mov rbx, rax\n    pop rax\n");
         emit(cg, "    cmp rax, rbx\n");
+        acc_restore_lost(lost);
     }
 }
 
@@ -23097,7 +23343,7 @@ static int emit_cmp_jcc(Codegen* cg, AstNode* n, int lab, int succeed) {
     if (!n || n->type != AST_COMPARE || !n->op || n->child_count != 2) return 0;
     if (g_inst_disp)
         generic_op_check(n, expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]));
-    uns = cmp_legacy_unsigned(cg, n);
+    uns = op_unsigned(cg, n);
     g_cmp_unsigned = uns;
     jcc = succeed ? jcc_when_true(n->op, 0) : cmp_fail_jcc(n->op);
     g_cmp_unsigned = 0;
@@ -23439,18 +23685,22 @@ static void gen_pair_return(Codegen* cg, AstNode* n) {
     emit(cg, "    jmp .Lret_%s\n", g_fn_name);
 }
 
-// The arms of an if once its condition has jumped: then, the jump over else, else. In bits 16/32
-// each arm starts with the accumulator as the condition left it, and after the if it is
-// overwritten when an arm that falls through overwrote it (finding 131).
+// The arms of an if once its condition has jumped: then, the jump over else, else. In a naked
+// function each arm starts with the accumulator as the condition left it, and after the if a
+// followed value is overwritten when an arm that falls through overwrote it (findings 131, 137).
 static void gen_if_arms(Codegen* cg, AstNode* then_arm, AstNode* else_arm, int else_lab, int end_lab) {
-    int at_cond = g_acc_lost, then_lost;
+    int at_cond[ACC_TRACKS], then_lost[ACC_TRACKS];
+    int then_leaves = node_always_leaves(then_arm), else_leaves = else_arm && node_always_leaves(else_arm);
+    acc_save_lost(at_cond);
     gen_stmt(cg, then_arm);
-    then_lost = node_always_leaves(then_arm) ? 0 : g_acc_lost;
+    acc_save_lost(then_lost);
     emit(cg, "    jmp .L%d\n.L%d:\n", end_lab, else_lab);
-    g_acc_lost = at_cond;
+    acc_restore_lost(at_cond);
     if (else_arm) gen_stmt(cg, else_arm);
-    if (else_arm && node_always_leaves(else_arm)) g_acc_lost = 0;
-    if (then_lost) g_acc_lost = then_lost;
+    for (int t = 0; t < ACC_TRACKS; t++) {
+        if (else_leaves) g_acc[t].lost = 0;
+        if (then_lost[t] && !then_leaves) g_acc[t].lost = then_lost[t];
+    }
     emit(cg, ".L%d:\n", end_lab);
 }
 
@@ -23994,8 +24244,8 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         // that loop moved later functions enough to slow `match`.
         if (if_at >= 0) emit(cg, "align 32\n");
         emit(cg, ".L%d:\n", start_lab);
-        AccLoop acc_outer;
-        acc_loop_enter(&acc_outer);
+        AccTrack acc_outer[ACC_TRACKS];
+        acc_loop_enter(acc_outer);
         int branched = 0;
         if (!legacy_bits() && o2_hosted() && can_branch_cond(cg, n->children[0])) {
             g_fwd_ok = 0;
@@ -24059,7 +24309,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         emit(cg, ".L%d:\n", cont_lab);
         if (n->child_count > 2)
             gen_stmt(cg, n->children[2]);
-        acc_loop_leave(cg, &acc_outer, node_always_leaves(n->children[1]));
+        acc_loop_leave(cg, acc_outer, node_always_leaves(n->children[1]));
         emit(cg, "    jmp .L%d\n.L%d:\n", start_lab, end_lab);
     } else if (n->type == AST_BREAK || n->type == AST_CONTINUE) {
         if (g_loop_depth == 0) {
@@ -24099,7 +24349,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
 void gen_stmt(Codegen* cg, AstNode* n) {
     int first = cg->symtab ? cg->symtab->count : 0;
     gen_stmt_node(cg, n);
-    if (n && legacy_bits()) acc_after_stmt(n);
+    if (n && acc_tracked()) acc_after_stmt(n);
     if (n && (n->flags & AF_BAD) && cg->symtab)
         for (int i = first; i < cg->symtab->count; i++) cg->symtab->symbols[i].bad = 1;
 }
@@ -27931,6 +28181,21 @@ static int asm_quiet(const char* src) {
     return 1;
 }
 
+// The text of asm(...) puts a value in rax (0.45.39): one of its words is rax, eax, ax, al or ah, or an
+// instruction that writes the accumulator without naming it (cpuid, rdtsc, lodsb, in, int, call, ...).
+static int asm_names_acc(const char* src) {
+    static const char* const names[] = { "rax", "eax", "ax", "al", "ah", "cpuid", "rdtsc", "rdtscp", "rdmsr",
+                                         "rdpmc", "xgetbv", "lodsb", "lodsw", "lodsd", "lodsq", "mul", "imul",
+                                         "div", "idiv", "cbw", "cwde", "cdqe", "lahf", "xlat", "xlatb", "in",
+                                         "int", "syscall", "sysenter", "cmpxchg", "popa", "popad", "call" };
+    size_t n = strlen(src), i = 0, len;
+    const char* w;
+    while ((w = asm_next_word(src, n, &i, &len)))
+        for (size_t k = 0; k < sizeof names / sizeof names[0]; k++)
+            if (asm_is(w, len, names[k])) return 1;
+    return 0;
+}
+
 // The text of n if n is asm("..."), else NULL (asm takes one string literal;
 // anything else is refused when it is generated).
 static const char* asm_text(AstNode* n) {
@@ -28990,8 +29255,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_fn_flags = n->flags;
     g_fn_bits = bits;
     g_cur_fn = n;
-    g_acc_lost = 0;
-    g_acc_loop_read = NULL;
+    memset(g_acc, 0, sizeof g_acc);
     /* `?` becomes a match before the frame, the register plan, and -O2
      * while shapes look at the body. A nested call generates its own
      * function later; the return enum is already stored on the match. */

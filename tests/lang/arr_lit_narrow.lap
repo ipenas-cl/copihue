@@ -39,7 +39,7 @@ fn main() -> i32 {
     print_int(q[0] * 10 + q[1]);
     println("");
     let x: i64 = 4;
-    let v: [u8; 2] = [x, x + 1];
+    let v: [u8; 2] = [x as u8, (x + 1) as u8];
     print_int(v[0] * 10 + v[1]);
     println("");
     let p: P;
