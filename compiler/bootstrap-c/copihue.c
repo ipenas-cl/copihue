@@ -624,6 +624,7 @@ typedef struct AstNode {
                             // `return (a, b)`, and of `let (a, b)` the block of its two lets
                             // and its two syscall2 calls (parse_pair_let: the first with the
                             // arguments, the second without)
+#define AF_TEXT    67108864 // an array literal made of the bytes of a string (text_as_array_literal)
 
 // Symbol table
 typedef struct {
@@ -15166,6 +15167,12 @@ static void store_literal_fields(Codegen* cg, AstNode* n, int base) {
             emit(cg, "    lea rcx, [rbp%+d]\n", base + field_off);
             emit_copy_mem(cg, "rcx", "rbx", fst->size);
         } else {
+            // A value that does not fit the field is an error, as in `p.a = v` (0.45.39, finding 138;
+            // before, the store kept its low bytes: a: 300 in a u8 was 44).
+            char ctx[160];
+            snprintf(ctx, sizeof ctx, "field '%s' of %s", field_name, n->struct_type);
+            check_types(field_value, ctx, field_vty(cg, typetab_field(cg->types, n->struct_type, field_name)),
+                        expr_ty(cg, field_value));
             gen_expr(cg, field_value);
             int psz = 8, psg = 0, poff = field_off, pvol = 0;
             if (field_mem_info(cg, n->struct_type, field_name, &poff, &psz, &psg, &pvol)) {
@@ -15185,6 +15192,7 @@ static AstNode* text_as_array_literal(AstNode* s) {
     size_t len = strlen(s->value);
     lit->line = s->line;
     lit->col = s->col;
+    lit->flags |= AF_TEXT;
     for (size_t i = 0; i <= len; i++) {
         AstNode* num = ast_new(AST_NUMBER);
         char nb[8];
@@ -15256,6 +15264,13 @@ static void gen_array_literal_into(Codegen* cg, AstNode* lit, Symbol* sym) {
             emit(cg, "    lea rcx, [rbp%+d]\n", off);
             emit_copy_mem(cg, "rcx", "rbx", est->size);
             continue;
+        }
+        // A value that does not fit the element is an error, as in a global (0.45.39, finding 138);
+        // the bytes of a string are taken as they are, also into an [i8; N].
+        if (!(lit->flags & AF_TEXT)) {
+            char ctx[32];
+            snprintf(ctx, sizeof ctx, "element %d", i);
+            check_types(e, ctx, ty_from_spelled(cg, et), expr_ty(cg, e));
         }
         gen_expr(cg, e);
         if (el >= 8) {

@@ -1,0 +1,21 @@
+// A field of a struct literal and an element of a local array literal take only a value that fits
+// them, as `p.a = v`, `a[i] = v` and a global array do (0.45.39, finding 138). Before, the store kept
+// the low bytes with no message: a: 300 in a u8 was 44, 40000 in an i16 was -25536, -1 in a u8 was
+// 255, and an i64 variable lost its high bytes. The same check holds for a literal that is returned,
+// assigned, nested or passed.
+struct P { a: u8, b: i16 }
+struct H { p: P, k: u8 }
+
+fn take(p: P) -> i64 {
+    return p.a as i64;
+}
+
+fn main() -> i64 {
+    let p = P { a: 300, b: 40000 };
+    let bytes: [u8; 3] = [7, 300, -1];
+    let x: i64 = 1000;
+    let q = P { a: x, b: 1 };
+    let h = H { p: P { a: 1, b: -40000 }, k: 1 };
+    let r = take(P { a: 256, b: 1 });
+    return p.a as i64 + bytes[1] as i64 + q.a as i64 + h.k as i64 + r;
+}
