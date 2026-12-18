@@ -186,6 +186,7 @@ tests/lang/packed_idt.lap
 tests/lang/ptr_field_index.lap
 tests/lang/ptr_literal.lap
 tests/lang/ptr_return.lap
+tests/lang/ptr_unsigned_ops.lap
 tests/lang/queues.lap
 tests/lang/rdtsc.lap
 tests/lang/result.lap
