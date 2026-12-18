@@ -2452,8 +2452,11 @@ static int const_binop(const char* o, long long a, long long b, long long* out) 
         *out = o[0] == '/' ? a / b : a % b;
         return 1;
     }
-    if (!strcmp(o, "<<")) { *out = (b >= 0 && b < 64) ? (long long)(ua << b) : 0; return 1; }
-    if (!strcmp(o, ">>")) { *out = (b >= 0 && b < 64) ? (a >> b) : (a < 0 ? -1 : 0); return 1; }
+    // A shift takes its count modulo 64, as the instruction does (0.45.39; before, a count outside
+    // 0..63 gave 0 or -1 here and the masked shift at run time). A constant count out of range is an
+    // error where the shift is parsed (refuse_shift_count).
+    if (!strcmp(o, "<<")) { *out = (long long)(ua << (ub & 63)); return 1; }
+    if (!strcmp(o, ">>")) { *out = a >> (ub & 63); return 1; }
     if (!strcmp(o, "&")) { *out = a & b; return 1; }
     if (!strcmp(o, "|")) { *out = a | b; return 1; }
     if (!strcmp(o, "^")) { *out = a ^ b; return 1; }
@@ -4329,11 +4332,29 @@ AstNode* make_binop(Tok op, AstNode* l, AstNode* r) {
     ast_add(b, l); ast_add(b, r);
     return b;
 }
+// A shift n by a constant count outside 0..max is an error (0.45.39, finding 139). The instruction
+// takes only the low bits of its count (6 in 64-bit code, 5 in bits 16/32): 1 << 64 was 1 at run
+// time, while a const folded it to 0, with no message. A count that is not constant is taken the
+// same way, as REFERENCE says.
+static void refuse_shift_count(AstNode* n, int max) {
+    long long k;
+    AstNode* stop;
+    if (n->type != AST_BINOP || n->child_count != 2 || !n->op || (strcmp(n->op, "<<") && strcmp(n->op, ">>")))
+        return;
+    stop = n->children[1];
+    if (const_eval(n->children[1], &k, &stop) != 1 || (k >= 0 && k <= max)) return;
+    stop = expr_start(n->children[1]);
+    diag_error(stop->line, stop->col, "shift count %lld is outside 0..%d: the shift instruction takes only the "
+               "low %d bits of its count, so it would shift by %lld; write a count from 0 to %d", k, max,
+               max == 63 ? 6 : 5, k & max, max);
+}
+
 AstNode* parse_shift(Parser* p) {
     AstNode* left = parse_additive(p);
     while (check_tok(p, T_SHL) || check_tok(p, T_SHR)) {
         Tok op = advance_tok(p);
         left = make_binop(op, left, parse_additive(p));
+        refuse_shift_count(left, 63);
     }
     return left;
 }
@@ -17302,6 +17323,7 @@ static void emit_binop_rax_rbx(Codegen* cg, const char* op, int bits, int sg) {
 static void emit_node_binop(Codegen* cg, AstNode* n) {
     VTy t = ty_binop(cg, n);
     int bits = 64, sg = 1;
+    if (legacy_bits()) refuse_shift_count(n, 31);
     if (t.kind == VK_INT) { bits = t.bits; sg = t.sg; }
     emit_binop_rax_rbx(cg, n->op, bits, sg);
 }

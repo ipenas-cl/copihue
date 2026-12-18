@@ -1,0 +1,19 @@
+// A shift by a constant count outside 0..63 (0..31 in bits 16/32) is an error (0.45.39, finding 139).
+// The instruction takes only the low 6 bits of its count (5 in bits 16/32): before, `1 << 64` was 1 at
+// run time while `const C = 1 << 64` was 0, and `-16 >> 66` was -4 at run time and -1 as a constant,
+// with no message. A count that is not a constant is taken the same way (REFERENCE).
+const BIG = 1 << 64;
+const K = 66;
+
+let o: u32;
+
+bits 32 naked fn wide32() {
+    o = (ecx << 33) as u32;
+}
+
+fn main() -> i64 {
+    let a: i64 = 1 << 64;
+    let b: i64 = -16 >> K;
+    let c: i64 = 1 << -1;
+    return a + b + c + BIG;
+}

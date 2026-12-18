@@ -1,0 +1,16 @@
+tests/errors/memfix_shift_count.lap:5:18: error: shift count 64 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 0; write a count from 0 to 63
+      5 | const BIG = 1 << 64;
+        |                  ^
+tests/errors/memfix_shift_count.lap:15:23: error: shift count 64 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 0; write a count from 0 to 63
+     15 |     let a: i64 = 1 << 64;
+        |                       ^
+tests/errors/memfix_shift_count.lap:16:25: error: shift count 66 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 2; write a count from 0 to 63
+     16 |     let b: i64 = -16 >> K;
+        |                         ^
+tests/errors/memfix_shift_count.lap:17:23: error: shift count -1 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 63; write a count from 0 to 63
+     17 |     let c: i64 = 1 << -1;
+        |                       ^
+tests/errors/memfix_shift_count.lap:11:17: error: shift count 33 is outside 0..31: the shift instruction takes only the low 5 bits of its count, so it would shift by 1; write a count from 0 to 31
+     11 |     o = (ecx << 33) as u32;
+        |                 ^
+5 errors, compilation failed
