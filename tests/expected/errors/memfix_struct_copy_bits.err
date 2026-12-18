@@ -1,34 +1,34 @@
-tests/errors/memfix_struct_copy_bits.lap:14:8: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+tests/errors/memfix_struct_copy_bits.lap:14:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      14 |     *p = gt;
-        |        ^
-tests/errors/memfix_struct_copy_bits.lap:15:10: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:15:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      15 |     p[1] = gt;
-        |          ^
-tests/errors/memfix_struct_copy_bits.lap:16:9: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:16:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      16 |     *gp = gt;
-        |         ^
-tests/errors/memfix_struct_copy_bits.lap:17:11: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:17:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      17 |     ga[1] = gt;
-        |           ^
-tests/errors/memfix_struct_copy_bits.lap:18:10: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:18:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      18 |     gh.s = gt;
-        |          ^
-tests/errors/memfix_struct_copy_bits.lap:19:8: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:19:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      19 |     gu = gt;
-        |        ^
-tests/errors/memfix_struct_copy_bits.lap:20:8: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:20:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      20 |     gu = *p;
-        |        ^
-tests/errors/memfix_struct_copy_bits.lap:21:8: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:21:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      21 |     gu = S { a: 1, b: 2, c: 3 };
-        |        ^
+        |     ^
 tests/errors/memfix_struct_copy_bits.lap:22:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      22 |     *gh.p = gt;
         |     ^
-tests/errors/memfix_struct_copy_bits.lap:26:8: error: cannot assign a whole struct 'S' in bits 16: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+tests/errors/memfix_struct_copy_bits.lap:26:5: error: cannot assign a whole struct 'S' in bits 16: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      26 |     gu = gt;
-        |        ^
-tests/errors/memfix_struct_copy_bits.lap:27:10: error: cannot assign a whole struct 'S' in bits 16: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+        |     ^
+tests/errors/memfix_struct_copy_bits.lap:27:5: error: cannot assign a whole struct 'S' in bits 16: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
      27 |     p[0] = gt;
-        |          ^
+        |     ^
 11 errors, compilation failed

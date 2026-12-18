@@ -1,0 +1,173 @@
+// Flat kernel at 0x8000 for QEMU (0.45.36), with and without --checked: `*e = v` through a typed
+// pointer that is not a bare name stores the pointee's width, as `*e` reads it: `*(q + 1) = v` (a
+// local, a parameter and a global pointer), `*h.p = v` (a field of a local and of a global struct),
+// `*ps[1] = v` (an element), `**pp = v`, `*(q + 2) = *(q + 2) + 1`, a volatile pointee, and u8, u16, i16 and
+// u32. Every check fills a zone of 16 bytes with 0xAA (170) and then reads the stored value and its
+// neighbours, which must still be 170. With 0.45.35 each of these stored 8 bytes (finding 125). COM1
+// says MEMOK, or FAIL and the number of the first check that failed.
+
+struct H { p: *u8, w: *u16, d: *u32 }
+
+let bad: i64 = 0;
+let zone: [u8; 16];
+let gq: *u8;
+let gh: H;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn fill() -> i64 {
+    let i: i64 = 0;
+    while (i < 16) {
+        zone[i] = 170;
+        i = i + 1;
+    }
+    return 0;
+}
+
+// zone[at..at+n) is the stored value (checked by the caller); every other byte is still 170.
+fn rest(at: i64, n: i64) -> i64 {
+    let i: i64 = 0;
+    let ok: i64 = 1;
+    while (i < 16) {
+        if ((i < at || i >= at + n) && zone[i] != 170) { ok = 0; }
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn put_param(q: *u8, v: u8) -> i64 {
+    *(q + 1) = v;
+    return 0;
+}
+
+fn kmain() -> i64 {
+    let q: *u8 = &zone[4];
+    let h: H;
+    let v: u8 = 9;
+
+    fill();
+    *(q + 1) = v;
+    check(1, zone[5] == 9 && rest(5, 1));
+    fill();
+    put_param(&zone[2], 11);
+    check(2, zone[3] == 11 && rest(3, 1));
+    fill();
+    gq = &zone[8];
+    *(gq + 1) = 7;
+    check(3, zone[9] == 7 && rest(9, 1));
+    fill();
+    h.p = &zone[6];
+    *h.p = 5;
+    check(4, zone[6] == 5 && rest(6, 1));
+    fill();
+    gh.p = &zone[1];
+    *gh.p = 3;
+    check(5, zone[1] == 3 && rest(1, 1));
+    fill();
+    gh.w = &zone[2] as *u16;
+    *gh.w = 0x1234;
+    check(6, zone[2] == 0x34 && zone[3] == 0x12 && rest(2, 2));
+    fill();
+    gh.d = &zone[4] as *u32;
+    *(gh.d + 4) = 0x01020304;
+    check(7, zone[8] == 4 && zone[9] == 3 && zone[10] == 2 && zone[11] == 1 && rest(8, 4));
+    fill();
+    let ps: [*u8; 2];
+    ps[1] = &zone[12];
+    *ps[1] = 13;
+    check(8, zone[12] == 13 && rest(12, 1));
+    fill();
+    let pp: **u8 = &q;
+    **pp = 21;
+    check(9, zone[4] == 21 && rest(4, 1));
+    fill();
+    *(q + 2) = *(q + 2) + 1;
+    check(10, zone[6] == 171 && rest(6, 1));
+    fill();
+    let vq: *volatile u8 = &zone[0] as *volatile u8;
+    *(vq + 3) = 33;
+    check(11, zone[3] == 33 && rest(3, 1));
+    fill();
+    let sq: *i16 = &zone[10] as *i16;
+    *(sq + 2) = -2;
+    check(12, zone[12] == 0xFE && zone[13] == 0xFF && rest(12, 2));
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

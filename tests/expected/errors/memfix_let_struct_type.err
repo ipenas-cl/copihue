@@ -22,12 +22,12 @@ tests/errors/memfix_let_struct_type.lap:17:9: error: cannot initialize 'c' of ty
 tests/errors/memfix_let_struct_type.lap:18:9: error: cannot initialize 'd' of type *P with P; store it first (let t: P = mk(...);) and take its address: let d: *P = &t;
      18 |     let d: *P = mk();
         |         ^
-tests/errors/memfix_let_struct_type.lap:20:7: error: cannot assign P to 'e' of type i64; i64 is not a struct type; store the P (let t: P = P { ... };) and use one of its fields: t.x
+tests/errors/memfix_let_struct_type.lap:20:5: error: cannot assign P to 'e' of type i64; i64 is not a struct type; store the P (let t: P = P { ... };) and use one of its fields: t.x
      20 |     e = P { x: 1, y: 2 };
-        |       ^
-tests/errors/memfix_let_struct_type.lap:22:7: error: cannot assign P to 'f' of type *P; take the address of a literal: f = &P { ... };
+        |     ^
+tests/errors/memfix_let_struct_type.lap:22:5: error: cannot assign P to 'f' of type *P; take the address of a literal: f = &P { ... };
      22 |     f = P { x: 2 };
-        |       ^
+        |     ^
 tests/errors/memfix_let_struct_type.lap:25:13: error: cannot initialize 'w' of type *P with P; declare one before the loop (let t: P = P { ... };) and take its address: let w: *P = &t;
      25 |         let w: *P = P { x: i };
         |             ^

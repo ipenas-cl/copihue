@@ -1,0 +1,29 @@
+// also-o2
+// A `*volatile T` field keeps its mark (0.45.36, finding 124): every read and store through it carries
+// `; volatile`, as through a `*volatile u32` parameter, in the same instructions: `*h.v`, `h.v[i]`,
+// `*(h.v + k)`, through a local struct, a global one and a pointer to one. Before, the field's type
+// was `*u32`: no mark, and `h.v = p` with p: *volatile u32 was an error.
+struct H { v: *volatile u32, b: *volatile u8 }
+
+let gh: H;
+
+fn poll(r: *volatile u32) -> u32 {
+    let n: u32 = 0;
+    while (*gh.v == 0) { n = n + 1; }
+    return n + *r;
+}
+
+fn set(ph: *H, r: *volatile u32) {
+    let h: H;
+    h.v = r;
+    *h.v = 1;
+    h.v[1] = 2;
+    *(gh.v + 8) = 3;
+    ph.v[2] = 4;
+    *gh.b = 5;
+    gh.v = h.v;
+}
+
+fn get(ph: *H) -> u32 {
+    return *ph.v + gh.v[1] + gh.b[1];
+}

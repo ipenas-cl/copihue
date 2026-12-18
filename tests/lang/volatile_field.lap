@@ -1,0 +1,29 @@
+// A `*volatile T` field keeps its mark (0.45.36, finding 124): a `*volatile u32` goes into it, a store
+// and a read through it are volatile, as through a local `*volatile u32`, and it can be passed on to
+// a `*volatile u32` parameter. 0.45.35 dropped the mark: `h.v = p` was `expected *u32, found
+// *volatile u32`. Each value on its line: 5 7 12 9.
+struct H { v: *volatile u32, n: i64 }
+
+let regs: [u32; 4];
+
+fn read_reg(r: *volatile u32) -> u32 { return *r; }
+
+fn main() -> i64 {
+    let p: *volatile u32 = &regs[1] as *volatile u32;
+    let h: H;
+    h.v = p;
+    h.n = 0;
+    *h.v = 5;
+    print_int(regs[1]);
+    println("");
+    h.v[1] = 7;
+    print_int(regs[2]);
+    println("");
+    print_int(*h.v + h.v[1]);
+    println("");
+    let q: *volatile u32 = h.v;
+    *(q + 4) = 9;
+    print_int(read_reg(h.v + 4));
+    println("");
+    return 0;
+}

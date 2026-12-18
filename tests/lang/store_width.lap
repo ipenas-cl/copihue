@@ -1,0 +1,55 @@
+// `*e = v` through a typed pointer that is not a bare name stores the pointee's width (0.45.36,
+// finding 125): `*(q + 1) = v`, `*h.p = v`, `*ps[1] = v`, `**pp = v` and a u16 field pointer. Each
+// prints the bytes it stored and a neighbour that must keep 170; with 0.45.35 the 8-byte store wrote
+// over the neighbours (0 or the value's high bytes). Each value on its line:
+// 9 170 5 170 13 170 21 170 4660 170 170.
+struct H { p: *u8, w: *u16 }
+
+let zone: [u8; 16];
+
+fn fill() {
+    let i: i64 = 0;
+    while (i < 16) {
+        zone[i] = 170;
+        i = i + 1;
+    }
+}
+
+fn show(a: i64, b: i64) {
+    print_int(a);
+    println("");
+    print_int(b);
+    println("");
+}
+
+fn main() -> i64 {
+    let q: *u8 = &zone[4];
+    fill();
+    *(q + 1) = 9;
+    show(zone[5], zone[6]);
+
+    let h: H;
+    h.p = &zone[6];
+    fill();
+    *h.p = 5;
+    show(zone[6], zone[7]);
+
+    let ps: [*u8; 2];
+    ps[1] = &zone[12];
+    fill();
+    *ps[1] = 13;
+    show(zone[12], zone[13]);
+
+    let pp: **u8 = &q;
+    fill();
+    **pp = 21;
+    show(zone[4], zone[5]);
+
+    h.w = &zone[2] as *u16;
+    fill();
+    *h.w = 0x1234;
+    show(*h.w, zone[4]);
+    print_int(zone[1]);
+    println("");
+    return 0;
+}

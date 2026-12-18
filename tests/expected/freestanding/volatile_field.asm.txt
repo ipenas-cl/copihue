@@ -1,0 +1,146 @@
+default abs
+section .data
+section .bss
+gh: resb 16
+section .text
+poll:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_poll
+    mov [rbp-8], rdi
+    mov rax, 0
+    mov [rbp-16], rax
+.L0:
+    mov rax, [gh]
+    mov eax, [rax]  ; volatile
+    push rax
+    mov rax, 0
+    mov rbx, rax
+    pop rax
+    cmp rax, rbx
+    jne .L1
+    mov rax, [rbp-16]
+    push rax
+    mov rax, 1
+    mov rbx, rax
+    pop rax
+    add rax, rbx
+    mov eax, eax
+    mov [rbp-16], rax
+.L2:
+    jmp .L0
+.L1:
+    mov rax, [rbp-16]
+    push rax
+    mov rax, [rbp-8]
+    mov eax, [rax]  ; volatile
+    mov rbx, rax
+    pop rax
+    add rax, rbx
+    mov eax, eax
+    leave
+    ret
+    xor rax, rax
+    leave
+    ret
+__frame_poll equ 80
+set:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_set
+    mov [rbp-8], rdi
+    mov [rbp-16], rsi
+    mov rax, [rbp-16]
+    push rax
+    pop rcx
+    mov [rbp-32], rcx
+    mov rax, [rbp-32]
+    push rax
+    mov rax, 1
+    pop rbx
+    mov dword [rbx], eax  ; volatile
+    mov rax, 2
+    push rax
+    mov rax, 1
+    imul rax, 4
+    push rax
+    mov rax, [rbp-32]
+    pop rbx
+    add rax, rbx
+    mov rbx, rax
+    pop rax
+    mov dword [rbx], eax  ; volatile
+    mov rax, [gh]
+    push rax
+    mov rax, 8
+    mov rbx, rax
+    pop rax
+    add rax, rbx
+    push rax
+    mov rax, 3
+    pop rbx
+    mov dword [rbx], eax  ; volatile
+    mov rax, 4
+    push rax
+    mov rax, 2
+    imul rax, 4
+    push rax
+    mov rax, [rbp-8]
+    mov rax, [rax]
+    pop rbx
+    add rax, rbx
+    mov rbx, rax
+    pop rax
+    mov dword [rbx], eax  ; volatile
+    mov rax, [gh+8]
+    push rax
+    mov rax, 5
+    pop rbx
+    mov byte [rbx], al  ; volatile
+    mov rax, [rbp-32]
+    push rax
+    pop rcx
+    mov [gh], rcx
+    xor rax, rax
+    leave
+    ret
+__frame_set equ 96
+get:
+    push rbp
+    mov rbp, rsp
+    sub rsp, __frame_get
+    mov [rbp-8], rdi
+    mov rax, [rbp-8]
+    mov rax, [rax]
+    mov eax, [rax]  ; volatile
+    push rax
+    mov rax, 1
+    imul rax, 4
+    push rax
+    mov rax, [gh]
+    pop rbx
+    add rax, rbx
+    mov rbx, rax
+    mov eax, [rbx]  ; volatile
+    mov rbx, rax
+    pop rax
+    add rax, rbx
+    mov eax, eax
+    push rax
+    mov rax, 1
+    push rax
+    mov rax, [gh+8]
+    pop rbx
+    add rax, rbx
+    mov rbx, rax
+    movzx rax, byte [rbx]  ; volatile
+    mov rbx, rax
+    pop rax
+    add rax, rbx
+    mov eax, eax
+    leave
+    ret
+    xor rax, rax
+    leave
+    ret
+__frame_get equ 80

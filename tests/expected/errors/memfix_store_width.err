@@ -1,0 +1,19 @@
+tests/errors/memfix_store_width.lap:9:16: error: expected u8, found integer literal 300
+      9 |     *(q + 1) = 300;
+        |                ^
+tests/errors/memfix_store_width.lap:10:12: error: expected u8, found integer literal 256
+     10 |     *h.p = 256;
+        |            ^
+tests/errors/memfix_store_width.lap:11:13: error: expected u16, found *u8
+     11 |     *gh.w = q;
+        |             ^
+tests/errors/memfix_store_width.lap:12:19: error: expected u32, found integer literal -1
+     12 |     *(gh.d + 4) = -1;
+        |                   ^
+tests/errors/memfix_store_width.lap:15:14: error: expected u8, found integer literal 1000
+     15 |     *ps[1] = 1000;
+        |              ^
+tests/errors/memfix_store_width.lap:17:12: error: expected u8, found integer literal 999
+     17 |     **pp = 999;
+        |            ^
+6 errors, compilation failed

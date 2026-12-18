@@ -1,0 +1,46 @@
+tests/errors/memfix_bits32_place.lap:15:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+     15 |     g = 5;
+        |     ^
+tests/errors/memfix_bits32_place.lap:16:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+     16 |     gs.w = 6;
+        |     ^
+tests/errors/memfix_bits32_place.lap:17:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+     17 |     gw[1] = 7;
+        |     ^
+tests/errors/memfix_bits32_place.lap:18:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+     18 |     *gp = 8;
+        |     ^
+tests/errors/memfix_bits32_place.lap:19:8: error: an element at a variable index is not available in bits 32; use a constant index, or write the element with asm
+     19 |     ga[i] = 9;
+        |        ^
+tests/errors/memfix_bits32_place.lap:20:21: error: an element at a variable index is not available in bits 32; use a constant index, or write the element with asm
+     20 |     let x: u32 = ga[i];
+        |                     ^
+tests/errors/memfix_bits32_place.lap:21:13: error: cannot read a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or read it in a 64-bit function
+     21 |     return (g + gs.w + *gp) as u32;
+        |             ^
+tests/errors/memfix_bits32_place.lap:21:20: error: cannot read a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or read it in a 64-bit function
+     21 |     return (g + gs.w + *gp) as u32;
+        |                    ^
+tests/errors/memfix_bits32_place.lap:21:24: error: cannot read a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or read it in a 64-bit function
+     21 |     return (g + gs.w + *gp) as u32;
+        |                        ^
+tests/errors/memfix_bits32_place.lap:25:5: error: cannot store a u64 in bits 16: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+     25 |     g = 5;
+        |     ^
+tests/errors/memfix_bits32_place.lap:26:8: error: an element at a variable index is not available in bits 16; use a constant index, or write the element with asm
+     26 |     ga[i] = 1;
+        |        ^
+tests/errors/memfix_bits32_place.lap:31:11: error: 'v' is in eax, which this store overwrites with the address before it reads the value; copy it to a local first: let t = v;
+     31 |     p.a = v;
+        |           ^
+tests/errors/memfix_bits32_place.lap:32:20: error: 'v' is in eax, which this store overwrites with the address before it reads the value; copy it to a local first: let t = v;
+     32 |     *(p as *u32) = v + 1;
+        |                    ^
+tests/errors/memfix_bits32_place.lap:33:20: error: this store writes the address into eax before it reads eax; copy eax to a local first: let t = eax;
+     33 |     *(p as *u32) = eax as u32;
+        |                    ^
+tests/errors/memfix_bits32_place.lap:35:12: error: 'v' is in eax, which this store overwrites with the address before it reads the value; copy it to a local first: let t = v;
+     35 |     q[0] = v;
+        |            ^
+15 errors, compilation failed

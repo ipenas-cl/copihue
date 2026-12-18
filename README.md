@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.35** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.36** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -76,6 +76,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.33): an enum stored outside the frame and written again before anything can read it is an error, also through a pointer field of a struct of the frame (`h.p.e`), a slice (`xs[0].e`), a local pointer of another origin (`let p = h.p;`, `let p = &gs;`) and in a global (`gs.e`, `gl = look(5);`), which 0.45.32 counted as read; a frame address set in a global and cleared before the return is refused in a program that takes the address of a `naked` function (it may be an interrupt handler). Allowed now: `==` on `str` in a function with more than 128 `str` names (below).
 - Values that were wrong in silence (0.45.34): `*h.p = t` (a struct through a pointer that is not a name) stored the address of `t` in the first field; it copies the struct now, as `*p = t` does. A frame address set in a global and cleared before the return is refused in a program where an `asm` or `label_addr` loads the address of a `naked` function (`push isr`, `mov rax, isr`, `lea rax, [rel isr]`), as with `&isr`; and an enum written again at the same variable index (`xs[i].e = look(5); xs[i].e = Look::Near;`, `i` not assigned in between), or replaced by `*p = t`, is an error when no path reads it (below).
 - Values that were wrong in silence (0.45.35): a frame address stored through the pointer a call gives back (`slot().p = &x`, `*getpp() = &x`, `*(malloc(16) as **i64) = &x`) is refused when the call may give back something that is not one of its arguments, as through a global; 0.45.34 compiled it and the pointer was left to a dead frame. Allowed now: a whole struct stored through an index of a pointer that is not a name or through a call (`h.p[i] = t`, `*getp() = t`, `getp()[i] = t`), the same copy as `*h.p = t`. In `bits 16` and `bits 32` every whole-struct copy is an error with what to write instead (0.45.34 refused only `*h.p = t`; the other forms reached nasm as 64-bit instructions) (below).
+- Values that were wrong in silence (0.45.36): `*e = v` through a typed pointer that is not a bare name (`*(q + 1) = v`, `*h.p = v`, `**pp = v`) stored 8 bytes whatever the pointee; it stores the pointee's width now, as the read does. In `bits 16`/`bits 32` a global, a field, an element and `*p` are read and stored with `eax` at their width (they were 64-bit code that nasm refused); an 8-byte integer, a variable index and a store that would overwrite the first parameter in `eax` are errors that say what to write. A `*volatile T` field keeps its mark. A frame address stored through a pointer of a struct a call returns (`mk().p.x = &y`) or through a local that holds what a call gives back (`let p = getp(); p.x = &y;`) is refused as through the call. An `i16` parameter of a `bits 16` function is read with its sign, and a naked pointer parameter is its register (it was `[rbp0]`) (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -400,9 +401,9 @@ copy_bad.lap:8:9: error: cannot initialize 'a' of type Point with *Point; copy t
 copy_bad.lap:9:9: error: cannot initialize 'b' of type Point with i64; use a value of type Point: a literal Point { ... }, another Point, or *p with p: *Point
       9 |     let b: Point = 5;
         |         ^
-copy_bad.lap:10:7: error: cannot assign Size to 'p' of type Point; Size and Point are different structs; build one: Point { ... }
+copy_bad.lap:10:5: error: cannot assign Size to 'p' of type Point; Size and Point are different structs; build one: Point { ... }
      10 |     p = s;
-        |       ^
+        |     ^
 3 errors, compilation failed
 ```
 
@@ -554,9 +555,9 @@ built_bad.lap:7:9: error: cannot initialize 'q' of type *Point with Point; take 
 built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(...);) and take its address: let r: *Point = &t;
       8 |     let r: *Point = make(5);
         |         ^
-built_bad.lap:10:7: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(...);) and use one of its fields: t.x
+built_bad.lap:10:5: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(...);) and use one of its fields: t.x
      10 |     n = make(6);
-        |       ^
+        |     ^
 4 errors, compilation failed
 ```
 
@@ -3464,9 +3465,9 @@ fn main() -> i32 { return 0; }
 ```
 
 ```
-bits32copy.lap:7:8: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
+bits32copy.lap:7:5: error: cannot assign a whole struct 'S' in bits 32: the copy uses 64-bit registers; copy it in a 64-bit function, or with asm (rep movsb)
       7 |     gs = gt;
-        |        ^
+        |     ^
 1 error, compilation failed
 ```
 
@@ -3535,6 +3536,239 @@ Refused although safe: a function that gives back a local copy of its parameter 
 - `cannot assign a whole struct 'S' through a pointer expression; assign its fields` is gone. If a store of a whole struct through an index reaches the code that stores a number without being seen as a copy (no form of the probes does), it is `cannot assign a whole struct 'S' through this expression; name the pointer first: let p: *S = ...; p[i] = value;` rather than 8 bytes.
 
 Not done in 0.45.35: a store of a number or a field in `bits 16`/`bits 32` code (`gx = 5`, `gu.a = 5`) still emits 64-bit registers that nasm refuses (finding 123); the three frame refusals of 0.45.31 that are safe and two pointers on the way for R3 (no program needs them); a message that says why R3 does not follow a value (below the list of what it does not follow, in REFERENCE, which says it; an output for each such value would need an option); and the timings of `-O2` (finding 40), which need Linux.
+
+### `*e = v` through a typed pointer stores the pointee's width (0.45.36)
+
+`*e` reads the pointee's width since 0.45.14, whatever gives the pointer. The store `*e = v` did so only through a call (`*mem(8) = v`): through any other pointer that is not a bare name (`*(q + 1) = v`, `*h.p = v`, `*ps[1] = v`, `**pp = v`) it stored 8 bytes, `mov [rbx], rax`, so with `q: *u8` seven bytes past the pointee were overwritten, with no message. Since 0.45.36 the store takes the pointee's width, its `volatile` mark and its type check, as `*p = v` and `p[i] = v` already did. An address with no pointer type (`*(rbp + 136) = x`) has no pointee and is still the mode's width. `widthok.lap` prints `7` and `9`, each on its line (with 0.45.35 the store was `mov [rbx], rax`, which also wrote zeros over `zone[2]` and past the array):
+
+```copihue
+let zone: [u8; 4];
+
+fn main() -> i64 {
+    let q: *u8 = &zone[0];
+    zone[2] = 9;
+    *(q + 1) = 7;
+    print_int(zone[1]);
+    println("");
+    print_int(zone[2]);
+    println("");
+    return 0;
+}
+```
+
+With the check, a value that does not fit the pointee is the error of `*p = v`. `widthbad.lap` (the same program with `*(q + 1) = 300;`):
+
+```
+widthbad.lap:5:16: error: expected u8, found integer literal 300
+      5 |     *(q + 1) = 300;
+        |                ^
+1 error, compilation failed
+```
+
+0.45.35 compiled it and stored 44 and seven zero bytes. Fix: store a value of the pointee's type (`300 as u8` if the low byte is meant). Pointer arithmetic counts bytes (`*(d + 4)` with `d: *u32` is the next `u32`). Measured in QEMU (`--flat`, `-O0` and `-O2`, with and without `--checked`): the 12 forms of `tests/memfix/kernel_store_width.lap` stored 8 bytes each with 0.45.35 (`FAIL01`); since 0.45.36 each stores its width (`MEMOK`). No program of this repository changes. Tests: `tests/memfix/kernel_store_width.lap`, `tests/lang/store_width.lap`, `tests/errors/memfix_store_width.lap`.
+
+### Memory with a name in `bits 16` and `bits 32` (0.45.36)
+
+In a `bits 16` or `bits 32` function a register holds 4 bytes. A global, a field, an element and `*p` were read and stored there with the 64-bit code (`mov [gx], rax`, `push rax`, `lea rbx, [ga]`, `movsxd rax`), which nasm refused (`instruction not supported in 32-bit mode`). Since 0.45.36 they are read and stored with `eax` at the place's width: a global, a field of a global struct and an element at a constant index are one operand (`[count]`, `[rec+2]`, `[table+4]`); through a pointer (a parameter, a global or local pointer, a pointer field, `*p`, `p[1]`, `p.f`) the pointer goes in `ebx`, which is saved and restored. A pointer is 8 bytes in memory, as 64-bit code reads it: its low 4 bytes, and a store sets the high 4 to zero. A scalar global has an 8-byte slot that 64-bit code reads whole: a store writes its low 4 bytes and the high 4 with the value's extension (zero, or the sign of an `i8`, `i16` or `i32`). `&` of a global, a field or an element is `mov eax`. With `b32ok.lap`, compiled with `--freestanding`:
+
+```copihue
+struct Rec { a: u8, w: u16 }
+
+let count: u32;
+let rec: Rec;
+let table: [u16; 4];
+
+bits 32 naked fn setup() {
+    count = 5;
+    rec.w = 0x1234;
+    table[2] = rec.w;
+}
+```
+
+`setup` is:
+
+```
+    mov eax, 5
+    mov dword [count], eax
+    mov dword [count+4], 0
+    mov eax, 4660
+    mov word [rec+2], ax
+    movzx eax, word [rec+2]
+    mov word [table+4], ax
+    ret
+```
+
+0.45.35 emitted `mov [count], rax` and `push rax` there. What has no 32-bit form is an error that says what to write: an 8-byte integer, and an element at a variable index (the scaled address and the bounds check of `--checked` are 64-bit code). With `b32bad.lap`:
+
+```copihue
+let big: u64;
+let table: [u16; 4];
+
+bits 32 naked fn setup(i: u32) {
+    big = 1;
+    table[i] = 7;
+}
+```
+
+```
+b32bad.lap:5:5: error: cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function
+      5 |     big = 1;
+        |     ^
+b32bad.lap:6:11: error: an element at a variable index is not available in bits 32; use a constant index, or write the element with asm
+      6 |     table[i] = 7;
+        |           ^
+2 errors, compilation failed
+```
+
+Fix: a `u32` (or the store in a 64-bit function), and a constant index or `asm`. A read of an 8-byte integer is `cannot read a u64 in bits 32: ...`, also `*p` with `p: *u64`, which 0.45.35 read as its low 4 bytes with no message.
+
+The first parameter of a `bits 32` function lives in `eax`, the accumulator. A store through a pointer computes the address in `eax` first, so a value that reads that parameter would read the address instead: that is an error. With `b32clash.lap`:
+
+```copihue
+struct Rec { a: u32, w: u16 }
+
+bits 32 naked fn set(v: u32, p: *Rec) {
+    p.a = v;
+}
+```
+
+```
+b32clash.lap:4:11: error: 'v' is in eax, which this store overwrites with the address before it reads the value; copy it to a local first: let t = v;
+      4 |     p.a = v;
+        |           ^
+1 error, compilation failed
+```
+
+Fix: `let t: u32 = v;` first, then `p.a = t;` (a naked local is a slot next to the function; `t` is read from it after the address is in `ebx`). Through the first parameter itself (`fn set(p: *Rec, v: u32) { p.a = v; }`) the address is already in `eax` and there is no clash. Measured with 472 probes (`build/s56/mk123.sh`: 23 forms of place in reads, stores and addresses, `u8`, `u16`, `u32`, `u64` and a pointer, in `bits 32` and `bits 16`): with 0.45.35, 360 compiled into 64-bit registers that nasm refused, 24 assembled and 8 were errors; since 0.45.36, at `-O0` and `-O2`, none has a 64-bit register, 294 assemble and 178 are the errors above. In QEMU, `tests/memfix/kernel_bits32_place.lap` stores and reads in `bits 32` before the switch to long mode, and `kmain` checks every value and the whole 8 bytes of each slot in 64-bit code (`MEMOK`). Tests: that kernel, `tests/freestanding/bits32_place.lap`, `tests/errors/memfix_bits32_place.lap`.
+
+### A `*volatile T` field keeps its mark (0.45.36)
+
+`struct Dev { reg: *volatile u32 }` dropped the `volatile` of the field's type: the field was a `*u32`, so `d.reg = p` with `p: *volatile u32` was `expected *u32, found *volatile u32`, and the accesses through `d.reg` were not volatile. Since 0.45.36 the field keeps the mark, as a local and a global do: a `*volatile u32` goes into it, `*d.reg`, `d.reg[i]` and `*(d.reg + k)` read and store with the `; volatile` mark, exactly as through a `*volatile u32` parameter, and the field can be passed on to a `*volatile u32` parameter. `volok.lap` prints `5`:
+
+```copihue
+struct Dev { reg: *volatile u32 }
+
+let regs: [u32; 2];
+
+fn main() -> i64 {
+    let d: Dev;
+    let p: *volatile u32 = &regs[0] as *volatile u32;
+    d.reg = p;
+    *d.reg = 5;
+    print_int(regs[0]);
+    println("");
+    return 0;
+}
+```
+
+0.45.35 refused it: `volok.lap:8:13: error: expected *u32, found *volatile u32`. Dropping the mark is now the error it is for a local. `volbad.lap` (the field into `let q: *u32 = d.reg;`):
+
+```
+volbad.lap:8:21: error: expected *u32, found *volatile u32
+      8 |     let q: *u32 = d.reg;
+        |                     ^
+1 error, compilation failed
+```
+
+Fix: keep the mark (`let q: *volatile u32 = d.reg;`), or drop it on purpose with `as *u32`. Measured: the mark changes no instruction (the `-S` of a probe with 21 accesses through such fields is the same at `-O0`, `-O2` and `--freestanding -O2` with the comments removed); 14 of them gain the mark, each form the same as through a parameter at `-O0`. A field of a struct reached through a `*volatile P` (`s.x`) has no mark at `-O0` through a field, a local or a parameter; at `-O2` a pointer local in a register marks it. Tests: `tests/lang/volatile_field.lap`, `tests/freestanding/volatile_field.lap`, `tests/errors/memfix_volatile_field.lap`.
+
+### A frame address through a pointer of a struct a call returns, or through a local from a call (0.45.36)
+
+Since 0.45.35 a frame address stored through what a call gives back is refused when the call may give back memory outside the frame (above). A place that starts at a call returning a struct by value was taken for that temporary of the frame, also past its pointer fields, and a local that holds what such a call gives back was not followed out of the frame: `mk().p.x = &y`, `*mk().q = &y`, `mk().q[0] = &y`, `mkw().s.p.x = &y`, `keep(mk().p, &y)`, `let p = getp(); p.x = &y;` and `let s = mk(); s.p.x = &y;` compiled, and the address outlived the frame. Since 0.45.36 a place that goes through a pointer after the temporary is memory the call gives back, and a variable that gets a value from such a call (the value, a part of the struct it returns, or a read through what it gives back) comes from it. With `callbad.lap`:
+
+```copihue
+struct T { x: *i64, k: i64 }
+struct S { p: *T, n: i64 }
+
+let gt: T;
+
+fn getp() -> *T { return &gt; }
+fn mk() -> S { return S { p: &gt, n: 0 }; }
+
+fn keep() {
+    let y: i64 = 1;
+    let p: *T = getp();
+    p.x = &y;
+    mk().p.x = &y;
+}
+
+fn main() -> i64 {
+    keep();
+    return 0;
+}
+```
+
+```
+callbad.lap:12:11: error: cannot store &y through 'p', which comes from what 'getp' gives back, memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     12 |     p.x = &y;
+        |           ^
+callbad.lap:13:16: error: cannot store &y through the pointer that 'mk' gives back, into memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     13 |     mk().p.x = &y;
+        |                ^
+2 errors, compilation failed
+```
+
+0.45.35 compiled it. Fix: store the value, or the address of a global or of heap memory. Still allowed: through a call that gives back only its argument when that argument is in this frame, and the temporary itself. `callok.lap` prints `7`:
+
+```copihue
+struct T { x: *i64, k: i64 }
+struct S { p: *T, n: i64 }
+
+fn wrap(p: *T) -> S { return S { p: p, n: 0 }; }
+
+fn main() -> i64 {
+    let y: i64 = 7;
+    let t: T;
+    wrap(&t).p.x = &y;
+    print_int(*t.x);
+    println("");
+    return 0;
+}
+```
+
+Refused although safe, as since 0.45.35: a function that gives back a local copy of its argument (`let s: S; s.p = p; return s;`) used to store into this frame; build the value in the `return` (`return S { p: p, n: 0 };`), as `wrap` does. Measured (`build/s56/mkcall.sh`): the 7 forms and the 2 locals above compiled with 0.45.35; now they are errors, and the safe ones compile with the same `-S`. The 29 probes of 0.45.35 and the 285 of the earlier rounds give the same results. No program of this repository changes; one test changes: `tests/errors/memfix_frame_unknown_int.lap` gets the error at `*pn = &t as i64` too (pn comes from a call whose summary says it may give back something that is not its argument). Tests: `tests/errors/memfix_frame_call_value.lap` (8 forms), `tests/lang/frame_call_struct_ok.lap`.
+
+### Naked parameters: a signed one in `bits 16`, and a pointer one in 64-bit code (0.45.36)
+
+A naked parameter is the register that holds it. In `bits 16` that register has 16 bits (`ax`, `cx`, `dx`, `si`), and the call passes the argument at that width, already extended to it. An `i16` or `i8` parameter was read with `movzx eax, ax`, so -1 was 65535 and `v < 0` was false. Since 0.45.36 a signed type that fits the register is read with `movsx`. With `b16param.lap`, compiled with `--freestanding`:
+
+```copihue
+let level: i32;
+
+bits 16 naked fn set_level(v: i16) {
+    level = v;
+}
+```
+
+`set_level` is `movsx eax, ax`, `mov dword [level], eax`, the sign of the slot's high half, `ret` (0.45.35: `movzx eax, ax`). A type wider than the register (`i32` or `i64` in `bits 16`, `i64` in `bits 32`) is the register as the call passes it, zero-extended in `bits 16`: its value keeps the register's low bits, as `tests/boot/call16.lap` and the other kernels of the repository use `i64` there.
+
+In 64-bit code a naked pointer parameter used to store or read through it (`*p = v`, `p[1] = v`, `p.f = v`, `p.arr[1] = v`, `p.f`, `&p.f`) was loaded from `[rbp0]`, a slot that does not exist, and nasm refused the program (`symbol 'rbp0' not defined`, which the compiler reported as a bug of its own). Since 0.45.36 it is the register. `nakedok.lap` prints `7`:
+
+```copihue
+let zone: [u8; 4];
+
+naked fn put(v: u8, p: *u8) {
+    p[1] = v;
+}
+
+fn main() -> i64 {
+    put(7, &zone[0]);
+    print_int(zone[1]);
+    println("");
+    return 0;
+}
+```
+
+Measured: 16 probes of each integer type as a `bits 16` and a `bits 32` parameter (`build/s56/mkparam.sh`); 9 loads of `[rbp0]` in 10 naked functions (`build/s56/m/naked64.lap`), now none. In QEMU `tests/memfix/kernel_naked_param.lap` stores and reads through the pointer parameter of naked functions (`MEMOK`; 0.45.35 did not assemble it). Tests: that kernel, `tests/freestanding/bits16_param.lap`.
+
+### Messages (0.45.36)
+
+- The position of an error about the place of a store into an element, a field or a name is the start of the place, as for `*x = t` (before, the `=`): `posbad.lap:6:5: error: cannot assign i64 to 'a[i]' of type P; ...` for `    a[i] = 5;` (0.45.35: `6:10`). 30 messages of 9 `.err` files move to that column.
+- `bits 16`/`bits 32`: `cannot store a u64 in bits 32: a register holds 4 bytes here; use a 32-bit type, or store it in a 64-bit function`, `cannot read a u64 in bits 32: ...; ... read it in a 64-bit function`, `an element at a variable index is not available in bits 32; use a constant index, or write the element with asm`, `'v' is in eax, which this store overwrites with the address before it reads the value; copy it to a local first: let t = v;` (and for the register by name, `this store writes the address into eax before it reads eax; copy eax to a local first: let t = eax;`).
+- The frame check: `cannot store &y through 'p', which comes from what 'getp' gives back, memory outside this frame, which outlives the function: ...`.
+- A store `*e = v` through a typed pointer checks the value against the pointee: `expected u8, found integer literal 300`.
+
+Not done in 0.45.36: a naked parameter wider than its register (`i32` in `bits 16`) keeps only the register's bits, as the repository's kernels use `i64` there; making it an error would refuse them (a decision for later). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, and the order of the assignments of a returned local (no program needs them); and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 
@@ -3758,9 +3992,9 @@ The field alone is not a value: `h.ps` read in a `let`, as an argument, in a `re
 fieldp_bad.lap:7:21: error: 'h.ps' is an array of 3 elements; write 'h.ps[0]' for the first one or '&h.ps[0]' for its address
       7 |     let p: *i64 = h.ps;
         |                     ^
-fieldp_bad.lap:8:10: error: 'h.ps' is an array of 3 elements; assign its elements, as in 'h.ps[0] = ...'
+fieldp_bad.lap:8:5: error: 'h.ps' is an array of 3 elements; assign its elements, as in 'h.ps[0] = ...'
       8 |     h.ps = &x;
-        |          ^
+        |     ^
 2 errors, compilation failed
 ```
 

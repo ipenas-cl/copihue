@@ -1,0 +1,25 @@
+tests/errors/memfix_frame_call_value.lap:22:16: error: cannot store &y through the pointer that 'mk' gives back, into memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     22 |     mk().p.x = &y;
+        |                ^
+tests/errors/memfix_frame_call_value.lap:23:15: error: cannot store &y through the pointer that 'mk' gives back, into memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     23 |     *mk().q = &y;
+        |               ^
+tests/errors/memfix_frame_call_value.lap:24:17: error: cannot store &y through the pointer that 'mk' gives back, into memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     24 |     mk().q[0] = &y;
+        |                 ^
+tests/errors/memfix_frame_call_value.lap:25:19: error: cannot store &y through the pointer that 'mkw' gives back, into memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     25 |     mkw().s.p.x = &y;
+        |                   ^
+tests/errors/memfix_frame_call_value.lap:26:20: error: cannot store &y through the pointer that 'mkp' gives back, into memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     26 |     mkp(out).p.x = &y;
+        |                    ^
+tests/errors/memfix_frame_call_value.lap:27:18: error: cannot pass &y to 'keep', which stores its parameter 'v' through its parameter 't', so it would be stored through the pointer that 'mk' gives back, into memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
+     27 |     keep(mk().p, &y);
+        |                  ^
+tests/errors/memfix_frame_call_value.lap:33:11: error: cannot store &y through 'p', which comes from what 'getp' gives back, memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     33 |     p.x = &y;
+        |           ^
+tests/errors/memfix_frame_call_value.lap:35:13: error: cannot store &y through 's', which comes from what 'mk' gives back, memory outside this frame, which outlives the function: 'y' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+     35 |     s.p.x = &y;
+        |             ^
+8 errors, compilation failed
