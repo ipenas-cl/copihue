@@ -1,0 +1,34 @@
+// -, ! and ~ apply to a postfix expression: an index, a field, a call, a dereference (0.45.41, finding
+// 152). `-p[1]` is -(p[1]) and `-q.f` is -(q.f). Before, the operator took only the name, so these
+// were (-p)[1] and (-q).f and were refused: `cannot index this expression: the expression has type
+// i64, not a pointer`, `this expression has type i64, which has no field 'f'`.
+struct P {
+    a: i64,
+    f: i64,
+}
+
+fn seven() -> i64 {
+    return 7;
+}
+
+fn main() -> i64 {
+    let arr: [i64; 3] = [1, 2, 7];
+    let p: *i64 = &arr[0];
+    let s: P = P { a: 4, f: 5 };
+    let q: *P = &s;
+    print_int(-p[1]);
+    println("");
+    print_int(~p[1]);
+    println("");
+    print_int(-arr[2] / 4);
+    println("");
+    print_int(-q.f);
+    println("");
+    print_int(!p[1]);
+    println("");
+    print_int(-*p);
+    println("");
+    print_int(-seven());
+    println("");
+    return 0;
+}

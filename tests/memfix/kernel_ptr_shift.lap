@@ -1,0 +1,126 @@
+// Flat kernel at 0x8000 for QEMU (0.45.41), with and without --checked: >> of a pointer shifts in
+// zeros (finding 148), in 64-bit code with an address of 2^63 or more (by a constant and by a
+// variable, in a function that takes the pointer) and in bits 32 with one of 2^31 or more, where / and
+// % of a pointer are the unsigned division too. 0.45.40 used sar (and in bits 32 idiv): the upper-half
+// address shifted in ones, `hp / 16` was a negative number and `hp % 4096` of an address that is not a
+// multiple was negative. _start calls the bits 32 functions before long mode and kmain checks what
+// they stored. No address here is dereferenced. COM1 says MEMOK, or FAIL and the number of the first
+// check that failed.
+
+let bad: i64 = 0;
+let hp32: *u8;
+let o1: u32;
+let o2: u32;
+let o3: u32;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn top_nibble(p: *u8) -> u64 {
+    return (p >> 60) as u64;
+}
+
+bits 32 naked fn shift32() {
+    o1 = (hp32 >> 28) as u32;
+}
+
+bits 32 naked fn div32() {
+    o2 = (hp32 / 16) as u32;
+}
+
+bits 32 naked fn rem32() {
+    o3 = (hp32 % 4096) as u32;
+}
+
+fn kmain() -> i64 {
+    let hp: *u8 = 0xFFFF800000001004 as *u8;
+    let k: i64 = 63;
+    check(1, ((hp >> 60) as u64) == 15);
+    check(2, top_nibble(hp) == 15);
+    check(3, ((hp >> k) as u64) == 1);
+    check(4, o1 == 9);
+    check(5, o2 == 0x09000100);
+    check(6, o3 == 4);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    hp32 = 0x90001004 as *u8;
+    shift32();
+    div32();
+    rem32();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

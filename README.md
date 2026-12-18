@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.40** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.41** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -81,6 +81,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.38): in `bits 16`/`bits 32` the first parameter of a naked function lives in `ax`/`eax`, and a read after code that overwrote it read that code's value (`*p = 90; o = *p;` read the address 90); now it is an error that names the line and says to copy the parameter to a local. A `return;` in a naked function is the one `ret` (it zeroed `rax`). A decimal literal that does not fit in `i64`, or any literal past 64 bits, is an error (`99999999999999999999` was -1). `--boot` refuses a sector that is not one: something outside the section of `_start`, or more than 510 bytes of code (below).
 - Values that were wrong in silence (0.45.39): a `u64` is unsigned in `>>`, `/`, `%` and `<`/`>` (it used the signed instructions: `(-1 as u64) >> 60` was -1, `/ 2` was 0). In a naked function, reading the accumulator by name (`rax`, `eax`, `ax`, `al`, `ah`) or a bare `syscall()` after code that overwrote it is an error that names the line (`rax = 24; if (n == 0) {...} rax = rax + 1;` gave `n + 1`). A field of a struct literal and an element of a local array literal take only a value that fits (`P { a: 300 }` with `a: u8` stored 44). A shift by a constant count outside 0..63 is an error (`1 << 64` was 1 at run time and 0 as a `const`), and `9223372036854775808` without a minus sign too. A `u64` takes `0xFFFFFFFFFFFFFFFF` (below).
 - Values that were wrong in silence (0.45.40): an ordered comparison with a pointer is unsigned (`p < q` used the signed jumps, so an address of 2^63 or more, in a higher-half kernel, was below a low one). An operation on a literal of 2^63 or more is a `u64` operation, also between two literals and in a constant (`0xFFFFFFFFFFFFFFFF / 3` was 0, `1 < 0xFFFFFFFFFFFFFFFF` false). A `u64` or a pointer with a signed value that can be negative under `/`, `%` or `<`/`>` is an error that says which conversion to write (the unsigned instruction read -3 as 2^64 - 3). In a naked loop, a read of the accumulator after the same turn put a new value there is no longer refused. Messages say what to write for a literal out of range, a wider integer, `push`/`pop` of a register of another mode, and `x >>= 1` (not an operator).
+- Values that were wrong in silence (0.45.41): `-x` and `~x` of a `u64` are a `u64` (they were an `i64`, so `(-x) >> 60` of 2^63 was -8). `>>` of a pointer is unsigned, and in `bits 16`/`bits 32` so are `/` and `%` of one (`p >> 60` of an upper-half address was -1). `div_raw` and `rem_raw` divide as `/` and `%` do (they were `idiv` for a `u64`). Hosted `-O2` no longer compares two `u64` or two pointers with signed jumps in the early return of `if (a < b) { return a; }`, and no longer folds or shortens a loop whose `u64` comparison is unsigned. `-p[1]` is `-(p[1])` (it was refused as `(-p)[1]`), and a message writes a call with its arguments (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -1009,7 +1010,7 @@ fn main() -> i64 {
 fcall.lap:15:10: error: cannot pass &t to 'keep', which keeps its parameter 'p' after it returns (in a global or through one, or by passing it to a function that does): 't' lives in this function's frame, which is gone after the return; pass the address of a global or of heap memory, or make 'keep' copy the value instead of the pointer
      15 |     keep(&t);
         |          ^
-fcall.lap:21:12: error: cannot return same(...): it comes from &a[0] (line 20), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn give(out: *i64)) and fill it
+fcall.lap:21:12: error: cannot return same(q + 8): it comes from &a[0] (line 20), and 'a' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn give(out: *i64)) and fill it
      21 |     return same(q + 8);
         |            ^
 fcall.lap:27:14: error: cannot store &t through 'o', which comes from the parameter 'out', whose memory the caller keeps: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
@@ -1508,10 +1509,10 @@ fn main() -> i64 {
 `freads.lap` keeps `first(&q)` in a global, returns `first(pq)`, and reads `*pp` with `let pp: **i64 = (&q as i64 * 1) as **i64;`, a pointer whose origin is not followed:
 
 ```
-freads.lap:10:10: error: cannot store first(...) in the global 'gp', which outlives the function: it comes from &t (line 9), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
+freads.lap:10:10: error: cannot store first(&q) in the global 'gp', which outlives the function: it comes from &t (line 9), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      10 |     gp = first(&q);
         |          ^
-freads.lap:17:12: error: cannot return first(...): it comes from &t (line 15), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn returned(out: *i64)) and fill it
+freads.lap:17:12: error: cannot return first(pq): it comes from &t (line 15), and 't' lives in this function's frame, which is gone after the return; return the value instead (declare the function '-> i64'), or take a pointer from the caller (fn returned(out: *i64)) and fill it
      17 |     return first(pq);
         |            ^
 freads.lap:24:10: error: cannot store *pp in the global 'gp', which outlives the function: it comes from &t (line 22), and 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
@@ -4204,6 +4205,168 @@ It prints `15` (the function runs in QEMU; 0.45.39 refused the read of `rax` on 
 - New: the error of a `u64` or a pointer with a signed value, above. Nine `.err` files change their message lines: `ginit_range`, `literal_range`, `memfix_lit_arith_over`, `memfix_literal_fit`, `memfix_literal_u64`, `memfix_store_width`, `narrow_assign`, `store_range`, `push_bits`.
 
 Not done in 0.45.40: a naked parameter wider than its register (above, a design decision). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
+
+### `-x` and `~x` of a `u64` are a `u64` (0.45.41)
+
+`-x` and `~x` of a `u64` were typed as an `i64`, so a shift, a division, a remainder or an ordered comparison of the result was the signed one: with `x = 0x8000000000000000`, `(-x) >> 60` was -8 and `(-x) / 2` negative; with `z = 0`, `(~z) >> 60` was -1 (finding 147). The same with `-(0x8000000000000000)` (a literal of 2^63 or more in parentheses) and in a `const` (`~(0 as u64)`, `-(0x8000000000000000)`). Measured with 0.45.40 in QEMU: 9 of 33 and 12 of 14 probes wrong, with no message. Since 0.45.41 the result has the operand's type, as `0 - x` does: the negation wraps and the operation after it is unsigned. `-0x8000000000000000` without parentheses is still the smallest `i64`, as `-9223372036854775808` is. `negok.lap`:
+
+```copihue
+fn main() -> i64 {
+    let x: u64 = 0x8000000000000000;
+    let z: u64 = 0;
+    print_int(((-x) >> 60) as i64);
+    println("");
+    print_int(((~z) >> 60) as i64);
+    println("");
+    return 0;
+}
+```
+
+It prints `8` and `15`, each on its line (0.45.40: `-8` and `-1`; the same expressions run in QEMU). What can break: `-x` of a `u64` with a signed value that can be negative under `/`, `%` or `<` is now the error of 0.45.40 for a `u64`. `negbad.lap`:
+
+```copihue
+fn main() -> i64 {
+    let x: u64 = 1;
+    let k: i64 = -3;
+    if (-x < k) { print_int(1); } else { print_int(0); }
+    println("");
+    return 0;
+}
+```
+
+```
+negbad.lap:4:14: error: '-x < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write '-x < (k as u64)' if k is never negative, or '(-x as i64) < k' if -x is below 2^63
+      4 |     if (-x < k) { print_int(1); } else { print_int(0); }
+        |              ^
+1 error, compilation failed
+```
+
+0.45.40 compiled it as a signed comparison (-1 < -3) and printed `0`. Fix: the conversion meant; `if (-(x as i64) < k)` compares -1 with -3 and prints `0`, and `-x < (k as u64)` compares 2^64 - 1 with 2^64 - 3 and prints `0` too. No program of this repository changes. Tests: `tests/lang/u64_unary.lap`, `tests/memfix/kernel_u64_unary.lap` (QEMU; 0.45.40 does not compile it).
+
+### `>>` of a pointer is unsigned; in `bits 16`/`bits 32` also `/` and `%` (0.45.41)
+
+The probes of `bits 32` with a `u32` of 2^31 or more in `/`, `%`, `>>` and the comparisons (55 forms in QEMU: global, local, parameter, field, element, `*p`, compound assignments, loops, calls), and of `bits 16` (16 forms, with pointers whose bit 15 is set), are right with 0.45.40 and with 0.45.41. Wrong in silence were the forms with a pointer: in `bits 32`, `hp >> 28` of `0x90001004` was `sar` and `hp / 16`, `hp % 4096` were `idiv`; in 64-bit code `p >> 60` of an upper-half address was `sar` (-1, not 15) (finding 148). Since 0.45.41 `>>` is `shr` when its left operand is a pointer, a `u64` or (in `bits 16`/`bits 32`) a `u32`, and `/` and `%` in `bits 16`/`bits 32` decide as in 64-bit code (`div` with a pointer or a `u32`). `ptrshift.lap`:
+
+```copihue
+fn main() -> i64 {
+    let p: *u8 = 0xFFFF800000001004 as *u8;
+    print_int((p >> 60) as i64);
+    println("");
+    return 0;
+}
+```
+
+It prints `15` (in QEMU; 0.45.40 gave `-1`). A pointer with a signed value that can be negative under `/` or `%` is the error of 0.45.40. `ptrdivbad.lap`:
+
+```copihue
+fn main() -> i64 {
+    let p: *u8 = 0x90001004 as *u8;
+    let k: i64 = 4096;
+    print_int((p % k) as i64);
+    println("");
+    return 0;
+}
+```
+
+```
+ptrdivbad.lap:4:20: error: 'p % k' mixes *u8 and i64: the remainder is unsigned and would read a negative k as k + 2^64; write 'p % (k as *u8)' if k is never negative, or '(p as i64) % k' if p is below 2^63
+      4 |     print_int((p % k) as i64);
+        |                    ^
+1 error, compilation failed
+```
+
+Fix: `p % (k as u64)` (or `(k as *u8)`, as the message says) prints `4`. No program of this repository changes. Test: `tests/memfix/kernel_ptr_shift.lap` (QEMU, 64 bits and `bits 32`; 0.45.40 `FAIL01`).
+
+### `div_raw` and `rem_raw` divide as `/` and `%` (0.45.41)
+
+REFERENCE says that `div_raw(a, b)` and `rem_raw(a, b)` use the division of `/` and `%`, but they were `idiv` in 64-bit code whatever the types, and their result an `i64`: `div_raw(x, 16)` of `x = 0xF000000000000007` was a negative number, and in `bits 32` the quotient of a `u32` of 2^31 or more compared as negative (finding 149). Since 0.45.41 they use `div` with a `u64` or a pointer (a `u32` in `bits 16`/`bits 32`), their result has the type `/` gives, and a signed value that can be negative with an unsigned one is the error of `/`. `rawok.lap`:
+
+```copihue
+fn main() -> i64 {
+    let x: u64 = 0xF000000000000007;
+    print_int((div_raw(x, 16) >> 56) as i64);
+    println("");
+    print_int(rem_raw(x, 16) as i64);
+    println("");
+    return 0;
+}
+```
+
+It prints `15` and `7`, each on its line (in QEMU; 0.45.40 gave `-1` and `-9`). `rawbad.lap`, with `let k: i64 = -3;` and `print_int(div_raw(x, k) as i64);` on line 4, gives:
+
+```
+rawbad.lap:4:15: error: 'div_raw(x, k)' mixes u64 and i64: the division is unsigned and would read a negative k as k + 2^64; write 'div_raw(x, k as u64)' if k is never negative, or 'div_raw(x as i64, k)' if x is below 2^63
+      4 |     print_int(div_raw(x, k) as i64);
+        |               ^
+1 error, compilation failed
+```
+
+Fix: the conversion meant. No program of this repository changes. Tests: `tests/memfix/kernel_raw_div.lap` (QEMU), `tests/errors/memfix_raw_div_sign.lap`, `tests/lang/u64_o2_shapes.lap`.
+
+### Hosted `-O2` keeps a `u64` and a pointer unsigned (0.45.41)
+
+The rewrites of hosted `-O2` were audited for a `u64` or a pointer compared or divided with signed instructions. Two did it in silence (findings 150 and 151). The early return of `if (a < b) { return a; }` as the first statement compares in the function's entry, before the parameters are in the symbol table, so their type was not seen and two `u64` or two pointers were `jl`/`jg` (also `higher` of `tests/memfix/kernel_ptr_order.lap`, which QEMU runs with `--flat`, where that form does not exist). The sum of a `while (i < N)` loop was folded with `i64` values, so `i = 0xFFFFFFFFFFFFFFFE` was -2 and the loop ran 5 times instead of none; the insertion and the linked walk took `j >= 0` of a `u64` as their stop at -1. Since 0.45.41 those rewrites are not used when the comparison is unsigned. `o2ok.lap`:
+
+```copihue
+fn early(a: u64, b: u64) -> u64 {
+    if (a < b) {
+        return a;
+    }
+    return b + 1;
+}
+
+fn steps() -> u64 {
+    let s: u64 = 0;
+    let i: u64 = 0xFFFFFFFFFFFFFFFE;
+    while (i < 3) {
+        s = s + 1;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() -> i64 {
+    print_int(early(0x8000000000000000, 5) as i64);
+    println("");
+    print_int(steps() as i64);
+    println("");
+    return 0;
+}
+```
+
+It prints `6` and `0`, each on its line, at `-O0` and `-O2` (the functions run in QEMU; with 0.45.40 the `-O2` assembly has `jl .Lbase_early` and `mov r12, 5`, so it would print `-9223372036854775808` and `5`). There is no error here: it is a fix of the code. It changes the `-O2` assembly of one program of this repository, `tests/memfix/kernel_ptr_order.lap` (`higher` loses its early branch with `jg`), with the same result. Test: `tests/lang/u64_o2_shapes.lap` (the suite runs it at `-O0` and `-O2` and compares).
+
+### `-p[1]` is `-(p[1])` (0.45.41)
+
+`-`, `!` and `~` took only the name after them, and an index, a field or a method call applied to the result: `-p[1]` was `(-p)[1]` and `-q.f` was `(-q).f`, refused with `cannot index this expression: the expression has type i64, not a pointer` (finding 152). Since 0.45.41 they apply to the whole postfix expression, as `&` and `*` do. `negidx.lap`:
+
+```copihue
+struct P {
+    a: i64,
+    f: i64,
+}
+
+fn main() -> i64 {
+    let arr: [i64; 3] = [1, 2, 7];
+    let p: *i64 = &arr[0];
+    let s: P = P { a: 4, f: 5 };
+    let q: *P = &s;
+    print_int(-p[1]);
+    println("");
+    print_int(-q.f);
+    println("");
+    return 0;
+}
+```
+
+It prints `-2` and `-5`, each on its line (in QEMU; 0.45.40 refused both lines). A field that does not exist is now named against its struct: `-s.g` with `s: P` gives `negstruct.lap:8:18: error: struct 'P' has no field 'g'` (0.45.40: `'s' is a struct P, not a number; write a field (s.a), &s for its address, or compare field by field`, about `-s`); fix: a field of `P`. No program of this repository had the form (it was always an error). Test: `tests/lang/unary_postfix.lap`.
+
+### Messages (0.45.41)
+
+- The text of an expression in a message writes a call with its arguments: `dropcall.lap` (`bump(&x) == 1;` on line 8) gives `dropcall.lap:8:5: error: the value of 'bump(&x) == 1' is computed and dropped; store it or test it, or write 'let _ = bump(&x) == 1;' to drop it on purpose` (before, `bump(...)`, which cannot be copied); `let _ = bump(&x) == 1;` then prints `1`. A cast to a pointer is written with its type (`&n as *volatile i64`, before `&n as i64`). A place named in a message still writes `f(...)`. Nine `.err` files change those lines: `memfix_dropped_value`, `memfix_frame_call`, `memfix_frame_field_part`, `memfix_frame_generic`, `memfix_frame_int_part`, `memfix_frame_method`, `memfix_frame_offset_any`, `memfix_frame_read`, `memfix_frame_struct_param`.
+- New: the error of `div_raw` and `rem_raw` with a signed value, above.
+
+Not done in 0.45.41: a naked parameter wider than its register (a design decision, finding 127). The three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 

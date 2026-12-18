@@ -183,6 +183,14 @@
 #    tests/memfix/kernel_acc_loop_ok.lap (0.45.40, with and without --checked) reads the accumulator
 #    in a naked loop after the same turn put a new value there, in 64 bits and in bits 32, and checks
 #    the values. 0.45.39 refused those loops.
+#    tests/memfix/kernel_u64_unary.lap (0.45.41, with and without --checked) shifts, divides and
+#    compares - and ~ of a u64 (a variable, a parameter, a literal of 2^63 and up, a const): unsigned
+#    (finding 147). 0.45.40 typed -x and ~x as an i64, so they used sar, idiv and signed jumps.
+#    tests/memfix/kernel_ptr_shift.lap (0.45.41, with and without --checked) shifts a pointer of 2^63
+#    and up, and in bits 32 shifts and divides one of 2^31 and up: unsigned (finding 148). 0.45.40
+#    used sar, and idiv in bits 32.
+#    tests/memfix/kernel_raw_div.lap (0.45.41, with and without --checked) divides a u64 with div_raw
+#    and rem_raw, and a u32 in bits 32: as / and % (finding 149). 0.45.40 used idiv for the u64.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -457,7 +465,13 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_ptr_order.lap -O0" "kernel_ptr_order.lap -O2" \
               "kernel_ptr_order.lap -O0 --checked" "kernel_ptr_order.lap -O2 --checked" \
               "kernel_acc_loop_ok.lap -O0" "kernel_acc_loop_ok.lap -O2" \
-              "kernel_acc_loop_ok.lap -O0 --checked" "kernel_acc_loop_ok.lap -O2 --checked"; do
+              "kernel_acc_loop_ok.lap -O0 --checked" "kernel_acc_loop_ok.lap -O2 --checked" \
+              "kernel_u64_unary.lap -O0" "kernel_u64_unary.lap -O2" \
+              "kernel_u64_unary.lap -O0 --checked" "kernel_u64_unary.lap -O2 --checked" \
+              "kernel_ptr_shift.lap -O0" "kernel_ptr_shift.lap -O2" \
+              "kernel_ptr_shift.lap -O0 --checked" "kernel_ptr_shift.lap -O2 --checked" \
+              "kernel_raw_div.lap -O0" "kernel_raw_div.lap -O2" \
+              "kernel_raw_div.lap -O0 --checked" "kernel_raw_div.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
