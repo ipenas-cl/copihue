@@ -2187,6 +2187,19 @@ static int at_type_start(Parser* p);
 static char* type_spec_name(TypeSpec s);
 static void error_expected_type(Parser* p);
 
+// A literal written in decimal that does not fit in i64 or in 64 bits (0.45.38, finding 135; before,
+// it wrapped with no message: 99999999999999999999 was -1, 18446744073709551615 was -1). Hex and
+// binary keep their 64 bits on purpose (0xFFFF800000001000 is an address). 9223372036854775808 is
+// accepted: `-9223372036854775808`, the smallest i64, is that literal negated.
+static void check_literal_range(Tok t, const char* digits, int range_error, unsigned long long u) {
+    int decimal = digits[0] >= '1' && digits[0] <= '9';
+    if (range_error)
+        diag_error(t.line, t.col, "integer literal %.*s does not fit in 64 bits", t.len, t.s);
+    else if (decimal && u > 9223372036854775808ULL)
+        diag_error(t.line, t.col, "integer literal %.*s does not fit in i64 (at most 9223372036854775807); "
+                   "write its 64 bits in hex: 0x%llX", t.len, t.s, u);
+}
+
 // Turn 42, 1_000, 0xFF, 0b1010, 'A', '\n' into a decimal string
 char* number_literal_to_decimal(Tok t) {
     char buf[64];
@@ -2200,13 +2213,17 @@ char* number_literal_to_decimal(Tok t) {
             }
         } else v = (unsigned char)c;
     } else {
-        char digits[64]; int k = 0;
-        for (int i = 0; i < t.len && k < 63; i++) if (t.s[i] != '_') digits[k++] = t.s[i];
+        char digits[80]; int k = 0;
+        for (int i = 0; i < t.len && k < 79; i++) if (t.s[i] != '_') digits[k++] = t.s[i];
         digits[k] = 0;
+        unsigned long long u;
+        errno = 0;
         if (k > 2 && digits[0] == '0' && (digits[1] == 'b' || digits[1] == 'B'))
-            v = (long long)strtoull(digits + 2, NULL, 2);
+            u = strtoull(digits + 2, NULL, 2);
         else
-            v = (long long)strtoull(digits, NULL, 0);
+            u = strtoull(digits, NULL, 0);
+        check_literal_range(t, digits, errno == ERANGE || k == 79, u);
+        v = (long long)u;
     }
     snprintf(buf, sizeof(buf), "%lld", v);
     return strdup(buf);
