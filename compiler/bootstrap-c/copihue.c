@@ -626,7 +626,8 @@ typedef struct AstNode {
                             // arguments, the second without)
 #define AF_TEXT    67108864 // an array literal made of the bytes of a string (text_as_array_literal)
 #define AF_WIDE_LIT 134217728 // a literal written as 2^63 or more (0x8000000000000000 and up): its
-                              // value is those 64 bits, so it fits a u64 (finding 136)
+                              // value is those 64 bits, so it fits a u64 (finding 136); also the
+                              // folded arithmetic on one, a u64 too (0.45.40)
 
 // Symbol table
 typedef struct {
@@ -2114,20 +2115,40 @@ int can_fold_constants(AstNode* left, AstNode* right) {
     return (left->type == AST_NUMBER && right->type == AST_NUMBER);
 }
 
-static int const_binop(const char* o, long long a, long long b, long long* out);
+static int const_binop(const char* o, long long a, long long b, int uns, long long* out);
+static int op_is_test(const char* o);
+
+// A number node whose value is 2^63 or more as a u64: written so (AF_WIDE_LIT), its i64 value is
+// negative. Only a u64 holds it, so an operation on it is a u64 one.
+static int num_is_u64(AstNode* n) {
+    return (n->flags & AF_WIDE_LIT) && atoll(n->value) < 0;
+}
+
+// A u64 operation (uns) whose result v only a u64 holds: arithmetic of 2^63 or more, a literal like
+// one written so (AF_WIDE_LIT, VTy.lit 2).
+static int u64_result(int uns, const char* op, long long v) {
+    return uns && !op_is_test(op) && v < 0;
+}
 
 // Fold binary operation at compile time, with the arithmetic of every constant
-// (const_binop). A division by zero is left for run time.
+// (const_binop). A division by zero is left for run time. With a literal of 2^63 or more the
+// operation is a u64 one (0.45.40).
 AstNode* fold_binary_op(AstNode* left, AstNode* right, char* op) {
-    long long result;
+    long long a, b, result;
+    int ua, ub;
     if (!can_fold_constants(left, right)) return NULL;
-    if (const_binop(op, atoll(left->value), atoll(right->value), &result) != 1) return NULL;
+    a = atoll(left->value);
+    b = atoll(right->value);
+    ua = num_is_u64(left);
+    ub = num_is_u64(right);
+    if (const_binop(op, a, b, ua || ub, &result) != 1) return NULL;
 
     AstNode* folded = ast_new(AST_NUMBER);
     char buf[32];
     snprintf(buf, sizeof(buf), "%lld", result);
     folded->value = strdup(buf);
     folded->flags |= AF_FOLDED;
+    if (u64_result(ua || ub, op, result)) folded->flags |= AF_WIDE_LIT;
     // The expression as written, for a message that quotes it (0.45.19; before, `x + 5` for `x + (2 + 3)`).
     folded->folded_from = ast_new(AST_BINOP);
     folded->folded_from->op = strdup(op);
@@ -2454,9 +2475,19 @@ static void const_clash(Tok name, int local) {
     free(s);
 }
 
+// A comparison or a logical operator: its value is 0 or 1, not a number of its operands' type.
+static int op_is_test(const char* o) {
+    static const char* const tests[] = {"==", "!=", "<", "<=", ">", ">=", "&&", "||"};
+    for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)
+        if (!strcmp(o, tests[i])) return 1;
+    return 0;
+}
+
 // One binary operator on two folded values. 1 = done, 0 = not an operator we fold,
-// -1 = division by zero.
-static int const_binop(const char* o, long long a, long long b, long long* out) {
+// -1 = division by zero. uns: an operand is a u64 (a literal of 2^63 or more, AF_WIDE_LIT), so
+// /, %, >> and the ordered comparisons are unsigned, as at run time (0.45.40; before, the literal
+// was its negative i64 here: 0xFFFFFFFFFFFFFFFF / 3 was 0 and 1 < 0xFFFFFFFFFFFFFFFF false).
+static int const_binop(const char* o, long long a, long long b, int uns, long long* out) {
     unsigned long long ua = (unsigned long long)a;
     unsigned long long ub = (unsigned long long)b;
     if (!strcmp(o, "+")) { *out = (long long)(ua + ub); return 1; }
@@ -2464,6 +2495,7 @@ static int const_binop(const char* o, long long a, long long b, long long* out) 
     if (!strcmp(o, "*")) { *out = (long long)(ua * ub); return 1; }
     if (!strcmp(o, "/") || !strcmp(o, "%")) {
         if (b == 0) return -1;
+        if (uns) { *out = (long long)(o[0] == '/' ? ua / ub : ua % ub); return 1; }
         if (a == LLONG_MIN && b == -1) { *out = o[0] == '/' ? a : 0; return 1; }
         *out = o[0] == '/' ? a / b : a % b;
         return 1;
@@ -2472,16 +2504,16 @@ static int const_binop(const char* o, long long a, long long b, long long* out) 
     // 0..63 gave 0 or -1 here and the masked shift at run time). A constant count out of range is an
     // error where the shift is parsed (refuse_shift_count).
     if (!strcmp(o, "<<")) { *out = (long long)(ua << (ub & 63)); return 1; }
-    if (!strcmp(o, ">>")) { *out = a >> (ub & 63); return 1; }
+    if (!strcmp(o, ">>")) { *out = uns ? (long long)(ua >> (ub & 63)) : a >> (ub & 63); return 1; }
     if (!strcmp(o, "&")) { *out = a & b; return 1; }
     if (!strcmp(o, "|")) { *out = a | b; return 1; }
     if (!strcmp(o, "^")) { *out = a ^ b; return 1; }
     if (!strcmp(o, "==")) { *out = a == b; return 1; }
     if (!strcmp(o, "!=")) { *out = a != b; return 1; }
-    if (!strcmp(o, "<")) { *out = a < b; return 1; }
-    if (!strcmp(o, "<=")) { *out = a <= b; return 1; }
-    if (!strcmp(o, ">")) { *out = a > b; return 1; }
-    if (!strcmp(o, ">=")) { *out = a >= b; return 1; }
+    if (!strcmp(o, "<")) { *out = uns ? ua < ub : a < b; return 1; }
+    if (!strcmp(o, "<=")) { *out = uns ? ua <= ub : a <= b; return 1; }
+    if (!strcmp(o, ">")) { *out = uns ? ua > ub : a > b; return 1; }
+    if (!strcmp(o, ">=")) { *out = uns ? ua >= ub : a >= b; return 1; }
     if (!strcmp(o, "&&")) { *out = a && b; return 1; }
     if (!strcmp(o, "||")) { *out = a || b; return 1; }
     return 0;
@@ -2917,16 +2949,28 @@ static int const_size_call(AstNode* n, long long* out, AstNode** stop) {
     return 1;
 }
 
+// The constant expression n has the type u64: a literal of 2^63 or more (AF_WIDE_LIT; a use of a
+// constant is its number, const_use), arithmetic on one, or a cast to u64. With a value of 2^63 or
+// more (a negative i64) only a u64 holds it.
+static int const_typed_u64(AstNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_NUMBER) return (n->flags & AF_WIDE_LIT) != 0;
+    if (n->type == AST_BINOP && n->child_count == 2)
+        return const_typed_u64(n->children[0]) || const_typed_u64(n->children[1]);
+    return n->type == AST_CAST && !(n->is_pointer & 1) && n->value && !strcmp(n->value, "u64");
+}
+
 // The one evaluator of constant expressions (0.45.11): the value of a const, an
 // array length and the initializer of a global. Integer literals, consts, the
 // operators, casts (to an integer: cut and sign-extended as at run time; to a
-// pointer: the same number), sizeof and offsetof.
+// pointer: the same number), sizeof and offsetof. An operand only a u64 holds makes the
+// operation a u64 one (0.45.40).
 // 1 = constant (value in *out), 0 = not a constant expression (*stop is the part
 // that is not), -1 = division by zero, CONST_USES_BAD = it uses something whose
 // own error is already reported.
 static int const_eval(AstNode* n, long long* out, AstNode** stop) {
     long long a, b;
-    int r, bits = 64, sg = 1;
+    int r, bits = 64, sg = 1, ua, ub;
     if (!n) return 0;
     if (n->flags & AF_BAD) return CONST_USES_BAD;
     switch (n->type) {
@@ -2945,7 +2989,9 @@ static int const_eval(AstNode* n, long long* out, AstNode** stop) {
         if (!n->op || n->child_count != 2) break;
         if ((r = const_eval(n->children[0], &a, stop)) != 1) return r;
         if ((r = const_eval(n->children[1], &b, stop)) != 1) return r;
-        if ((r = const_binop(n->op, a, b, out)) != 0) return r;
+        ua = a < 0 && const_typed_u64(n->children[0]);
+        ub = b < 0 && const_typed_u64(n->children[1]);
+        if ((r = const_binop(n->op, a, b, ua || ub, out)) != 0) return r;
         break;
     case AST_CAST:
         if (n->child_count != 1) break;
@@ -3125,7 +3171,7 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     snprintf(nb, sizeof nb, "%lld", cd->val);
     n->value = strdup(nb);
     if (cd->state != CONST_OK) n->flags |= AF_BAD;
-    if (cd->expr && cd->expr->type == AST_NUMBER) n->flags |= cd->expr->flags & AF_WIDE_LIT;
+    if (cd->val < 0 && const_typed_u64(cd->expr)) n->flags |= AF_WIDE_LIT;
     return n;
 }
 
@@ -8169,7 +8215,8 @@ static VTy ty_int_result(VTy L, VTy R, int shift) {
     int bits, sg;
     if (shift) {
         if (L.kind == VK_INT && !L.lit && L.bits < 64) return ty_named_int(L.bits, L.sg);
-        return ty_is_u64(L) ? L : ty_i64();
+        if (ty_is_u64(L)) return L.lit ? ty_named_int(64, 0) : L;
+        return ty_i64();
     }
     if (L.kind != VK_INT || R.kind != VK_INT) return ty_i64();
     if (L.lit && !R.lit && lit_value_fits(R.bits, R.sg, L)) {
@@ -8181,7 +8228,7 @@ static VTy ty_int_result(VTy L, VTy R, int shift) {
         R.sg = L.sg;
         R.lit = 0;
     }
-    if (L.lit || R.lit) return ty_i64();
+    if (L.lit || R.lit) return ty_is_u64(L) || ty_is_u64(R) ? ty_named_int(64, 0) : ty_i64();
     bits = L.bits > R.bits ? L.bits : R.bits;
     sg = (L.sg && R.sg) ? 1 : 0;
     // A 64-bit result is i64, or u64 when an operand is a u64 (0.45.39, finding 140: so `(x + 1) >> 60`
@@ -8220,10 +8267,16 @@ static VTy ty_binop(Codegen* cg, AstNode* n) {
         return ty_unk();
     // Two integer literals make the literal of their value, computed as every constant is
     // (const_binop, also the -O1 folder's). The type does not depend on the level: before 0.45.16
-    // `0 - 3` was an i64 at -O0 and the literal -3 once -O1 had folded it.
+    // `0 - 3` was an i64 at -O0 and the literal -3 once -O1 had folded it. With a literal only a u64
+    // holds, the u64 operation (fold_binary_op).
     if (L.kind == VK_INT && L.lit && R.kind == VK_INT && R.lit && n->op) {
+        int uns = ty_is_u64(L) || ty_is_u64(R);
         long long v;
-        if (const_binop(n->op, L.litv, R.litv, &v) == 1) return ty_lit(v);
+        if (const_binop(n->op, L.litv, R.litv, uns, &v) == 1) {
+            VTy t = ty_lit(v);
+            if (u64_result(uns, n->op, v)) t.lit = 2;
+            return t;
+        }
     }
     if ((plus || minus) && (L.kind == VK_PTR || L.kind == VK_ADDR) && R.kind == VK_INT) {
         if (L.kind == VK_ADDR) return ty_addr();
@@ -8620,9 +8673,11 @@ static VTy match_result_ty(Codegen* cg, AstNode* n) {
     return have ? acc : ty_unk();
 }
 
-// A u64 value: not a literal, which adopts the other operand's type.
+// A u64 value: not a literal, which adopts the other operand's type, unless only a u64 holds it (2^63
+// or more, VTy.lit 2 with a negative i64 value; 0.45.40: before, 0xFFFFFFFFFFFFFFFF / 3 was 0).
 static int ty_is_u64(VTy t) {
-    return t.kind == VK_INT && t.bits == 64 && !t.sg && !t.lit;
+    if (t.kind != VK_INT) return 0;
+    return t.lit ? t.lit == 2 && t.litv < 0 : t.bits == 64 && !t.sg;
 }
 
 // The comparison, / or % n is unsigned. One with a pointer operand: an address is unsigned
@@ -30446,9 +30501,15 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
     }
     is_int = !(ptr_bits & 1) && tname && int_name(tname, &bits, &sg);
     if (e->type == AST_NUMBER && !(e->flags & AF_FOLDED)) {
-        if (is_int && slot != &gvar->children[0] &&
-            !lit_fits(bits, sg, atoll(e->value ? e->value : "0")))
-            diag_error(line, col, "expected %s, found integer literal %s", tname, e->value);
+        // A literal of 2^63 or more is a u64 here too (0.45.40; before, [0xFFFFFFFFFFFFFFFF] in a
+        // global [u64; N] was `expected u64, found integer literal -1`).
+        VTy lit = ty_lit(atoll(e->value ? e->value : "0"));
+        if (e->flags & AF_WIDE_LIT) lit.lit = 2;
+        if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit)) {
+            char spelled[32];
+            lit_spelling(lit, spelled, sizeof spelled);
+            diag_error(line, col, "expected %s, found integer literal %s", tname, spelled);
+        }
         return 0;
     }
     if (e->type == AST_UNARY && is_numeral(e, &v) && !(e->children[0]->flags & AF_FOLDED)) {
