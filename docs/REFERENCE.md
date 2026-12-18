@@ -631,10 +631,10 @@ built_bad.lap:6:9: error: cannot initialize 'a' of type i64 with Point; i64 is n
 built_bad.lap:7:9: error: cannot initialize 'q' of type *Point with Point; take the address of a literal: let q: *Point = &Point { ... };
       7 |     let q: *Point = Point { x: 3, y: 4 };
         |         ^
-built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(...);) and take its address: let r: *Point = &t;
+built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(5);) and take its address: let r: *Point = &t;
       8 |     let r: *Point = make(5);
         |         ^
-built_bad.lap:10:5: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(...);) and use one of its fields: t.x
+built_bad.lap:10:5: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(6);) and use one of its fields: t.x
      10 |     n = make(6);
         |     ^
 4 errors, compilation failed
@@ -1554,7 +1554,7 @@ print_int(gx);
 println("");
 ```
 
-`gp = idb(s).p` with `fn idb(s: S) -> S { return s; }` and `s.p = &t` is `cannot store idb(...).p in the global 'gp', which outlives the function: it comes from &t (line 17, stored in an element or a field of 's'), ...`; with `fn mki(x: *i64) -> S { return S { p: 0, v: x as i64 }; }`, `let r: S = mki(&t); gx = r.v;` is `cannot store r.v in the global 'gx', which outlives the function: it comes from &t (line 23), ...`. Fix: as for any store of a frame address. Measured with 0.45.22: 11 forms compiled. Tests: `tests/errors/memfix_frame_call_part.lap` (11 forms).
+`gp = idb(s).p` with `fn idb(s: S) -> S { return s; }` and `s.p = &t` is `cannot store idb(s).p in the global 'gp', which outlives the function: it comes from &t (line 17, stored in an element or a field of 's'), ...`; with `fn mki(x: *i64) -> S { return S { p: 0, v: x as i64 }; }`, `let r: S = mki(&t); gx = r.v;` is `cannot store r.v in the global 'gx', which outlives the function: it comes from &t (line 23), ...`. Fix: as for any store of a frame address. Measured with 0.45.22: 11 forms compiled. Tests: `tests/errors/memfix_frame_call_part.lap` (11 forms).
 
 **A value read through `&P { ... }`, and an integer set through a pointer not followed (0.45.23).** A pointer to `&P { ... }` reads, and stores into, what the literal's fields hold, its integer fields apart (0.45.22 treated it as a pointer whose origin is not followed). A store through a pointer whose origin is not followed reaches every local whose address is taken, also an integer or an array of integers (0.45.22 left those out). This prints `6` and then `9`, each on its line, with `fn opaque(p: *i64) -> *i64 { return (p as i64 * 1) as *i64; }`:
 
@@ -3292,7 +3292,7 @@ sscalar.lap:7:11: error: cannot compare structs with '=='; compare the fields (a
 2 errors, compilation failed
 ```
 
-`*q` is spelled `q.x` and `q` in the message. A call has no address, so since 0.45.29 its message offers a local instead (with `fn mk(a: i64) -> P`, `let n: i64 = mk(3) + 1;` is `'mk(...)' is a struct P, not a number; write a field (mk(...).x), or keep it in a local (let t: P = mk(...);) to take &t or compare field by field`; 0.45.28 offered `&mk(...) for its address`). Before 0.45.17 both compiled: `n` held the address of `a` (a global struct gave its first 8 bytes), and `a == b` compared the two addresses, so two locals were never equal whatever their fields held (rule R2 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md)). Fix: a field, `&a` where the address is meant, or a function that compares the fields (`same` above). `&a == &b` compares addresses on purpose. A destination struct given `a + b` keeps its own message (`... with a + b on struct P; a struct has no '+'; ...`). A use of `u` after a refused `let u = s` (no type) does not report again. Measured with 0.45.16: 27 of 29 forms compiled (`return p` from a function of another type was already an error). No program of this repository used a struct as a number. Tests: `tests/errors/memfix_struct_scalar.lap`, `memfix_struct_eq.lap`, `tests/lang/struct_value_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
+`*q` is spelled `q.x` and `q` in the message. A call has no address, so since 0.45.29 its message offers a local instead (with `fn mk(a: i64) -> P`, `let n: i64 = mk(3) + 1;` is `'mk(3)' is a struct P, not a number; write a field (mk(3).x), or keep it in a local (let t: P = mk(3);) to take &t or compare field by field`; 0.45.28 offered `&mk(...) for its address`). Before 0.45.17 both compiled: `n` held the address of `a` (a global struct gave its first 8 bytes), and `a == b` compared the two addresses, so two locals were never equal whatever their fields held (rule R2 of [DESIGN_SECURITY.md](DESIGN_SECURITY.md)). Fix: a field, `&a` where the address is meant, or a function that compares the fields (`same` above). `&a == &b` compares addresses on purpose. A destination struct given `a + b` keeps its own message (`... with a + b on struct P; a struct has no '+'; ...`). A use of `u` after a refused `let u = s` (no type) does not report again. Measured with 0.45.16: 27 of 29 forms compiled (`return p` from a function of another type was already an error). No program of this repository used a struct as a number. Tests: `tests/errors/memfix_struct_scalar.lap`, `memfix_struct_eq.lap`, `tests/lang/struct_value_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
 
 **The argument of a call through a function pointer (0.45.27).** Such a call has no parameter types, and 0.45.26 passed a struct there as its address, a number, with no message (`let f = &take; f(p);` was `lea rax, [rbp-16]`): the place R2 left open. It is now the error above. With `struct P { x: i64, y: i64 }` and `fn take(n: i64) -> i64 { return n; }`, this prints `7`:
 
@@ -3334,7 +3334,7 @@ fn main() -> i64 {
 `check(5);` alone (`rdisc.lap`):
 
 ```
-rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
+rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(5);' to drop it on purpose
       9 |     check(5);
         |     ^
 1 error, compilation failed
@@ -3363,13 +3363,13 @@ fn main() -> i64 {
 With `look(5);` alone (`edrop.lap`):
 
 ```
-edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(5);' to drop it on purpose
       9 |     look(5);
         |     ^
 1 error, compilation failed
 ```
 
-0.45.24 compiled it, and also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic `-> Option<T>`, `k.get();` of a method, `(look(5));`, and each inside an `if`, a `while` or a `for` (9 forms measured). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for the `Ok`/`Err` shape. A method or a generic is named as the source writes it (`'get'`, `write 'let _ = k.get(...);'`); 0.45.24 named their symbols (`chk$Chk$i64`, `gen<i64>`), also for a `Result`. Not under this rule: a call through a function pointer, which does not know what it calls (and since 0.45.25 cannot reach a function that returns an enum: see Function pointers). No program of this repository discarded an enum. Tests: `tests/errors/memfix_result_discard.lap`, `tests/errors/memfix_enum_discard.lap`, `tests/lang/let_discard.lap`, `tests/lang/enum_drop_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
+0.45.24 compiled it, and also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic `-> Option<T>`, `k.get();` of a method, `(look(5));`, and each inside an `if`, a `while` or a `for` (9 forms measured). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for the `Ok`/`Err` shape. A method or a generic is named as the source writes it (`'get'`, `write 'let _ = k.get();'`); 0.45.24 named their symbols (`chk$Chk$i64`, `gen<i64>`), also for a `Result`. Not under this rule: a call through a function pointer, which does not know what it calls (and since 0.45.25 cannot reach a function that returns an enum: see Function pointers). No program of this repository discarded an enum. Tests: `tests/errors/memfix_result_discard.lap`, `tests/errors/memfix_enum_discard.lap`, `tests/lang/let_discard.lap`, `tests/lang/enum_drop_ok.lap`, and `tests/memfix/kernel_value_rules.lap` under QEMU.
 
 **A `let` that keeps the enum and never reads it (0.45.26).** `let r = look(5);` with `r` never read in the function is the same error: the decision is dropped as surely as by `look(5);`. Any read of `r` keeps it (a `match`, an argument, a copy, a field); writing it again (`r = look(1);`) is not a read. A read of another local with the same name counts, so a local that is read is never refused. The result of a method is an enum local too: with 0.45.25 `let m = k.get();` of a method that returns an enum made `m` the address of a temporary, and `match m` compared that address with the tags, so no arm matched and the program stopped at `ud2` (hallazgo 107; a method that returns a struct, `let p = k.mk();`, was an error, and now is that struct). `eunread_ok.lap` prints `90`:
 
@@ -3399,18 +3399,18 @@ fn main() -> i64 {
 With `let r = look(5);` and `r` never read (`eunread.lap`):
 
 ```
-eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
       9 |     let r = look(5);
         |         ^
 1 error, compilation failed
 ```
 
-0.45.25 compiled it, and also with a type (`let r: Look = ...`), an `Ok`/`Err` enum (the message adds `use '?'`), a generic, a method (`write 'let _ = k.get(...);'`), a local only written again, and one inside a block (7 forms measured). Fix: `match` it, or `let _ = look(5);`. No program of this repository changes. Tests: `tests/errors/memfix_enum_unread.lap`, `tests/lang/enum_let_read.lap`, and `tests/memfix/kernel_enum_method.lap` under QEMU.
+0.45.25 compiled it, and also with a type (`let r: Look = ...`), an `Ok`/`Err` enum (the message adds `use '?'`), a generic, a method (`write 'let _ = k.get();'`), a local only written again, and one inside a block (7 forms measured). Fix: `match` it, or `let _ = look(5);`. No program of this repository changes. Tests: `tests/errors/memfix_enum_unread.lap`, `tests/lang/enum_let_read.lap`, and `tests/memfix/kernel_enum_method.lap` under QEMU.
 
 **By value, not by name (0.45.29).** The rule above looked for the name anywhere in the function. Now each place that keeps the enum a call returns, `let r = f();`, `r = f();` and a field of a struct local, `h.e = f();`, must be read on some path before it is written again, hidden by another `let` of its name, or out of scope (`kept_value_read`: a liveness walk, backward, over blocks, `if`, `while` and `for` to a fixed point, `match`, `break`, `continue` and `return`). The value of a store in a loop that the next turn reads counts as read; so does one that a single branch reads. When the walk cannot tell, the value counts as read: a function with a `label` or a `jmp`, one that takes the address of the place (`&r`, `&h`, `&h.x`), a store through a pointer, and a store inside a match arm of an expression (until 0.45.29 also a store into an element or into a field of a field, `h.s.e`; followed since 0.45.30, below). A global is never checked (another function may read it). With `let r = look(1); r = look(5);` and `r` read after:
 
 ```
-dead.lap:12:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+dead.lap:12:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(1);' to drop it on purpose
 ```
 
 (since 0.45.31 `hidden by another 'let r'` is said only when the function declares `r` again; 0.45.29 and 0.45.30 said it always), and with `h.e = look(5);` and `h.e` never read, `the result of 'look' is kept in 'h.e', which is never read; ...` (the README has the program, `dead.lap`). A store `r = f();` is pointed at `r`. 0.45.28 compiled 16 such forms (the last store of a function, of a loop or of a parameter; the first of `let r = f(); r = g();`, also typed, generic, in a method, of `k.get()`; a `let r` hidden by an inner one; one replaced in every branch; one lost to a `return`; one hidden by a match arm that binds `r`; a field never read or written again first). Fix: read the value before it is replaced, or `let _ = f(...);`. `tests/lang/enum_let_read.lap` did `let t = look(9); t = look(1);` and now reads the first value. Tests: `tests/errors/memfix_enum_dead_store.lap`, `tests/lang/enum_store_read.lap` (a store in one branch, the next turn of a loop, after `break` and `continue`, a hidden `let` read after its block, a field read with another written between, a copy, a match arm that binds the name, a for-in loop).
@@ -3432,8 +3432,8 @@ fn main() -> i64 {
 is
 
 ```
-partdead.lap:14:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
-partdead.lap:18:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+partdead.lap:14:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
+partdead.lap:18:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
 ```
 
 (the text of 0.45.31; 0.45.30 said `written again, hidden by another 'let h' or out of scope`). 0.45.29 compiled it. Fix: read the value (`match h.s.e`, `use_look(a[0].e)`) or drop it on purpose with `let _ = look(5);`. Measured with 0.45.29: 11 forms compiled (a field of a field never read, written again, overwritten by the struct that holds it, lost to a `return`, read only next to it; an element never read, written again, read only at another number, stored in a loop and never read; an element of an array field; a field of a field of an element); 18 safe forms compile with both. No program of this repository changes. Tests: `tests/errors/memfix_enum_part_store.lap` (10 forms), `tests/lang/enum_part_read.lap` (a field of a field read, matched, copied, read as part of the struct passed whole, stored in one branch; `a[i].e` read as `a[j].e`, written twice with `i` changed between, filled and read by loops, read in the next turn, read as the index of a store; an element of an array field).
@@ -3454,7 +3454,7 @@ fn main() -> i64 {
 is
 
 ```
-viadead.lap:15:5: error: the result of 'look' is kept in 'p.e' (that is h.e: 'p' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+viadead.lap:15:5: error: the result of 'look' is kept in 'p.e' (that is h.e: 'p' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
 ```
 
 (The text of 0.45.32, which says where the store went: `(that is h.e: 'p' points to 'h')`; 0.45.31 said `kept in 'p.e', which is not read ...`.) 0.45.30 compiled it. Fix: read the value before it is replaced (`use_look(p.e)`), or drop it on purpose with `let _ = look(5);`. With `use_look(h.e)` or `use_look(p.e)` between the two stores, it compiles (`via.lap` in the README prints both values). Measured with 26 probes: 0.45.30 compiled 9 values no path reads (never read, read only in another field or in another field through `p`, written again through `p` or directly, lost to a `return`, the last of a loop, `p.s.e`, `h` a parameter); 0.45.31 refuses the 9 and compiles the 17 others. No program of this repository changes. Tests: `tests/errors/memfix_enum_via_pointer.lap` (7 forms), `tests/lang/enum_via_pointer.lap` (read through `h`, through `p`, as the whole struct, as a field of a field, through a copy of `p` made before, by a function that gets `p`, in a loop, with the `let p` in the loop, with `h` a parameter, with an inner `let h`).
@@ -3486,8 +3486,8 @@ fn main() -> i64 {
 is
 
 ```
-chaindead.lap:12:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
-chaindead.lap:21:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+chaindead.lap:12:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
+chaindead.lap:21:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
 ```
 
 0.45.31 compiled it. Fix: read the value before it is replaced, store only the last one, or drop it on purpose with `let _ = look(5);`. With `fn set(p: *H) { p.e = look(5); }` alone, and `q.e = look(1); show(use_look(h.e));`, it compiles (`chain.lap` in the README). Measured with 44 probes: 0.45.31 compiled all, 15 of them values no path reads; 0.45.32 refuses the 15 and compiles the 29 others (among them a read through `p`, `h` or a third pointer, a copy passed to a function, `*q`, a copy assigned again, a loop, a `let q` in two blocks, and for a parameter: the end of the function, an early `return`, a call, a global, another pointer parameter, `p.next.e`, a struct read from a global, `&p` taken, `return p`). No program of this repository changes. Tests: `tests/errors/memfix_enum_via_copy.lap` (14 forms), `tests/lang/enum_via_copy.lap`.
@@ -3524,8 +3524,8 @@ fn main() -> i64 {
 is
 
 ```
-outsidedead.lap:15:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
-outsidedead.lap:20:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+outsidedead.lap:15:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
+outsidedead.lap:20:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
 ```
 
 0.45.32 compiled it. Fix: read the value before it is replaced, store only the last one, or drop it on purpose with `let _ = look(5);`. With `set` storing once, and `gs.e = look(1); let c: S = gs; gs.e = Look::Far;` in `main`, it compiles and prints `2` and `1` (`outside.lap` in the README). Measured with 55 probes: 0.45.32 compiled all, 17 of them values no path reads; 0.45.33 refuses the 17 and compiles the 38 others. No program of this repository changes. Tests: `tests/errors/memfix_enum_outside.lap` (12 forms), `tests/lang/enum_outside_read.lap` (24 forms that may read the value, each printed).
@@ -3533,8 +3533,8 @@ outsidedead.lap:20:5: error: the result of 'look' is kept in 'gs.e' (in the glob
 **The same variable index, and `*p = t` (0.45.34).** Two indexes were the same element for sure only as the same number. Now the same name is too (`same_index`), when it keeps its value between the two stores (`index_kept`): the function declares it once, no global has that name, its address is never taken, and the second store is a later statement of the block of the first with no statement in between that assigns the name or has a `break` or a `continue` (either may go round a loop and come back with another value). It holds in the frame (`a[i].e`), through a slice (`xs[i].e`) and in a global (`ga[i].e`), also in a loop body. A store of the whole struct a pointer on the way points to writes the place (`kept_pointee_store`): `*p = t` (and `p[0] = t`) for `p.e` and `p.s.e`, `*h.p = t` for `h.p.e`; the pointer itself is not read by that store. Still counted as read: an index assigned in between, through a pointer to it, or by the step of a loop a `continue` or `break` reaches; a global or an expression as the index; a second store under an `if`; `*h.q = t` through another pointer, `*p = f(p)`, `h.p = ...` before `*h.p = t`, `p[1] = t`, and `xs[0] = t` for `xs[1].e`. The message is the one above (`kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function)`; `kept in 'p.e' (in the caller's struct: 'p' is a parameter)`); the README has `indexok.lap`, which prints `2` and `1`, and `indexdead.lap`, whose `set` stores `xs[i].e = look(5); xs[i].k = i; xs[i].e = Look::Near;` and whose `fill(p: *S, t: S)` stores `p.e = look(5); *p = t;`:
 
 ```
-indexdead.lap:12:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
-indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+indexdead.lap:12:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
+indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
 ```
 
 Fix: read the value before it is replaced, store only the last one, or drop it on purpose with `let _ = look(5);`. Measured with 27 probes: 0.45.33 compiled all, 11 of them values no path reads; 0.45.34 refuses the 11 and compiles the 16 others. No program of this repository changes. Tests: `tests/errors/memfix_enum_kept_index.lap` (11 forms), `tests/lang/enum_kept_index.lap` (13 forms that compile, each printed).

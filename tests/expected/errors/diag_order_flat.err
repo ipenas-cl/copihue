@@ -4,7 +4,7 @@ tests/errors/diag_order_flat.lap:10:18: error: use of undeclared variable 'nope'
 tests/errors/diag_order_flat.lap:16:10: error: cannot store &t in the global 'gp', which outlives the function: 't' lives in this function's frame, which is gone after the return; store the value itself, or the address of a global or of heap memory
      16 |     gp = &t;
         |          ^
-tests/errors/diag_order_flat.lap:21:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+tests/errors/diag_order_flat.lap:21:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(1);' to drop it on purpose
      21 |     let r = look(1);
         |         ^
 tests/errors/diag_order_flat.lap:22:5: error: function 'keep' takes 0 arguments, not 1

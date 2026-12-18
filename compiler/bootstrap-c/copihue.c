@@ -16237,12 +16237,13 @@ static void append_place(AstNode* n, char* buf, int len) {
         append_text(buf, len, n->type == AST_DEREF ? "*" : "&");
         append_place(n->children[0], buf, len);
     } else if (n->type == AST_CALL && n->name) {
-        // A method as the source writes it (k.give(...)); an impl or a copy by its name, not its symbol.
-        char name[128];
-        if ((n->flags & AF_METHOD) && n->child_count > 0) append_receiver(n->children[0], buf, len);
-        snprintf(name, sizeof name, "%.*s", (int)strcspn(n->name, "$"), n->name);
-        append_text(buf, len, name);
-        append_text(buf, len, "(...)");
+        // With its arguments, as an expression is written (0.45.42; before, `f(...)`).
+        char* call = NULL;
+        int cn = 0, ccap = 0;
+        buf_add(&call, &cn, &ccap, "");
+        append_call(n, &call, &cn, &ccap);
+        append_text(buf, len, call);
+        free(call);
     } else if (n->type == AST_STRUCT_LITERAL && n->struct_type) {
         append_text(buf, len, n->struct_type);
         append_text(buf, len, " { ... }");
@@ -16253,7 +16254,7 @@ static void append_place(AstNode* n, char* buf, int len) {
     }
 }
 
-// The source text of an object, for a message: `a[i]`, `h.k`, `p->n`, `f(...)`.
+// The source text of an object, for a message: `a[i]`, `h.k`, `p->n`, `f(x, 1)`.
 static void place_text(AstNode* n, char* buf, int len) {
     if (len <= 0) return;
     buf[0] = '\0';

@@ -557,10 +557,10 @@ built_bad.lap:6:9: error: cannot initialize 'a' of type i64 with Point; i64 is n
 built_bad.lap:7:9: error: cannot initialize 'q' of type *Point with Point; take the address of a literal: let q: *Point = &Point { ... };
       7 |     let q: *Point = Point { x: 3, y: 4 };
         |         ^
-built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(...);) and take its address: let r: *Point = &t;
+built_bad.lap:8:9: error: cannot initialize 'r' of type *Point with Point; store it first (let t: Point = make(5);) and take its address: let r: *Point = &t;
       8 |     let r: *Point = make(5);
         |         ^
-built_bad.lap:10:5: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(...);) and use one of its fields: t.x
+built_bad.lap:10:5: error: cannot assign Point to 'n' of type i64; i64 is not a struct type; store the Point (let t: Point = make(6);) and use one of its fields: t.x
      10 |     n = make(6);
         |     ^
 4 errors, compilation failed
@@ -1714,7 +1714,7 @@ fn main() -> i64 {
 `fpart.lap` has `idb` and `mki` as above:
 
 ```
-fpart.lap:18:17: error: cannot store idb(...).p in the global 'gp', which outlives the function: it comes from &t (line 17, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
+fpart.lap:18:17: error: cannot store idb(s).p in the global 'gp', which outlives the function: it comes from &t (line 17, stored in an element or a field of 's'), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
      18 |     gp = idb(s).p;
         |                 ^
 fpart.lap:24:12: error: cannot store r.v in the global 'gx', which outlives the function: it comes from &t (line 23), and 't' lives in this function's frame, which is gone after the return (this check does not follow which assignment runs last); store the value itself, or the address of a global or of heap memory
@@ -1908,13 +1908,13 @@ fn main() -> i64 {
 With `look(5);` alone (`edrop.lap`):
 
 ```
-edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(...);' to drop it on purpose
+edrop.lap:9:5: error: the result of 'look' is discarded; match it, or write 'let _ = look(5);' to drop it on purpose
       9 |     look(5);
         |     ^
 1 error, compilation failed
 ```
 
-0.45.24 compiled it (also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic, `k.get();` of a method, and the same in an `if` or a loop). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for an enum with `Ok` and `Err`. A method is named as the source writes it (`write 'let _ = k.get(...);'`; 0.45.24 named the symbol of the impl, `chk$Chk$i64`, also for a `Result`). `let r = look(0);` with `r` never read is the same error since 0.45.26 (below). No program of `tests/`, `examples/` or `bench/` dropped an enum ([REFERENCE](docs/REFERENCE.md), A discarded enum).
+0.45.24 compiled it (also `find(5);` with `-> Option<i64>`, `wrap(5);` of a generic, `k.get();` of a method, and the same in an `if` or a loop). Fix: `match` it, or `let _ = look(5);`. `?` is offered only for an enum with `Ok` and `Err`. A method is named as the source writes it (`write 'let _ = k.get();'`; 0.45.24 named the symbol of the impl, `chk$Chk$i64`, also for a `Result`). `let r = look(0);` with `r` never read is the same error since 0.45.26 (below). No program of `tests/`, `examples/` or `bench/` dropped an enum ([REFERENCE](docs/REFERENCE.md), A discarded enum).
 
 ### A statement that only computes a value is an error (0.45.25)
 
@@ -2131,7 +2131,7 @@ fn main() -> i64 {
 With `r` never read (`eunread.lap`):
 
 ```
-eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+eunread.lap:9:9: error: the result of 'look' is kept in 'r', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
       9 |     let r = look(5);
         |         ^
 1 error, compilation failed
@@ -2576,10 +2576,10 @@ fn main() -> i64 {
 is
 
 ```
-dead.lap:12:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+dead.lap:12:9: error: the result of 'look' is kept in 'r', which is not read before it is written again or out of scope; match it, or write 'let _ = look(1);' to drop it on purpose
      12 |     let r = look(1);
         |         ^
-dead.lap:16:5: error: the result of 'look' is kept in 'h.e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+dead.lap:16:5: error: the result of 'look' is kept in 'h.e', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
      16 |     h.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -2706,10 +2706,10 @@ fn main() -> i64 {
 is
 
 ```
-partdead.lap:14:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+partdead.lap:14:5: error: the result of 'look' is kept in 'h.s.e', which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
      14 |     h.s.e = look(5);
         |     ^
-partdead.lap:18:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(...);' to drop it on purpose
+partdead.lap:18:5: error: the result of 'look' is kept in 'a[0].e', which is never read; match it, or write 'let _ = look(5);' to drop it on purpose
      18 |     a[0].e = look(5);
         |     ^
 2 errors, compilation failed
@@ -2866,7 +2866,7 @@ fn main() -> i64 {
 is
 
 ```
-viadead.lap:15:5: error: the result of 'look' is kept in 'p.e' (that is h.e: 'p' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+viadead.lap:15:5: error: the result of 'look' is kept in 'p.e' (that is h.e: 'p' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
      15 |     p.e = look(5);
         |     ^
 1 error, compilation failed
@@ -2980,10 +2980,10 @@ fn main() -> i64 {
 is
 
 ```
-chaindead.lap:12:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+chaindead.lap:12:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      12 |     p.e = look(5);
         |     ^
-chaindead.lap:21:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(...);' to drop it on purpose
+chaindead.lap:21:5: error: the result of 'look' is kept in 'q.e' (that is h.e: 'q' points to 'h'), which is not read before it is written again or out of scope; match it, or write 'let _ = look(5);' to drop it on purpose
      21 |     q.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -3209,10 +3209,10 @@ fn main() -> i64 {
 is
 
 ```
-outsidedead.lap:15:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+outsidedead.lap:15:5: error: the result of 'look' is kept in 'h.p.e' (in the memory 'h.p' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      15 |     h.p.e = look(5);
         |     ^
-outsidedead.lap:20:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+outsidedead.lap:20:5: error: the result of 'look' is kept in 'gs.e' (in the global 'gs', which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      20 |     gs.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -3406,10 +3406,10 @@ fn fill(p: *S, t: S) -> i64 {
 the errors are
 
 ```
-indexdead.lap:12:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+indexdead.lap:12:5: error: the result of 'look' is kept in 'xs[i].e' (in the memory 'xs' points to, which outlives the function), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      12 |     xs[i].e = look(5);
         |     ^
-indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(...);' to drop it on purpose
+indexdead.lap:19:5: error: the result of 'look' is kept in 'p.e' (in the caller's struct: 'p' is a parameter), which is not read before it is written again; match it, or write 'let _ = look(5);' to drop it on purpose
      19 |     p.e = look(5);
         |     ^
 2 errors, compilation failed
@@ -4536,7 +4536,7 @@ fn main() -> i64 {
 With `check(5);` alone (`rdisc.lap`):
 
 ```
-rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(...);' to drop it on purpose
+rdisc.lap:9:5: error: the result of 'check' is discarded; match it, use '?', or write 'let _ = check(5);' to drop it on purpose
       9 |     check(5);
         |     ^
 1 error, compilation failed

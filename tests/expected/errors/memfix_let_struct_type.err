@@ -16,10 +16,10 @@ tests/errors/memfix_let_struct_type.lap:15:9: error: cannot initialize 'arr' of 
 tests/errors/memfix_let_struct_type.lap:16:9: error: cannot initialize 't' of type Q with P; P and Q are different structs; build one: Q { ... }
      16 |     let t: Q = P { x: 1 };
         |         ^
-tests/errors/memfix_let_struct_type.lap:17:9: error: cannot initialize 'c' of type i64 with P; i64 is not a struct type; store the P (let t: P = mk(...);) and use one of its fields: t.x
+tests/errors/memfix_let_struct_type.lap:17:9: error: cannot initialize 'c' of type i64 with P; i64 is not a struct type; store the P (let t: P = mk();) and use one of its fields: t.x
      17 |     let c: i64 = mk();
         |         ^
-tests/errors/memfix_let_struct_type.lap:18:9: error: cannot initialize 'd' of type *P with P; store it first (let t: P = mk(...);) and take its address: let d: *P = &t;
+tests/errors/memfix_let_struct_type.lap:18:9: error: cannot initialize 'd' of type *P with P; store it first (let t: P = mk();) and take its address: let d: *P = &t;
      18 |     let d: *P = mk();
         |         ^
 tests/errors/memfix_let_struct_type.lap:20:5: error: cannot assign P to 'e' of type i64; i64 is not a struct type; store the P (let t: P = P { ... };) and use one of its fields: t.x
