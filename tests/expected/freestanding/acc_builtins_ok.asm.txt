@@ -1,0 +1,128 @@
+default abs
+section .data
+section .text
+msg:
+    db 65, 66, 0
+bits 16
+lods_once:
+    mov si, msg
+    lodsb
+    movzx eax, al
+    movzx eax, al
+    mov [__loc_lods_once_0], eax
+.L0:
+    mov eax, 1
+    test eax, eax
+    jz .L1
+    hlt
+.L2:
+    jmp .L0
+.L1:
+    ret
+__loc_lods_once_0: dd 0
+bits 64
+bits 16
+lods_loop:
+    mov si, msg
+.L3:
+    mov eax, 1
+    test eax, eax
+    jz .L4
+    lodsb
+    movzx eax, al
+    push ebx
+    push eax
+    push edx
+    mov eax, 0
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    jne .L6
+    jmp .L4
+    jmp .L7
+.L6:
+.L7:
+.L5:
+    jmp .L3
+.L4:
+    ret
+bits 64
+bits 16
+e820:
+    mov eax, 0
+    mov [__loc_e820_0], eax
+    mov eax, 59424
+    int 21
+    mov [__loc_e820_0], eax
+    mov eax, [__loc_e820_0]
+    push ebx
+    push eax
+    push edx
+    mov eax, 1397571920
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    je .L8
+    hlt
+    jmp .L9
+.L8:
+.L9:
+    ret
+__loc_e820_0: dd 0
+bits 64
+bits 16
+flags_kept:
+    pushfd
+    pop eax
+    push ecx
+    popfd
+    push ebx
+    push eax
+    push edx
+    mov eax, ecx
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    jne .L10
+    hlt
+    jmp .L11
+.L10:
+.L11:
+    ret
+bits 64
+bits 16
+asm_lods_loop:
+    mov si, msg
+.L12:
+    mov eax, 1
+    test eax, eax
+    jz .L13
+    lodsb
+    movzx eax, al
+    push ebx
+    push eax
+    push edx
+    mov eax, 0
+    mov ebx, eax
+    pop edx
+    pop eax
+    cmp eax, ebx
+    pop ebx
+    jne .L15
+    jmp .L13
+    jmp .L16
+.L15:
+.L16:
+    mov ah, 14
+    int 16
+.L14:
+    jmp .L12
+.L13:
+    ret
+bits 64

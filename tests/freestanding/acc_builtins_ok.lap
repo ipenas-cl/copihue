@@ -1,0 +1,48 @@
+// also-o2
+// The cases of LapageriaOS (boot.lap:41 and :47, stage2.lap:172, :178, :243 and :270) that 0.45.40
+// to 0.45.42 refused and 0.45.34 compiled (0.45.44): lodsb() leaves the byte in al, outside a loop
+// and in one; int(n) returns in the accumulator, like syscall() and asm("int n") (E820 gives 'SMAP'
+// in eax); pushfd() and popfd() write only the flags and the stack, so eax keeps the value pop(eax)
+// gave it; and asm("lodsb") in a loop whose end is an int(0x10) gives al a value of that turn.
+data msg { db 65, 66, 0; }
+
+bits 16 naked fn lods_once() {
+    si = msg;
+    lodsb();
+    let c: u8 = al as u8;
+    while (1) { hlt(); }
+}
+
+bits 16 naked fn lods_loop() {
+    si = msg;
+    while (1) {
+        lodsb();
+        if (al == 0) { break; }
+    }
+}
+
+bits 16 naked fn e820() {
+    let sig: u32 = 0;
+    eax = 0xE820;
+    int(0x15);
+    sig = eax as u32;
+    if (sig != 0x534D4150) { hlt(); }
+}
+
+bits 16 naked fn flags_kept() {
+    pushfd();
+    pop(eax);
+    push(ecx);
+    popfd();
+    if (eax == ecx) { hlt(); }
+}
+
+bits 16 naked fn asm_lods_loop() {
+    si = msg;
+    while (1) {
+        asm("lodsb");
+        if (al == 0) { break; }
+        ah = 0x0E;
+        int(0x10);
+    }
+}

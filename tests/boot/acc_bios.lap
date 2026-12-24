@@ -1,0 +1,71 @@
+// The accumulator after the bits 16 builtins (0.45.44): lodsb() leaves the byte it read in al, int(n)
+// returns in it (E820 gives 'SMAP' in eax), and pushfd() and popfd() write only the flags and the
+// stack, so eax keeps its value. 0.45.40 to 0.45.42 refused every read of the accumulator below
+// (LapageriaOS: boot.lap and stage2.lap); 0.45.34 compiled them. COM1 gets COPI from msg, read with
+// lodsb() once (al compared with 'C') and then in a loop, and HUE from msg2, read with asm("lodsb")
+// in a loop whose end is an int(0x12); only when E820 answered 'SMAP', the ID bit of EFLAGS changed
+// (the CPUID check, with popfd() between the read of eax and its comparison) and popfd() kept eax.
+// QEMU checks COPIHUE.
+
+data msg { db 67, 79, 80, 73, 0; }
+data msg2 { db 72, 85, 69, 0; }
+data entry { dd 0, 0, 0, 0, 0, 0; }
+
+bits 16 naked fn stop() {
+    while (1) { hlt(); }
+}
+
+bits 16 naked fn _start() {
+    cli();
+    ax = 0;
+    ds = ax;
+    es = ax;
+    ss = ax;
+    sp = 0x7C00;
+    cld();
+
+    ebx = 0;
+    edi = entry;
+    ecx = 20;
+    edx = 0x534D4150;
+    eax = 0xE820;
+    int(0x15);
+    if (eax != 0x534D4150) { stop(); }
+
+    pushfd();
+    pop(eax);
+    ecx = eax;
+    eax = eax ^ 0x200000;
+    push(eax);
+    popfd();
+    pushfd();
+    pop(eax);
+    push(ecx);
+    popfd();
+    if (eax == ecx) { stop(); }
+
+    eax = 0x12345678;
+    pushfd();
+    popfd();
+    if (eax != 0x12345678) { stop(); }
+
+    dx = 0x3F8;
+    si = msg;
+    lodsb();
+    if (al != 67) { stop(); }
+    asm("out dx, al");
+    while (1) {
+        lodsb();
+        if (al == 0) { break; }
+        asm("out dx, al");
+    }
+
+    si = msg2;
+    while (1) {
+        asm("lodsb");
+        if (al == 0) { break; }
+        asm("out dx, al");
+        int(0x12);
+    }
+    stop();
+}
