@@ -1,0 +1,20 @@
+// A cast that is an operand is in parentheses in the text of a message, in the expression quoted and in
+// each form it offers (0.45.43; 0.45.42 wrote '0xF000000000000000 as *u8 / -2' and '-p as u64 < k',
+// which reads as (-p) as u64). The mixed-sign error offers 'as i64' on the unsigned side only when
+// that side may be below 2^63: a cast of a literal of 2^63 or more is not (0.45.42 offered
+// '(0xF000000000000000 as *u8 as i64) / -2', which divides a negative number).
+const C = (0xF000000000000000 as *u8) / -2;
+
+fn main() -> i64 {
+    let k: i64 = -2;
+    let p: *u8 = 0x1000 as *u8;
+    let q = (p as u64) / k;
+    let r = (0xF000000000000000 as *u8) / k;
+    if (-(p as u64) < k) { return 1; }
+    return (q + (r as u64)) as i64;
+}
+
+bits 32 naked fn low(a: i32) -> u32 {
+    let k: i32 = a;
+    return (0x90000000 as u32) / k;
+}

@@ -9233,6 +9233,18 @@ static int is_binary_text(AstNode* e) {
            (e->type == AST_BINOP || e->type == AST_COMPARE || e->type == AST_LOGICAL);
 }
 
+// An operand a message writes in parentheses: an operator, or a cast (0.45.43; before,
+// `0xF000000000000000 as *u8 / -2`, right by precedence but hard to read, and `-p as u64 < k` for
+// -(p as u64), which reads as (-p) as u64).
+static int operand_text_paren(AstNode* e) {
+    return is_binary_text(e) || (e && e->type == AST_CAST && e->child_count == 1 && e->value);
+}
+
+// The left operand l of binary e: an operator of the same kind reads left to right without them.
+static int left_operand_paren(AstNode* l, AstNode* e) {
+    return is_binary_text(l) ? strcmp(l->op, e->op) != 0 : operand_text_paren(l);
+}
+
 static void append_receiver(AstNode* o, char* buf, int len);
 static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap);
 
@@ -9261,17 +9273,17 @@ static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
     if (e && e->type == AST_UNARY && e->op && e->child_count == 1) {
         AstNode* l = as_written(e->children[0]);
         buf_add(s, n, cap, e->op);
-        append_operand(l, is_binary_text(l), to_i64, s, n, cap);
+        append_operand(l, operand_text_paren(l), to_i64, s, n, cap);
         return;
     }
     if (is_binary_text(e)) {
         AstNode* l = as_written(e->children[0]);
         AstNode* r = as_written(e->children[1]);
-        append_operand(l, is_binary_text(l) && strcmp(l->op, e->op), to_i64, s, n, cap);
+        append_operand(l, left_operand_paren(l, e), to_i64, s, n, cap);
         buf_add(s, n, cap, " ");
         buf_add(s, n, cap, e->op);
         buf_add(s, n, cap, " ");
-        append_operand(r, is_binary_text(r), to_i64, s, n, cap);
+        append_operand(r, operand_text_paren(r), to_i64, s, n, cap);
         return;
     }
     if (e && e->type == AST_CAST && e->child_count == 1 && e->value) {
@@ -9320,13 +9332,13 @@ static void diag_narrow_compare(AstNode* e, VTy t) {
 }
 
 // The text of operand i of binary n, as `(e as ty)` when ty is given (`e as ty` as an argument of
-// div_raw or rem_raw), with e's own parentheses when e is an operation.
+// div_raw or rem_raw), with e's own parentheses when e is an operation or a cast.
 static void append_side(AstNode* n, int i, const char* ty, char** s, int* len, int* cap) {
     AstNode* e = as_written(n->children[i]);
     int keep = 0;
     int paren = ty && n->type != AST_CALL;
     if (paren) buf_add(s, len, cap, "(");
-    append_operand(e, is_binary_text(e), &keep, s, len, cap);
+    append_operand(e, operand_text_paren(e), &keep, s, len, cap);
     if (ty) {
         buf_add(s, len, cap, " as ");
         buf_add(s, len, cap, ty);
@@ -9359,11 +9371,20 @@ static const char* node_sign_op(AstNode* n) {
     return n->type == AST_CALL ? raw_div_op(n->name) : n->op;
 }
 
+// e is a constant (a literal, or a cast of one) of 2^(w-1) or more, which no signed type of w bits holds.
+static int const_past_signed(AstNode* e, int w) {
+    long long v;
+    AstNode* stop = e;
+    if (const_eval(e, &v, &stop) != 1) return 0;
+    return w >= 64 ? v < 0 : (unsigned long long)v >= 1ULL << (w - 1);
+}
+
 // Binary n, under /, % or an ordered comparison, mixes operand ui of unsigned type ut (a u64, a
 // pointer; a u32 in bits 16/32) with a signed one: a value of signed type st, or a negative literal
 // (st NULL). The instruction is the unsigned one, of w bits, which reads a negative value as 2^w more.
-// The fixes: convert the signed side; or, when the unsigned side is not a literal (which is 2^63 or
-// more), the unsigned side.
+// The fixes: convert the signed side; or, unless the unsigned side is a constant no signed type holds
+// (a literal of 2^63 or more, and since 0.45.43 a cast of one, `0xF000000000000000 as *u8`), the
+// unsigned side.
 static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, int w) {
     char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
     char* s_text = expr_text(n->children[1 - ui], 0);
@@ -9375,7 +9396,7 @@ static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, 
     char* other = NULL;
     int olen = 0, ocap = 0;
     buf_add(&other, &olen, &ocap, "");
-    if (as_written(n->children[ui])->type != AST_NUMBER) {
+    if (!const_past_signed(as_written(n->children[ui]), w)) {
         char below[16];
         snprintf(below, sizeof below, "%d", w - 1);
         buf_add(&other, &olen, &ocap, ", or '");
