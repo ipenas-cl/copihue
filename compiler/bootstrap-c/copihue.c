@@ -9289,6 +9289,19 @@ static int operand_text_paren(AstNode* e) {
     return is_binary_text(e) || (e && e->type == AST_CAST && e->child_count == 1 && e->value);
 }
 
+// The text of operand e where a message names it outside a quoted form ("if (p as u64) is below
+// 2^63", "would read a negative (k + 1) as ..."), in parentheses when it is an operation or a cast,
+// as in the forms (0.45.45; before, "if p as u64 is below 2^63" read as p as (u64 is below 2^63)).
+static char* operand_text(AstNode* e) {
+    char* t = expr_text(e, 0);
+    char* p;
+    if (!operand_text_paren(e)) return t;
+    p = malloc(strlen(t) + 3);
+    sprintf(p, "(%s)", t);
+    free(t);
+    return p;
+}
+
 // The left operand l of binary e: an operator of the same kind reads left to right without them.
 static int left_operand_paren(AstNode* l, AstNode* e) {
     return is_binary_text(l) ? strcmp(l->op, e->op) != 0 : operand_text_paren(l);
@@ -9436,8 +9449,8 @@ static int const_past_signed(AstNode* e, int w) {
 // unsigned side.
 static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, int w) {
     char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
-    char* s_text = expr_text(n->children[1 - ui], 0);
-    char* u_text = expr_text(n->children[ui], 0);
+    char* s_text = operand_text(n->children[1 - ui]);
+    char* u_text = operand_text(n->children[ui]);
     char* as_u = binop_text_cast(n, 1 - ui, ut);
     char* as_s = binop_text_cast(n, ui, w == 64 ? "i64" : "i32");
     const char* op = node_sign_op(n);
@@ -9539,7 +9552,7 @@ static void refuse_wide_signed_cast(Codegen* cg, AstNode* n) {
     t = expr_ty(cg, n->children[0]);
     if (t.lit || !ty_unsigned_operand(t)) return;
     n->flags |= AF_DIAG;
-    x = expr_text(n->children[0], 0);
+    x = operand_text(n->children[0]);
     diag_error(n->line, n->col, "'%s as i64' in bits %d: an i64 here is the 32-bit register, which the signed "
                "instructions read as negative from 2^31 on; write '%s as u64' for the value of %s, or "
                "'%s as i32' if it is below 2^31", x, g_fn_bits, x, x, x);
@@ -9566,7 +9579,7 @@ static void refuse_wide_literal_operand(Codegen* cg, AstNode* n) {
         g_text_hex = 1;
         char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
         char* fixed = binop_text_cast(n, shift ? 0 : 1 - li, "u32");
-        char* other = expr_text(n->children[1 - li], 0);
+        char* other = operand_text(n->children[1 - li]);
         g_text_hex = 0;
         char lit[32];
         const char* what = shift ? "shift" : op[0] == '/' ? "division" : op[0] == '%' ? "remainder" : "comparison";
