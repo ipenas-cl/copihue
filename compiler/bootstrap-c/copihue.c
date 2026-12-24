@@ -18100,11 +18100,15 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
 static const char* acc_reg(void) { return g_fn_bits == 16 ? "ax" : g_fn_bits == 32 ? "eax" : "rax"; }
 static const char* acc_copy_reg(void) { return g_fn_bits == 16 ? "si" : g_fn_bits == 32 ? "esi" : "rsi"; }
 
-// n reads a followed value after line overwrote it, there or when the loop comes back to it.
+// n reads a followed value after line overwrote it, there or when the loop comes back to it. The
+// register the message pushes or copies holds all of the name read (0.45.44): eax in bits 16 is
+// pushed as eax and copied to esi (before, push(ax) and si = ax kept only its low half).
 static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
     const Symbol* s = symtab_lookup_symbol(cg->symtab, n->name);
     const char* when = loop_back ? "the loop comes back to this read" : "this read";
-    const char* acc = acc_reg();
+    int wide = g_fn_bits == 16 && !strcmp(n->name, "eax");
+    const char* acc = wide ? "eax" : acc_reg();
+    const char* copy = wide ? "esi" : acc_copy_reg();
     char what[32], decl[96];
     if (n->type == AST_CALL) {
         diag_error(n->line, n->col, "syscall() takes its number from rax, which line %d overwrites before %s; "
@@ -18114,14 +18118,14 @@ static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
         diag_error(n->line, n->col, "'%s' lives in %s, which line %d overwrites before %s; copy it to a local "
                    "at the start of the function: let t%s = %s;", n->name, s->hwreg, line, when, decl, n->name);
     } else {
-        if (!strcmp(n->name, acc) || (legacy_bits() && !strcmp(n->name, "eax")))
+        if (!strcmp(n->name, acc))
             snprintf(what, sizeof what, "is");
         else
             snprintf(what, sizeof what, "is part of %s,", acc);
         if (line == n->line && !loop_back)
             diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
                        "overwrites before this read; put %s first in the expression, or copy it before this "
-                       "line: %s = %s;", n->name, what, n->name, acc_copy_reg(), acc);
+                       "line: %s = %s;", n->name, what, n->name, copy, acc);
         else
             diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s; write %s "
                        "after that line, or push(%s) before that line and pop(%s) after it", n->name, what, line,
