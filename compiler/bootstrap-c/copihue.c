@@ -9587,13 +9587,48 @@ static void refuse_wide_literal_store(Codegen* cg, AstNode* n) {
                lit.litv, lit.litv, lit.litv - 4294967296LL);
 }
 
+// 0.45.45 (finding 169). `let x: i64 = v`, `let x = v` (an i64) or `x = v` with v a u32, a u64 (a value,
+// not a literal) in bits 16/32: x is the 32-bit register with the signed instructions, so from 2^31 on
+// x is negative, as `v as i64` is (finding 156): with gu: u32 = 0x90000000, `let x: i64 = gu;` made
+// `x < 5` true, and `let x = cpuid(0x80000000);` made `x > 5` false, without a word. x of v's type holds v.
+static void refuse_wide_unsigned_store(Codegen* cg, AstNode* n) {
+    AstNode* v = n->child_count > 0 ? n->children[0] : NULL;
+    Symbol* s;
+    VTy src, dst;
+    char* text;
+    if (!legacy_bits() || !n->name || !v || (v->flags & AF_DIAG)) return;
+    src = expr_ty(cg, v);
+    if (src.kind != VK_INT || src.lit || src.sg || src.bits < 32) return;
+    if (n->type == AST_LET) {
+        dst = n->value || (n->is_pointer & 1) ? ty_decl(cg, 0, n->is_pointer, n->value) : ty_i64();
+    } else {
+        s = symtab_lookup_symbol(cg->symtab, n->name);
+        if (!s || s->is_array) return;
+        dst = sym_vty(cg, s);
+    }
+    if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
+    v->flags |= AF_DIAG;
+    text = expr_text(v, 0);
+    {
+        int paren = operand_text_paren(v);
+        diag_error(v->line, v->col, "'%s' is an i64%s, and in bits %d an i64 is the 32-bit register, which the signed "
+                   "instructions read as negative from 2^31 on: '%s' is a %s; declare %s %s, or write '%s%s%s as i32' "
+                   "if it is below 2^31", n->name, n->type == AST_LET && !n->value ? " (a let without a type)" : "",
+                   g_fn_bits, text, src.disp, n->name, src.disp, paren ? "(" : "", text, paren ? ")" : "");
+    }
+    free(text);
+}
+
 // Every comparison, / and % in the expressions of statement n (not in its blocks),
 // before any of its code: the -O2 branches read a comparison without gen_expr. The
 // width of a comparison's arithmetic, the sign of the operands, and, in bits 16/32, a cast to i64
 // and a literal of 2^31 or more (an operand, or the value of an i64 local).
 static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
-    if (n->type == AST_LET || n->type == AST_ASSIGN) refuse_wide_literal_store(cg, n);
+    if (n->type == AST_LET || n->type == AST_ASSIGN) {
+        refuse_wide_literal_store(cg, n);
+        refuse_wide_unsigned_store(cg, n);
+    }
     if (n->type == AST_COMPARE) widen_compare(cg, n);
     if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) {
         refuse_mixed_sign(cg, n);
