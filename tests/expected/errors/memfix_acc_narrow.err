@@ -1,0 +1,19 @@
+tests/errors/memfix_acc_narrow.lap:13:12: error: 'eax' is the accumulator, which line 11 overwrites before this read, and what is written after that line is only part of it; write eax after that line, or push(eax) before that line and pop(eax) after it
+     13 |     return eax;
+        |            ^
+tests/errors/memfix_acc_narrow.lap:22:12: error: 'eax' is the accumulator, which line 20 overwrites before this read, and what is written after that line is only part of it; write eax after that line, or push(eax) before that line and pop(eax) after it
+     22 |     return eax;
+        |            ^
+tests/errors/memfix_acc_narrow.lap:29:11: error: 'ax' is the accumulator, which line 27 overwrites before this read, and what is written after that line is only part of it; write ax after that line, or push(ax) before that line and pop(ax) after it
+     29 |     ecx = ax;
+        |           ^
+tests/errors/memfix_acc_narrow.lap:36:11: error: 'eax' is the accumulator, which line 33 overwrites before this read, and what is written after that line is only part of it; write eax after that line, or push(eax) before that line and pop(eax) after it
+     36 |     ecx = eax;
+        |           ^
+tests/errors/memfix_acc_narrow.lap:47:11: error: 'ax' is part of eax, the accumulator, which line 40 overwrites before this read, and what is written after that line is only part of it; write ax after that line, or push(eax) before that line and pop(eax) after it
+     47 |     ecx = ax;
+        |           ^
+tests/errors/memfix_acc_narrow.lap:57:11: error: 'ax' is part of eax, the accumulator, which line 55 overwrites before this read; write ax after that line, or push(eax) before that line and pop(eax) after it
+     57 |     edx = ax;
+        |           ^
+6 errors, compilation failed

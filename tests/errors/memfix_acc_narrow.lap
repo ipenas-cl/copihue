@@ -1,0 +1,85 @@
+// A write narrower than an accumulator already overwritten gives back only its bytes (0.45.45,
+// finding 170). After `ecx = o + 1` (an expression in eax), `al = 5` writes the low byte and
+// `pop(ax)` the low 16 bits: the bits above are the ones the expression left. Before 0.45.45 a read
+// of eax (or of ax after al alone) was valid there: in QEMU at -O0, al_then_eax returned 5, not
+// 0x12340005, and pop_then_eax 0xABCD, not 0x1234ABCD. ax is back once al and ah are both written
+// again (kept: ah = 0; al = 5; and al = 5; ah = 7;), and eax once it is written whole.
+let o: u32;
+
+bits 32 naked fn al_then_eax() -> i64 {
+    eax = 0x12340000;
+    ecx = o + 1;
+    al = 5;
+    return eax;
+}
+
+bits 32 naked fn pop_then_eax() -> i64 {
+    ax = 0xABCD;
+    push(ax);
+    eax = 0x12340000;
+    ecx = o + 1;
+    pop(ax);
+    return eax;
+}
+
+bits 16 naked fn al_then_ax() {
+    ax = 0x0700;
+    ecx = o + 1;
+    al = 5;
+    ecx = ax;
+}
+
+bits 32 naked fn ah_then_eax() {
+    ecx = o + 1;
+    ah = 0;
+    al = 5;
+    ecx = eax;
+}
+
+bits 32 naked fn one_arm() {
+    ecx = o + 1;
+    if (ecx == 1) {
+        ah = 0;
+        al = 5;
+    } else {
+        al = 5;
+    }
+    ecx = ax;
+}
+
+bits 32 naked fn in_loop() {
+    ecx = o + 1;
+    ah = 0;
+    while (ecx != 0) {
+        al = 5;
+        ecx = ecx - 1;
+    }
+    edx = ax;
+}
+
+bits 16 naked fn kept() {
+    ecx = o + 1;
+    ah = 0;
+    al = 5;
+    ecx = ax;
+    edx = o + 1;
+    al = 5;
+    ah = 7;
+    edx = ax;
+    ecx = o + 1;
+    eax = 9;
+    al = 5;
+    ecx = eax;
+    edx = o + 1;
+    if (edx == 1) {
+        ah = 0;
+        al = 5;
+    } else {
+        ax = 4;
+    }
+    edx = ax;
+}
+
+fn main() -> i64 {
+    return 0;
+}

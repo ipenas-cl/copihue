@@ -812,13 +812,18 @@ static int legacy_bits(void) { return g_fn_bits == 16 || g_fn_bits == 32; }
 // fresh: since the top of the innermost loop every path put a new value there (0.45.40; before, a
 // read after `rax = 5` in the same turn was refused when the end of the loop overwrote rax);
 // break_lost and cont_lost are a break and a continue of the innermost loop taken with it
-// overwritten, and cont_stale a continue taken when it was not fresh.
-typedef struct { int lost; AstNode* loop_read; int break_lost, cont_lost, fresh, cont_stale; } AccTrack;
+// overwritten, and cont_stale a continue taken when it was not fresh. part, while lost, is the bytes of
+// the value written again since (bit 0 al, bit 1 ah, on every path): ah = 0 and al = 5 give ax back,
+// al = 5 alone gives back none of ax or eax (0.45.45, finding 170).
+typedef struct { int lost; AstNode* loop_read; int break_lost, cont_lost, fresh, cont_stale, part; } AccTrack;
 enum { ACC_PARAM, ACC_RAX, ACC_EAX, ACC_AX, ACC_AL, ACC_TRACKS };
 static AccTrack g_acc[ACC_TRACKS];
 
 static void acc_lose(int t, int line) {
-    if (!g_acc[t].lost) g_acc[t].lost = line > 0 ? line : 1;
+    if (!g_acc[t].lost) {
+        g_acc[t].lost = line > 0 ? line : 1;
+        g_acc[t].part = 0;
+    }
 }
 
 static void acc_overwritten(int line) {
@@ -18188,6 +18193,8 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
 static const char* acc_reg(void) { return g_fn_bits == 16 ? "ax" : g_fn_bits == 32 ? "eax" : "rax"; }
 static const char* acc_copy_reg(void) { return g_fn_bits == 16 ? "si" : g_fn_bits == 32 ? "esi" : "rsi"; }
 
+static int acc_read_track(Codegen* cg, AstNode* n);
+
 // n reads a followed value after line overwrote it, there or when the loop comes back to it. The
 // register the message pushes or copies holds all of the name read (0.45.44): eax in bits 16 is
 // pushed as eax and copied to esi (before, push(ax) and si = ax kept only its low half).
@@ -18210,14 +18217,17 @@ static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
             snprintf(what, sizeof what, "is");
         else
             snprintf(what, sizeof what, "is part of %s,", acc);
+        int t = acc_read_track(cg, n);
+        // 0.45.45 (finding 170): al, ah or ax written again after that line is only part of the name read.
+        const char* part = t >= 0 && g_acc[t].part ? ", and what is written after that line is only part of it" : "";
         if (line == n->line && !loop_back)
             diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
-                       "overwrites before this read; put %s first in the expression, or copy it before this "
-                       "line: %s = %s;", n->name, what, n->name, copy, acc);
+                       "overwrites before this read%s; put %s first in the expression, or copy it before this "
+                       "line: %s = %s;", n->name, what, part, n->name, copy, acc);
         else
-            diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s; write %s "
-                       "after that line, or push(%s) before that line and pop(%s) after it", n->name, what, line,
-                       when, n->name, acc, acc);
+            diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s%s; write %s "
+                       "after that line, or push(%s) before that line and pop(%s) after it", n->name, what,
+                       line, when, part, n->name, acc, acc);
     }
 }
 
@@ -18317,9 +18327,21 @@ static int builtin_acc(Codegen* cg, AstNode* n, int* bits) {
     return -1;
 }
 
+// The bytes of track t, as part counts them.
+static int acc_all_bytes(int t) {
+    return (1 << (acc_track_bits(t) / 8)) - 1;
+}
+
+// The bytes of track t as an if leaves them: those each arm that falls through gives back (an arm
+// where the value is not lost gives all).
+static int acc_part_after(int t, const AccTrack* a) {
+    return a->lost ? a->part : acc_all_bytes(t);
+}
+
 static void acc_apply(int t, int effect, int line) {
     if (effect == ACC_SET || effect == ACC_NEW) {
         g_acc[t].lost = 0;
+        g_acc[t].part = 0;
         g_acc[t].fresh = effect == ACC_NEW;
     } else if (effect == ACC_LOSE) {
         acc_lose(t, line);
@@ -18369,12 +18391,22 @@ static void acc_after_expr(Codegen* cg, AstNode* n) {
     // A value wider than the bits the read leaves is overwritten, and one wider than the bits the write
     // gives is not new (al = 5 leaves the high bits of rax as they were). A write of ah gives al no
     // value (0.45.44): al stays as the code before left it, `mov ah, 14` or `mov ah, al` after a
-    // value in eax (before, ah = c made a read of al after it valid).
+    // value in eax (before, ah = c made a read of al after it valid). A value already overwritten gets
+    // back only the bytes written (0.45.45, finding 170): before, `al = 5` or `pop(ax)` after the
+    // accumulator was overwritten made a read of eax valid, whose bits above came from the code that
+    // overwrote it: `eax = 0x12340000; ecx = 1 + 2; al = 5; return eax;` returned 5 at -O0, without a
+    // word. ax is back once al and ah are both written again (`ah = 0; al = 5;`).
     for (int t = 0; t < ACC_TRACKS; t++) {
         int effect = t == ACC_PARAM ? param : named;
         if (high && t == ACC_AL) continue;
-        if (acc_track_bits(t) > kept)
-            effect = effect == ACC_KEEP ? ACC_LOSE : effect == ACC_NEW ? ACC_SET : effect;
+        if (acc_track_bits(t) > kept) {
+            if (effect == ACC_KEEP) effect = ACC_LOSE;
+            else if ((effect == ACC_NEW || effect == ACC_SET) && g_acc[t].lost) {
+                g_acc[t].part |= high ? 2 : (1 << (kept / 8)) - 1;
+                if ((g_acc[t].part & acc_all_bytes(t)) != acc_all_bytes(t)) continue;
+                effect = ACC_SET;
+            } else if (effect == ACC_NEW) effect = ACC_SET;
+        }
         acc_apply(t, effect, n->line);
     }
 }
@@ -18426,6 +18458,8 @@ static void acc_loop_leave(Codegen* cg, const AccTrack* saved, int body_leaves) 
         int again = body_leaves ? a->cont_lost : a->lost ? a->lost : a->cont_lost;
         AstNode* r = a->loop_read;
         if (again && r) refuse_acc_read(cg, r, again, 1);
+        // The body may not run: what it wrote again does not count after the loop.
+        a->part = !again && saved[t].lost ? saved[t].part : 0;
         a->lost = again ? again : saved[t].lost ? saved[t].lost : a->break_lost;
         a->loop_read = saved[t].loop_read ? saved[t].loop_read : again ? NULL : r;
         a->break_lost = saved[t].break_lost;
@@ -18446,6 +18480,7 @@ static void acc_restore(const AccTrack* s) {
     for (int t = 0; t < ACC_TRACKS; t++) {
         g_acc[t].lost = s[t].lost;
         g_acc[t].fresh = s[t].fresh;
+        g_acc[t].part = s[t].part;
     }
 }
 
@@ -24303,6 +24338,8 @@ static void gen_if_arms(Codegen* cg, AstNode* then_arm, AstNode* else_arm, int e
     if (else_arm) gen_stmt(cg, else_arm);
     for (int t = 0; t < ACC_TRACKS; t++) {
         AccTrack* a = &g_acc[t];
+        int then_part = acc_part_after(t, &then_end[t]), else_part = acc_part_after(t, a);
+        a->part = then_leaves ? else_part : else_leaves ? then_part : then_part & else_part;
         if (else_leaves) a->lost = 0;
         if (then_end[t].lost && !then_leaves) a->lost = then_end[t].lost;
         if (else_leaves) a->fresh = then_end[t].fresh;
