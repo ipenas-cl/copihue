@@ -7786,6 +7786,14 @@ static int lit_past_i32(VTy lit) {
     return lit.lit == 1 && lit.litv > 2147483647LL && lit.litv <= 4294967295LL;
 }
 
+// In bits 16/32, a literal no 32-bit register holds: below -2^31, above 2^32 - 1, or written as 2^63 or
+// more. Its code is the error "does not fit in 32 bits" (finding 167), which says what is wrong; the
+// operator checks say nothing more of it.
+static int lit_past_reg32(VTy lit) {
+    if (!legacy_bits() || !lit.lit) return 0;
+    return lit.lit == 2 || lit.litv < -2147483648LL || lit.litv > 4294967295LL;
+}
+
 // The literal as the source wrote it: a literal of 2^63 or more in hex (0xFFFFFFFFFFFFFFFF, not -1).
 static void lit_spelling(VTy lit, char* out, size_t n) {
     if (lit.lit == 2) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
@@ -9440,6 +9448,7 @@ static void refuse_mixed_sign(Codegen* cg, AstNode* n) {
     if (!op || n->child_count != 2 || (n->flags & AF_DIAG) || !op_sign_sensitive(op)) return;
     t[0] = expr_ty(cg, n->children[0]);
     t[1] = expr_ty(cg, n->children[1]);
+    if (lit_past_reg32(t[0]) || lit_past_reg32(t[1])) return;
     for (int ui = 0; ui < 2; ui++) {
         VTy s = t[1 - ui];
         if (!ty_unsigned_operand(t[ui]) || !ty_may_be_negative(s)) continue;
@@ -17213,6 +17222,32 @@ static int fits_imm32_val(long long v) {
     return v >= -2147483648LL && v <= 2147483647LL;
 }
 
+// A constant the 32-bit register of bits 16/32 holds, signed or unsigned: -2^31 to 2^32 - 1. A literal
+// written as 2^63 or more (wide, AF_WIDE_LIT) is those 64 bits, whatever its i64 value: no 32-bit
+// register holds 0xFFFFFFFFFFFFFFFF, though its i64 value is -1 (0.45.45, finding 167).
+static int fits_reg32(long long v, int wide) {
+    return !wide && v >= -2147483648LL && v <= 4294967295LL;
+}
+
+// The error of a constant v that does not fit the 32-bit register, written in hex with its sign.
+static void diag_wide_const(int line, int col, long long v, int wide) {
+    unsigned long long mag = (!wide && v < 0) ? 0ULL - (unsigned long long)v : (unsigned long long)v;
+    diag_error(line, col, "constant %s0x%llX does not fit in 32 bits (bits %d)", !wide && v < 0 ? "-" : "", mag,
+               g_fn_bits);
+}
+
+// 0.45.45 (finding 167). `-L` with a literal L of 2^31 + 1 to 2^32 - 1 in bits 16/32 is below -2^31, and
+// `neg eax` of L gives 2^32 - L, a positive number: with a: i64 = 5, `a < -0x90000000` was true, and
+// `-0x90000000 / a` positive, without a word. A literal of 2^32 or more is already the error of the
+// literal; this is the same error for its negation.
+static void refuse_wide_negated_literal(AstNode* n) {
+    AstNode* c = n->child_count == 1 ? n->children[0] : NULL;
+    long long v;
+    if (!n->op || n->op[0] != '-' || !c || c->type != AST_NUMBER || !c->value || (c->flags & AF_WIDE_LIT)) return;
+    if (!parse_i64(c->value, &v) || v <= 2147483648LL || v > 4294967295LL) return;
+    diag_wide_const(n->line, n->col, -v, 0);
+}
+
 // ---- the width a scalar slot is read at (0.45.37, finding 128) ----
 // A scalar local or global is an 8-byte slot, stored whole with the value's extension, and read
 // whole. A store through its address (`*p = v` with `p = &x`, a callee that writes through it, an
@@ -19874,9 +19909,8 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
     if (n->type == AST_NUMBER) {
         long long nv;
         if (legacy_bits()) {
-            if (n->value && parse_i64(n->value, &nv) && (nv < -2147483648LL || nv > 4294967295LL))
-                diag_error(n->line, n->col, "constant 0x%llX does not fit in 32 bits (bits %d)",
-                           (unsigned long long)nv, g_fn_bits);
+            if (n->value && parse_i64(n->value, &nv) && !fits_reg32(nv, n->flags & AF_WIDE_LIT))
+                diag_wide_const(n->line, n->col, nv, n->flags & AF_WIDE_LIT);
             emit(cg, "    mov eax, %s\n", n->value);
         } else emit(cg, "    mov rax, %s\n", n->value);
     } else if (n->type == AST_STRING) {
@@ -20002,6 +20036,7 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
     } else if (n->type == AST_UNARY) {
         // Unary operators: '-' (negation) and '!' (logical NOT)
         if (n->children && n->child_count > 0) {
+            if (legacy_bits()) refuse_wide_negated_literal(n);
             gen_expr(cg, n->children[0]);
             if (legacy_bits()) {
                 if (n->op && n->op[0] == '-') emit(cg, "    neg eax\n");

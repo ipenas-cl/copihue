@@ -1,0 +1,19 @@
+tests/errors/memfix_wide_negative_bits32.lap:12:13: error: constant -0x90000000 does not fit in 32 bits (bits 32)
+     12 |     if (t < -0x90000000) { go = 1; }
+        |             ^
+tests/errors/memfix_wide_negative_bits32.lap:13:11: error: constant -0x80000001 does not fit in 32 bits (bits 32)
+     13 |     go = (-2147483649 / t) as u32;
+        |           ^
+tests/errors/memfix_wide_negative_bits32.lap:14:13: error: constant -0x90000000 does not fit in 32 bits (bits 32)
+     14 |     if (t > K) { go = 2; }
+        |             ^
+tests/errors/memfix_wide_negative_bits32.lap:19:13: error: constant 0xFFFFFFFFFFFFFFFF does not fit in 32 bits (bits 32)
+     19 |     if (v < 0xFFFFFFFFFFFFFFFF) { go = 1; }
+        |             ^
+tests/errors/memfix_wide_negative_bits32.lap:20:15: error: constant 0xFFFFFFFF80000000 does not fit in 32 bits (bits 32)
+     20 |     go = (v & 0xFFFFFFFF80000000) as u32;
+        |               ^
+tests/errors/memfix_wide_negative_bits32.lap:24:18: error: constant -0xFFFFFFFF does not fit in 32 bits (bits 16)
+     24 |     let x: i64 = -0xFFFFFFFF;
+        |                  ^
+6 errors, compilation failed
