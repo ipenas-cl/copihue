@@ -1,0 +1,74 @@
+// What still overwrites the accumulator of a naked function around the builtins (0.45.44). A builtin
+// whose instruction writes its result there (lodsb, inb, int, cpuid...) or leaves it (pushfd,
+// popfd, stosb, outb, lgdt of a data label...) is followed as that instruction; the code of its
+// arguments is followed as it is generated, and the arguments of outb and of lgdt of an address go
+// through eax. sizeof() is a value of the compiler, like a literal; ah = c moves c through al; and in
+// a loop a read before lodsb() in the turn is what the end of the previous turn left.
+let o: u32;
+
+bits 16 naked fn port_first() {
+    lodsb();
+    outb(0x3F8, al);
+}
+
+bits 16 naked fn table_address() {
+    eax = 0x534D4150;
+    lgdt(0x500);
+    if (eax == 0) { hlt(); }
+}
+
+bits 16 naked fn table_address_ax() {
+    ax = 5;
+    lgdt(0x500);
+    if (ax == 0) { hlt(); }
+}
+
+bits 16 naked fn table_address_al() {
+    lodsb();
+    lgdt(0x500);
+    if (al == 0) { hlt(); }
+}
+
+bits 16 naked fn same_line() {
+    eax = 5;
+    ecx = 1 + eax;
+}
+
+bits 16 naked fn high_from_value() {
+    let c: u8 = 0x0E;
+    lodsb();
+    ah = c;
+    if (al == 0) { hlt(); }
+}
+
+bits 16 naked fn read_before_lods() {
+    lodsb();
+    while (al != 0) {
+        outb(0x3F8, 65);
+        lodsb();
+        lgdt(0x500);
+    }
+}
+
+bits 32 naked fn after_sizeof() {
+    eax = 7;
+    ecx = sizeof(u64);
+    o = eax as u32;
+}
+
+bits 32 naked fn msr_value() {
+    eax = 5;
+    wrmsr(0x10, 7);
+    o = eax as u32;
+}
+
+naked fn table_address64(p) {
+    rax = 5;
+    lgdt(p);
+    rsi = rax;
+    return;
+}
+
+fn main() -> i64 {
+    return 0;
+}

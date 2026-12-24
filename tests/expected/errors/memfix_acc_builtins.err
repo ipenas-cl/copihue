@@ -1,0 +1,31 @@
+tests/errors/memfix_acc_builtins.lap:11:17: error: 'al' is part of ax, the accumulator, which the code in front of it on this line overwrites before this read; put al first in the expression, or copy it before this line: si = ax;
+     11 |     outb(0x3F8, al);
+        |                 ^
+tests/errors/memfix_acc_builtins.lap:17:9: error: 'eax' is the accumulator, which line 16 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it
+     17 |     if (eax == 0) { hlt(); }
+        |         ^
+tests/errors/memfix_acc_builtins.lap:23:9: error: 'ax' is the accumulator, which line 22 overwrites before this read; write ax after that line, or push(ax) before that line and pop(ax) after it
+     23 |     if (ax == 0) { hlt(); }
+        |         ^
+tests/errors/memfix_acc_builtins.lap:29:9: error: 'al' is part of ax, the accumulator, which line 28 overwrites before this read; write al after that line, or push(ax) before that line and pop(ax) after it
+     29 |     if (al == 0) { hlt(); }
+        |         ^
+tests/errors/memfix_acc_builtins.lap:34:15: error: 'eax' is the accumulator, which the code in front of it on this line overwrites before this read; put eax first in the expression, or copy it before this line: esi = eax;
+     34 |     ecx = 1 + eax;
+        |               ^
+tests/errors/memfix_acc_builtins.lap:41:9: error: 'al' is part of ax, the accumulator, which line 40 overwrites before this read; write al after that line, or push(ax) before that line and pop(ax) after it
+     41 |     if (al == 0) { hlt(); }
+        |         ^
+tests/errors/memfix_acc_builtins.lap:46:12: error: 'al' is part of ax, the accumulator, which line 49 overwrites before the loop comes back to this read; write al after that line, or push(ax) before that line and pop(ax) after it
+     46 |     while (al != 0) {
+        |            ^
+tests/errors/memfix_acc_builtins.lap:56:9: error: 'eax' is the accumulator, which line 55 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it
+     56 |     o = eax as u32;
+        |         ^
+tests/errors/memfix_acc_builtins.lap:62:9: error: 'eax' is the accumulator, which line 61 overwrites before this read; write eax after that line, or push(eax) before that line and pop(eax) after it
+     62 |     o = eax as u32;
+        |         ^
+tests/errors/memfix_acc_builtins.lap:68:11: error: 'rax' is the accumulator, which line 67 overwrites before this read; write rax after that line, or push(rax) before that line and pop(rax) after it
+     68 |     rsi = rax;
+        |           ^
+10 errors, compilation failed

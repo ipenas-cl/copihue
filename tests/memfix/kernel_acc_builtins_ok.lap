@@ -1,0 +1,279 @@
+// Flat kernel at 0x8000 for QEMU (0.45.44), with and without --checked: what each builtin of one
+// instruction leaves in the accumulator of a naked function, in 64 bits and in bits 32 before long
+// mode (_start calls those and kmain checks what they stored). lodsb(), inb(), cpuid(), rdtsc(),
+// rdmsr(), read_cr0() and int_carry() write their result there, also in a loop whose end overwrites
+// it; pushfd() and popfd(), stosb() and stosd(), rep_movsb(), write_cr0(), wrmsr(), lgdt() of a data
+// label, fence(), cpu_pause() and swapgs() leave the value the program put there. 0.45.42 refused
+// every read of the accumulator after them. COM1 says MEMOK, or FAIL and the number of the first
+// check that failed.
+
+let bad: i64 = 0;
+let o_flags: u32;
+let o_port: u32;
+let o_count: u32;
+let o_asm_count: u32;
+let o_stos: u32;
+let o_efer: u32;
+let o_lgdt: u32;
+let cell: i64 = 0;
+let pair: [i64; 2];
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+data text { db 67, 79, 80, 73, 72, 85, 69, 0; }
+data word32 { dd 0; }
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+naked fn flags_keep(n) {
+    rax = 0x1234;
+    pushfd();
+    popfd();
+    return rax;
+}
+
+naked fn stos_keep(p: *i64) {
+    cld();
+    rax = 0x41;
+    stosb();
+    return rax;
+}
+
+naked fn movs_keep(p: *i64) {
+    rsi = p;
+    rdi = p + 8;
+    rax = 77;
+    asm("mov rcx, 8");
+    cld();
+    rep_movsb();
+    return rax;
+}
+
+naked fn port_value(n) {
+    outb(0x3FF, 0x5A);
+    inb(0x3FF);
+    return rax;
+}
+
+naked fn cpuid_value(n) {
+    cpuid(0);
+    return rax;
+}
+
+naked fn cr0_kept(n) {
+    read_cr0();
+    write_cr0(rax);
+    return rax;
+}
+
+naked fn carry_value(n) {
+    stc();
+    int_carry();
+    return rax;
+}
+
+naked fn quiet_keep(n) {
+    rax = 9;
+    fence();
+    cpu_pause();
+    swapgs();
+    swapgs();
+    return rax;
+}
+
+naked fn tsc_value(n) {
+    rdtsc();
+    return rax;
+}
+
+naked fn efer_value(n) {
+    rdmsr(0xC0000080);
+    return rax;
+}
+
+naked fn lods_count(p) {
+    rsi = p;
+    rdx = 0;
+    cld();
+    while (1) {
+        lodsb();
+        if (al == 0) { break; }
+        rdx = rdx + 1;
+    }
+    rax = rdx;
+    return rax;
+}
+
+naked fn asm_lods_count(p) {
+    rsi = p;
+    rdx = 0;
+    cld();
+    while (1) {
+        asm("lodsb");
+        if (al == 0) { break; }
+        rdx = rdx + 1;
+    }
+    rax = rdx;
+    return rax;
+}
+
+bits 32 naked fn flags_keep32() {
+    eax = 0x1234;
+    pushfd();
+    popfd();
+    o_flags = eax as u32;
+}
+
+bits 32 naked fn port_value32() {
+    outb(0x3FF, 0x77);
+    inb(0x3FF);
+    o_port = eax as u32;
+}
+
+bits 32 naked fn lods_count32() {
+    esi = text;
+    edx = 0;
+    while (1) {
+        lodsb();
+        if (al == 0) { break; }
+        edx = edx + 1;
+    }
+    o_count = edx as u32;
+}
+
+bits 32 naked fn asm_lods_count32() {
+    esi = text;
+    edx = 0;
+    while (1) {
+        asm("lodsb");
+        if (al == 0) { break; }
+        edx = edx + 1;
+    }
+    o_asm_count = edx as u32;
+}
+
+bits 32 naked fn stos_keep32() {
+    edi = word32;
+    eax = 0x11223344;
+    stosd();
+    o_stos = eax as u32;
+}
+
+bits 32 naked fn gdt_keep32() {
+    eax = 0x55;
+    lgdt(gdtr);
+    o_lgdt = eax as u32;
+}
+
+bits 32 naked fn long_mode_on() {
+    rdmsr(0xC0000080);
+    eax = eax | 0x100;
+    wrmsr(0xC0000080, eax);
+    o_efer = eax as u32;
+}
+
+fn kmain() -> i64 {
+    check(1, flags_keep(5) == 0x1234);
+    check(2, stos_keep(&cell) == 0x41);
+    check(3, cell == 0x41);
+    pair[0] = 0x123456789;
+    pair[1] = 0;
+    check(4, movs_keep(&pair[0]) == 77);
+    check(5, pair[1] == 0x123456789);
+    check(6, port_value(5) == 0x5A);
+    check(7, cpuid_value(5) == cpuid(0));
+    check(8, cr0_kept(5) == read_cr0());
+    check(9, carry_value(5) == 1);
+    check(10, quiet_keep(5) == 9);
+    check(11, tsc_value(5) != 0);
+    check(12, (efer_value(5) & 0x100) != 0);
+    check(13, lods_count(text) == 7);
+    check(14, asm_lods_count(text) == 7);
+    check(15, o_flags == 0x1234);
+    check(16, o_port == 0x77);
+    check(17, o_count == 7);
+    check(18, o_asm_count == 7);
+    check(19, o_stos == 0x11223344);
+    check(20, o_lgdt == 0x55);
+    check(21, (o_efer & 0x100) != 0);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    flags_keep32();
+    port_value32();
+    lods_count32();
+    asm_lods_count32();
+    stos_keep32();
+    gdt_keep32();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    long_mode_on();
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

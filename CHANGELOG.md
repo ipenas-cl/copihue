@@ -2,6 +2,42 @@
 
 Todos los cambios importantes del proyecto.
 
+## [0.45.44] - 2026-12-24
+
+Rama `fix/s64-acc`, sobre 0.45.43 (`91a2499`); los hallazgos de esta (163 a 166) los reportó LapageriaOS (`docs/DESIGN_SELFHOST_S1.md` §7). LapageriaOS reportó seis lecturas del acumulador en su arranque (`boot.lap:41`, `:47`, `stage2.lap:172`, `:178`, `:243`, `:270`) que compilan con 0.45.34 y fallan con 0.45.40 a 0.45.42 con `copihue --boot -S`. La causa era la regla del acumulador de las funciones naked (0.45.39, hallazgo 137), que tomaba todo builtin que no fuera una instrucción quieta como algo que pisa el acumulador. Se auditaron todos los builtins de `gen_core_builtin` contra el ensamblador que emiten.
+
+### Fixed
+- **Un builtin se sigue como la instrucción que emite** (163). `lodsb(); c = al`, `int(0x15); sig = eax` y `pop(eax); push(ecx); popfd(); if (eax == ecx)` eran error. Ahora, después de sus argumentos (que se siguen al generarse y siguen pisando el acumulador cuando no son él mismo):
+  - dan un resultado nuevo: `lodsb` (en `al`; lo de arriba queda como estaba), `inb`, `inw`, `inl` (ponen `eax` en cero antes del `in`), `int(n)` (como `syscall()` y `asm("int n")`), `cpuid`, `cpuid_edx`, `rdtsc`, `rdmsr`, `read_cr0`..`read_cr4`, `read_rflags`, `irq_save`, `rdrand`, `rdseed`, `int_carry` y `save_context`;
+  - lo conservan: `pushfd`, `popfd`, `stosb`, `stosd`, los ocho `rep_*`, `outb`, `outw`, `outl`, `lgdt`, `lidt`, `invlpg`, `ltr`, `wrmsr`, `write_cr0`, `write_cr3`, `write_cr4`, `set_syscall_stack`, `irq_restore`, `swapgs`, `iretq`, `sysretq`, `retfq`, `ljmp`, y `fence` y `cpu_pause` como sentencia (los quietos `cli`, `sti`, `hlt`, `pause`, `cld`, `std`, `stc`, `clc`, `ud2` ya lo conservaban);
+  - lo pisan: `sizeof`, `offsetof`, `label_addr`, `section_start`, `section_end`, `bss_start`, `bss_end`, `div_raw`, `rem_raw`, los atómicos (un valor que calcula el compilador), `far_jump` (`lea rax`), `restore_context` (`mov rax`), y `fence` o `cpu_pause` como valor (`xor eax, eax`).
+  `wrmsr(msr, v)` en `bits 16`/`32` saca `v` de vuelta a `eax` después del número del MSR, que ya no cuenta como pisarlo.
+- **`asm("lodsb")` en un bucle da un valor de esa vuelta** (164). Un `asm` que nombra el acumulador le daba el valor del programa pero no nuevo, así que con un `int(0x10)` al final del bucle la lectura de `al` era error al volver. Ahora un `asm` con una instrucción que escribe su resultado ahí (`lodsb`, `lodsw`, `lodsd`, `lodsq`, `in`, `rdtsc`, `rdtscp`, `rdmsr`, `rdpmc`, `cpuid`, `xgetbv`, `int`, `syscall`) y sin `pop` ni `xchg` da un valor nuevo del ancho que escribe.
+- **Una escritura de `ah` ya no hace válida una lectura de `al`** (165). `ah = c` es `mov eax, [c]` y `mov ah, al`, así que en `lodsb(); ah = c; if (al == 0)` se comparaba `c`, sin mensaje. Ahora es el error del acumulador. Ningún programa del repositorio lo tiene.
+
+### Changed
+- **Mensaje: la lectura de `eax` en `bits 16`** (166) pide `push(eax)`/`pop(eax)` y `esi = eax` (antes `push(ax)`/`pop(ax)` y `si = ax`, que guardan la mitad baja). `ax`, `al` y `ah` siguen con `ax` y `si`; `bits 32` con `eax` y `esi`; 64 bits con `rax` y `rsi`.
+- **Qué puede romper:** un programa que leía `al` después de `ah = v` con el acumulador ya pisado deja de compilar (el valor que leía no era el suyo). Un script que lea el mensaje de `eax` en `bits 16` debe tomar el nuevo. Nada más deja de compilar: lo demás son rechazos de más que se quitan.
+- **Programas de `tests/`, `examples/` y `bench/` que cambian o dejan de compilar** (contra 0.45.42, 1035 programas, `-S` en `-O0`, `-O2`, `--freestanding`, `--flat 0x10000` y `--boot`): ninguno existente; cambian solo las cuatro pruebas nuevas (20 de 5175 compilaciones).
+
+### Archivos existentes que cambiaron
+- `compiler/bootstrap-c/copihue.c`: `builtin_acc` y `asm_acc_result` (nuevas), `acc_after_expr` (builtins, `asm`, `ah`), `wrmsr` de `bits 16`/`32` en `gen_core_builtin` (`acc_save`/`acc_restore`, declaradas antes), `refuse_acc_read` (166), `LANG_VERSION`.
+- `tests/memfix/run.sh`: el kernel nuevo en la lista de QEMU (cuatro construcciones) y su línea en la cabecera.
+- README (versión, la lista, «The accumulator after a builtin in a naked function», Messages (0.45.44), lo que no se hizo), `docs/REFERENCE.md` (la tabla de los builtins y el acumulador, el registro del mensaje en `bits 16`), `docs/DESIGN_SELFHOST_S1.md` §7 (163 a 166, estado), `docs/DESIGN_SECURITY.md` (§2.42).
+- `tools/selfhost/corpus.txt`: sin cambio (366); las pruebas nuevas son naked o de directorios que el corpus no toma.
+
+### Pruebas
+- `tests/boot/acc_bios.lap` (QEMU: `COPIHUE`; modo real con E820, la prueba de CPUID por EFLAGS con `popfd()`, `lodsb()` y `asm("lodsb")` en bucles; 0.45.42: 5 errores).
+- `tests/memfix/kernel_acc_builtins_ok.lap` (QEMU, 21 comprobaciones en 64 bits y `bits 32`, `MEMOK` en las cuatro construcciones; 0.45.42 no lo compila).
+- `tests/freestanding/acc_builtins_ok.lap` (los casos mínimos de LapageriaOS tal cual, golden de ensamblador a `-O0` y `-O2`; 0.45.42: 5 errores).
+- `tests/errors/memfix_acc_builtins.lap` (10 errores: lo que sigue pisando de verdad y los mensajes de `eax`, `ax` y `al` en `bits 16`).
+- `tests/run_tests.sh` en esta Mac (sin `--nasm` ni `--native`): 644 pasan, 2 fallan, 5 omitidas (0.45.42: 639/2/5); las 2 de siempre con el nasm 3.02 local, `tests/flat/generic.lap` y `tests/boot/edx_keep.lap`. memfix 2102 comprobaciones, 0 fallas (+10: el kernel nuevo en cuatro construcciones y el error nuevo en seis modos); assign 66, ginit 61, ms64 88, pic 48, efi 57, sret 128. `copihue` con `-O2 -Wall -Werror` (clang) sin avisos.
+- **Verificado en Linux** (Debian, gcc 14.2, nasm 2.16.03; sin QEMU en la máquina), sobre 0.45.43 (`91a2499`): `gcc-14 -O2 -Wall -Werror` sin advertencias (se conserva `low_bits[32]` de 0.45.40). `tests/run_tests.sh` 1014 pasan, 0 fallan (`tests/memfix` 1882 comprobaciones); las corridas de kernels y de arranque en QEMU (`kernel_acc_builtins_ok`, `acc_bios`) quedaron omitidas aquí y las corre el CI. Los tres casos mínimos de LapageriaOS (`lodsb()`, `int(0x15)`, `popfd()`) y `lodsb()` en un bucle `while` fallan con 0.45.42 y con 0.45.43 y compilan con `--boot -S` en 0.45.44. Con 0.45.42 y 0.45.43: `acc_bios`, `acc_builtins_ok` y `kernel_acc_builtins_ok` no compilan, y `memfix_acc_builtins` da 9 errores distintos de su `.err`; con 0.45.44 `acc_bios --boot` da el `.hex` exacto, `acc_builtins_ok` da el golden de ensamblador a `-O0` y `-O2`, el kernel compila en sus cuatro construcciones y `memfix_acc_builtins` da el `.err` exacto (`-S`, `-S -O2` y `--freestanding`). Ningún `.err` existente cambia. En la copia local de LapageriaOS (`ex-09-pin-0444`), `boot.lap` da 2 errores del acumulador con 0.45.42 y compila con `--boot` en 0.45.44; `stage2.lap` da 4 errores del acumulador con 0.45.42 y 5 con 0.45.43 (el quinto es el hallazgo 159: `cpuid(0x80000000) < 0x80000001` en `bits 16`, línea 249), y con 0.45.44 le queda solo ese error del 159, que se va al escribir `(cpuid(0x80000000) as u32) < 0x80000001`. Corpus S0, ELF byte a byte contra 0.45.43: 732 iguales y 0 distintos. `cmpasm -S` contra 0.45.43 (`-O0`, `-O2`, `--freestanding`, `--flat`, `--flat --pic`): 5 diferencias, todas de pruebas nuevas que 0.45.43 rechaza en esos modos (`acc_bios`, `acc_builtins_ok`, `kernel_acc_builtins_ok`); ningún programa existente cambia su `-S`. `tests/x64/run.sh`: solo las seis codificaciones de `xchg` del nasm local; 756 programas idénticos a nasm, 0 distintos.
+- No probado aquí: `--nasm`, `--native`, gcc `-Werror`, y LapageriaOS mismo (sus fuentes no están en esta máquina: se probaron sus casos mínimos y el bucle con `int(0x10)`).
+
+### Abierto
+- Una escritura más angosta que un valor pisado (`al = 5`, `pop(ax)`) hace válida la lectura del nombre más ancho, como desde 0.45.39 (cerrarlo rechazaría `ah = 0; al = 5;` seguido de `ax`).
+
 ## [0.45.43] - 2026-12-18
 
 Corrección primero, medido antes con 0.45.42 (`03e45d9`). En `docs/DESIGN_SELFHOST_S1.md` §7 y `docs/DESIGN_SECURITY.md` no quedaba ningún abierto de corrección (40, 119, 122, las tres formas del marco y 127 son medición o diseño); la corrección salió de la medición pedida de un `i64` con un literal de 2^31 o más en `bits 16`/`32`. Las otras mediciones (`-O2` hospedado con anchos y bucles, el 127) no encontraron ningún valor equivocado nuevo.

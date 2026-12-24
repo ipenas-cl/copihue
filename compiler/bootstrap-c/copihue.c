@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.43"
+#define LANG_VERSION  "0.45.44"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -827,6 +827,8 @@ static void acc_overwritten(int line) {
 
 // The accumulator is followed in this function: every function in bits 16/32 is naked.
 static int acc_tracked(void) { return (g_fn_flags & AF_NAKED) || legacy_bits(); }
+static void acc_save(AccTrack* s);
+static void acc_restore(const AccTrack* s);
 
 // Named machine registers. A real local or global of the same name wins.
 // 64-bit names are rejected in bits 16 and bits 32: nasm has no encoding
@@ -12872,10 +12874,15 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             // edx:eax is the value. Zero the high half first so a plain integer
             // writes edx = 0; rdmsr inside the value expression overwrites edx
             // with the MSR's real high half, and the OR below preserves it.
+            // The value is popped back into eax: the accumulator holds again what it held
+            // after the value (0.45.44; before, the code of the MSR number overwrote it).
+            AccTrack value[ACC_TRACKS];
             emit(cg, "    xor edx, edx\n");
             gen_expr(cg, n->children[1]);
             emit(cg, "    push eax\n    push edx\n");
+            acc_save(value);
             gen_expr(cg, n->children[0]);
+            acc_restore(value);
             emit(cg, "    mov ecx, eax\n    pop edx\n    pop eax\n    wrmsr\n");
         } else {
             gen_two_args(cg, n);                 // rdx = msr, rax = value
@@ -18093,11 +18100,15 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
 static const char* acc_reg(void) { return g_fn_bits == 16 ? "ax" : g_fn_bits == 32 ? "eax" : "rax"; }
 static const char* acc_copy_reg(void) { return g_fn_bits == 16 ? "si" : g_fn_bits == 32 ? "esi" : "rsi"; }
 
-// n reads a followed value after line overwrote it, there or when the loop comes back to it.
+// n reads a followed value after line overwrote it, there or when the loop comes back to it. The
+// register the message pushes or copies holds all of the name read (0.45.44): eax in bits 16 is
+// pushed as eax and copied to esi (before, push(ax) and si = ax kept only its low half).
 static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
     const Symbol* s = symtab_lookup_symbol(cg->symtab, n->name);
     const char* when = loop_back ? "the loop comes back to this read" : "this read";
-    const char* acc = acc_reg();
+    int wide = g_fn_bits == 16 && !strcmp(n->name, "eax");
+    const char* acc = wide ? "eax" : acc_reg();
+    const char* copy = wide ? "esi" : acc_copy_reg();
     char what[32], decl[96];
     if (n->type == AST_CALL) {
         diag_error(n->line, n->col, "syscall() takes its number from rax, which line %d overwrites before %s; "
@@ -18107,14 +18118,14 @@ static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
         diag_error(n->line, n->col, "'%s' lives in %s, which line %d overwrites before %s; copy it to a local "
                    "at the start of the function: let t%s = %s;", n->name, s->hwreg, line, when, decl, n->name);
     } else {
-        if (!strcmp(n->name, acc) || (legacy_bits() && !strcmp(n->name, "eax")))
+        if (!strcmp(n->name, acc))
             snprintf(what, sizeof what, "is");
         else
             snprintf(what, sizeof what, "is part of %s,", acc);
         if (line == n->line && !loop_back)
             diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
                        "overwrites before this read; put %s first in the expression, or copy it before this "
-                       "line: %s = %s;", n->name, what, n->name, acc_copy_reg(), acc);
+                       "line: %s = %s;", n->name, what, n->name, copy, acc);
         else
             diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s; write %s "
                        "after that line, or push(%s) before that line and pop(%s) after it", n->name, what, line,
@@ -18156,6 +18167,7 @@ static void acc_read(Codegen* cg, AstNode* n) {
 
 static int asm_quiet(const char* src);
 static int asm_names_acc(const char* src);
+static int asm_acc_result(const char* src);
 static const char* asm_text(AstNode* n);
 
 // A call that emits one instruction that writes no register: cli(), hlt(), asm("pause").
@@ -18182,6 +18194,41 @@ static int call_result_acc(Codegen* cg, AstNode* n) {
 // call's result), or overwrites it.
 enum { ACC_KEEP, ACC_SET, ACC_NEW, ACC_LOSE };
 
+// What the instruction of a builtin does to the accumulator (0.45.44), as gen_core_builtin emits it
+// once its arguments are in place (the code of each argument is followed as it is generated, so an
+// argument that is not the accumulator itself still overwrites it: outb(0x3F8, al) reads the low
+// byte of the port). ACC_NEW when the instruction writes its result there, *bits the low bits it
+// writes: lodsb is al (ax, eax and rax keep the bits above it); in and inb zero eax first; int(n)
+// returns in it like syscall() and asm("int n"). ACC_KEEP when it does not write it: the flags and
+// the stack (pushfd, popfd), stos and movs (they read al or eax), a port, an MSR, a control register
+// or a table written from it or from memory, swapgs, a return or a far jump; fence() and
+// cpu_pause() as a statement (as a value they are `xor eax, eax`). -1 for the others: their value is
+// one the compiler computes there (sizeof, offsetof, label_addr, section_start, div_raw, an atomic),
+// or they use rax on the way (far_jump: lea rax, restore_context: mov rax), and they overwrite it.
+// Before, every builtin that was not a quiet call overwrote it: `lodsb(); c = al` and
+// `int(0x15); s = eax` were errors, and so was eax after popfd().
+static int builtin_acc(Codegen* cg, AstNode* n, int* bits) {
+    static const char* const result[] = { "lodsb", "inb", "inw", "inl", "int", "rdmsr", "rdtsc", "cpuid",
+                                          "cpuid_edx", "read_cr0", "read_cr2", "read_cr3", "read_cr4",
+                                          "read_rflags", "irq_save", "rdrand", "rdseed", "int_carry",
+                                          "save_context" };
+    static const char* const keep[] = { "stosb", "stosd", "pushfd", "popfd", "swapgs", "outb", "outw", "outl",
+                                        "lidt", "lgdt", "invlpg", "ltr", "wrmsr", "write_cr0", "write_cr3",
+                                        "write_cr4", "set_syscall_stack", "irq_restore", "iretq", "sysretq",
+                                        "retfq", "ljmp" };
+    const char* mnem;
+    int wide;
+    if (n->type != AST_CALL || n->qual || !n->name || find_func(cg, n->name)) return -1;
+    *bits = !strcmp(n->name, "lodsb") ? 8 : 64;
+    for (size_t k = 0; k < sizeof result / sizeof result[0]; k++)
+        if (!strcmp(n->name, result[k])) return ACC_NEW;
+    for (size_t k = 0; k < sizeof keep / sizeof keep[0]; k++)
+        if (!strcmp(n->name, keep[k])) return ACC_KEEP;
+    if (rep_insn(n->name, &mnem, &wide)) return ACC_KEEP;
+    if (!strcmp(n->name, "fence") || !strcmp(n->name, "cpu_pause")) return n == g_stmt_expr ? ACC_KEEP : -1;
+    return -1;
+}
+
 static void acc_apply(int t, int effect, int line) {
     if (effect == ACC_SET || effect == ACC_NEW) {
         g_acc[t].lost = 0;
@@ -18200,17 +18247,24 @@ static void acc_apply(int t, int effect, int line) {
 // it does that, and an asm that is not quiet overwrites it. Anything else overwrites every value.
 static void acc_after_expr(Codegen* cg, AstNode* n) {
     const char* text = asm_text(n);
-    int param = ACC_LOSE, named = ACC_LOSE, kept = 64;
+    int param = ACC_LOSE, named = ACC_LOSE, kept = 64, insn, high = 0;
     AstNode dst;
     if (n->type == AST_IDENT && acc_name(cg, n)) {
         param = named = ACC_KEEP;
         kept = acc_kept_bits(cg, n);
     } else if (text) {
+        // An instruction that writes its result in the accumulator gives it a new value (0.45.44:
+        // asm("lodsb") in a loop is a value of that turn).
         param = asm_quiet(text) ? ACC_KEEP : ACC_LOSE;
-        named = asm_names_acc(text) ? ACC_SET : ACC_KEEP;
+        kept = asm_acc_result(text);
+        named = kept ? ACC_NEW : asm_names_acc(text) ? ACC_SET : ACC_KEEP;
+        if (!kept) kept = 64;
     } else if (quiet_call(cg, n) || builtin_call(cg, n, "push") || n->type == AST_FIELD_ASSIGN ||
                n->type == AST_ARRAY_ASSIGN || n->type == AST_CAST) {
         param = named = ACC_KEEP;
+    } else if ((insn = builtin_acc(cg, n, &kept)) >= 0) {
+        named = insn;
+        param = insn == ACC_KEEP ? ACC_KEEP : ACC_LOSE;
     } else if (call_result_acc(cg, n)) {
         named = ACC_NEW;
     } else if ((n->type == AST_ASSIGN && n->name) || (builtin_call(cg, n, "pop") && n->child_count == 1)) {
@@ -18220,13 +18274,17 @@ static void acc_after_expr(Codegen* cg, AstNode* n) {
         else {
             named = set;
             kept = acc_kept_bits(cg, &dst);
+            high = !strcmp(dst.name, "ah");
             if (symtab_lookup_symbol(cg->symtab, dst.name)) param = set;
         }
     }
     // A value wider than the bits the read leaves is overwritten, and one wider than the bits the write
-    // gives is not new (al = 5 leaves the high bits of rax as they were).
+    // gives is not new (al = 5 leaves the high bits of rax as they were). A write of ah gives al no
+    // value (0.45.44): al stays as the code before left it, `mov ah, 14` or `mov ah, al` after a
+    // value in eax (before, ah = c made a read of al after it valid).
     for (int t = 0; t < ACC_TRACKS; t++) {
         int effect = t == ACC_PARAM ? param : named;
+        if (high && t == ACC_AL) continue;
         if (acc_track_bits(t) > kept)
             effect = effect == ACC_KEEP ? ACC_LOSE : effect == ACC_NEW ? ACC_SET : effect;
         acc_apply(t, effect, n->line);
@@ -28650,6 +28708,34 @@ static int asm_names_acc(const char* src) {
         for (size_t k = 0; k < sizeof names / sizeof names[0]; k++)
             if (asm_is(w, len, names[k])) return 1;
     return 0;
+}
+
+// The low bits of the accumulator that an instruction of the text of asm(...) writes with its result
+// (0.45.44): lodsb 8, lodsw 16, lodsd 32, lodsq 64; in by its first operand (al, ax, eax); rdtsc,
+// rdtscp, rdmsr, rdpmc, cpuid and xgetbv write eax; int and syscall return in all of it. A write of
+// eax in 64-bit code clears the high half: all of rax. 0 for none, and for a text that also pops or
+// exchanges, which may put back a value from before.
+static int asm_acc_result(const char* src) {
+    static const char* const eax_out[] = { "rdtsc", "rdtscp", "rdmsr", "rdpmc", "cpuid", "xgetbv", "lodsd" };
+    static const char* const back[] = { "pop", "popa", "popad", "xchg", "cmpxchg" };
+    size_t n = strlen(src), i = 0, len;
+    const char* w;
+    int bits = 0, after_in = 0;
+    while ((w = asm_next_word(src, n, &i, &len))) {
+        int b = 0;
+        for (size_t k = 0; k < sizeof back / sizeof back[0]; k++)
+            if (asm_is(w, len, back[k])) return 0;
+        for (size_t k = 0; k < sizeof eax_out / sizeof eax_out[0]; k++)
+            if (asm_is(w, len, eax_out[k])) b = 32;
+        if (after_in) b = asm_is(w, len, "al") ? 8 : asm_is(w, len, "ax") ? 16 : asm_is(w, len, "eax") ? 32 : 0;
+        after_in = asm_is(w, len, "in");
+        if (asm_is(w, len, "lodsb")) b = 8;
+        else if (asm_is(w, len, "lodsw")) b = 16;
+        else if (asm_is(w, len, "lodsq") || asm_is(w, len, "int") || asm_is(w, len, "syscall")) b = 64;
+        if (b == 32 && !legacy_bits()) b = 64;
+        if (b > bits) bits = b;
+    }
+    return bits;
 }
 
 // The text of n if n is asm("..."), else NULL (asm takes one string literal;
