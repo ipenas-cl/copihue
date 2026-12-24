@@ -2,6 +2,42 @@
 
 Todos los cambios importantes del proyecto.
 
+## [0.45.43] - 2026-12-18
+
+Corrección primero, medido antes con 0.45.42 (`03e45d9`). En `docs/DESIGN_SELFHOST_S1.md` §7 y `docs/DESIGN_SECURITY.md` no quedaba ningún abierto de corrección (40, 119, 122, las tres formas del marco y 127 son medición o diseño); la corrección salió de la medición pedida de un `i64` con un literal de 2^31 o más en `bits 16`/`32`. Las otras mediciones (`-O2` hospedado con anchos y bucles, el 127) no encontraron ningún valor equivocado nuevo.
+
+### Fixed
+- **En `bits 16`/`32` un literal de 2^31 o más con un valor con signo es error** (hallazgo 159). Un valor con signo ahí es el registro de 32 bits con las instrucciones con signo, que leen un literal de 2^31 a 2^32 - 1 como él menos 2^32: con `t: i64 = 5`, `t < 0x90000000` era falso, y `0x90000000 / t`, `% t` y `>> t` daban otro número, sin mensaje; también con `const K = 0x90000000` y con `div_raw`/`rem_raw`. En QEMU con 0.45.42: 11 de 17 formas mal en `bits 32` y 5 de 6 en `bits 16`. `refuse_wide_literal_operand` rechaza una comparación de orden, `/`, `%`, `div_raw`, `rem_raw` o `>>` con signo entre ese literal y un valor, y escribe la forma sin signo (`(t as u32) < 2415919104`, `(2415919104 as u32) >> t`); con esa forma las 20 sondas corregidas dan bien en QEMU a `-O0` y `-O2`. Dos literales (se pliegan a 64 bits), un operando sin signo y `==`, `+`, `|` no se rechazan.
+- **En `bits 16`/`32` un local `i64` no toma un literal de 2^31 o más** (hallazgo 160). `let x: i64 = 0x90000000;`, `let y = 0xC0000000;` y `x = 0x80000000;` dejaban el número menos 2^32 (`x < 5` verdadero, `x >> 28` = -7). `refuse_wide_literal_store` pide `u32`, o `L as i32` para el número negativo. Un argumento y un valor devuelto siguen como el 127 (`wrmsr(0xC0000080, 1)` no cambia).
+
+### Medido sin cambio
+- `-O2` hospedado, ejecutado en QEMU con el arnés de 0.45.42 (`build/s63/rax/hostrun.sh`, y `build/s63/p2/hostdiff.sh`, que compara `-O0` con `-O2`; no en el repositorio): una malla generada de cada operador (`+ - * / % & | ^ >> <<`, las seis comparaciones, las asignaciones compuestas, un `while` sobre una comparación), con cada constante y con un segundo parámetro, sobre un parámetro `i64`, `u32`, `u64` o `*u8` y valores en los bordes (2^31, 2^32 - 1, 2^63, 2^64 - 1, negativos): 3192, 2492, 1902 y 872 sondas que compilan, iguales a `-O0` y `-O2`; las 4706 de `i64` y `u32` que la aritmética de 64 bits del shell sabe calcular dan ese valor. Las formas de `build/s63/p2` (34 `i64`, 34 `u32`, 18 de punteros, 17 bucles de las reescrituras: `try_byte_fill`, `try_byte_copy`, `try_byte_bump`, `try_byte_suminc`, `try_strength_dot`, `try_linear_sum`, `try_insert_shift`, `try_link_walk`, `try_sink_masks`) y 12 bucles más con un índice o un límite `u64` que cruza 2^63 dan el valor esperado. Todo igual con 0.45.42.
+- El parámetro naked más ancho que su registro (127): sin cambio. En `bits 32` un `i64` que recibe `gu: u32 = 0x90000000` (o el literal) lo lee con signo (5 de 5 formas en QEMU, con 0.45.42 y con la rama); en `bits 16` un `u32`, `i32`, `u64` o `i64` llega como `ax` (5 de 5). Con una copia instrumentada: 12 programas del repositorio (y 4 de `tests/errors`) leen un parámetro naked más ancho que su registro o pasan un `u32` donde `div_raw`/`rem_raw` toman un `i64`.
+
+### Changed
+- **Un cast que es operando va entre paréntesis en un mensaje** (hallazgo 161): `'(p as u64) / k'`, `'-(p as u64) < k'` (antes `'p as u64 / k'` y `'-p as u64 < k'`, que se lee `(-p) as u64`), en la expresión citada y en cada forma ofrecida.
+- **La mezcla de signo no ofrece `as i64` a una constante de 2^63 o más** (hallazgo 161): para `(0xF000000000000000 as *u8) / k` ofrece solo `/ (k as *u8)` (antes también `'(0xF000000000000000 as *u8 as i64) / k'`, que divide un número negativo); en `bits 16`/`32`, lo mismo con `as i32` de una constante de 2^31 o más.
+- **Un número plegado por `-O1` está en la posición de su operador** (hallazgo 162): `let x: u8 = 200 + (50 + 50);` da la columna 21 (el primer `+`) en todo nivel; 0.45.42 daba 31 a `-O2`.
+- **Qué puede romper:**
+  - En `bits 16`/`32`, un programa con una comparación de orden, `/`, `%`, `div_raw`, `rem_raw` o `>>` con signo entre un valor y un literal de 2^31 a 2^32 - 1, o con un local `i64` que recibe ese literal, deja de compilar con un error que dice qué escribir. Ningún programa del repositorio tiene esas formas.
+  - Un script que lea el texto de un mensaje con un cast como operando, la segunda forma ofrecida para una constante de 2^63 o más, o la columna de un error sobre un número plegado a `-O1`/`-O2`, debe tomar el nuevo.
+- **Programas de `tests/`, `examples/` y `bench/` que cambian o dejan de compilar** (contra 0.45.42, `03e45d9`; 7 modos: `-O0`, `-O2`, `--freestanding`, `--flat`, `--flat --checked`, `--flat --pic`, `--flat --pic --checked`; 617 programas): ninguno.
+
+### Archivos existentes que cambiaron
+- `compiler/bootstrap-c/copihue.c`: `lit_past_i32`, `refuse_wide_literal_operand` y `refuse_wide_literal_store` en `check_operators` (159, 160); `operand_text_paren`, `left_operand_paren`, `append_expr`, `append_side`, `const_past_signed` y `diag_mixed_sign` (161); `fold_binary_op` y sus dos llamadores, `parse_multiplicative` y `parse_additive` (162); `LANG_VERSION`.
+- Ningún `.err` existente cambia, ni `tests/memfix/run.sh` (toma `tests/errors/memfix_*.lap` solo), ni `tools/selfhost/corpus.txt` (366, igual: las pruebas nuevas están en `tests/errors`).
+- README (versión, la lista, dos secciones nuevas, el `-O2` hospedado, el 127 contado, Messages (0.45.43), «Not done»; la cita de `constbad.lap` de 0.45.42 con el texto nuevo), `docs/REFERENCE.md` (la posición y los paréntesis de un mensaje, la tabla de operadores, una regla nueva, la cita de `constbad.lap`), `docs/DESIGN_SELFHOST_S1.md` §7 (159 a 162, estado), `docs/DESIGN_SECURITY.md` (§2.42).
+
+### Pruebas
+- `tests/errors/memfix_wide_literal_bits32.lap` (8 errores en `bits 32` y `bits 16`, y una función con las formas que no se rechazan; 0.45.42 lo compila; la sección 1 de `tests/memfix/run.sh` en sus 6 modos: 0 fallas con la rama, 9 con 0.45.42).
+- `tests/errors/sign_cast_text.lap` (5 errores; 0.45.42 escribe los casts sin paréntesis y ofrece la conversión equivocada; cada forma ofrecida compila).
+- `tests/errors/fold_position.lap` (`// flags: -O2`, columnas 21 y 9; 0.45.42 da 31 y 11).
+- `tests/run_tests.sh` en esta Mac (sin `--nasm` ni `--native`; macOS no ejecuta ELF, así que los programas hospedados se compilan y no se corren): 642 pasan, 2 fallan, 5 omitidas (0.45.42: 639/2/5); las 2 de siempre con el nasm 3.02 local, `tests/flat/generic.lap` y `tests/boot/edx_keep.lap`. memfix 2098 comprobaciones, 0 fallas (+6: el error nuevo en sus 6 modos); assign 66, ginit 61, ms64 88, pic 48, efi 57, sret 128. `.err`: 408, todos iguales. Tablas de tipos: 1234 de 1234 iguales (`-O0` y `--flat`). Ensamblador nativo contra nasm 3.02 sobre el corpus: `-S` 756 idénticos, `-c` 770 y los 12 de siempre con `extern` (`tests/link/parts`). Corpus: 366, igual.
+- No probado aquí: gcc-14 `-Werror` (solo clang), `--nasm`, `--native`, los programas hospedados enteros (el ejemplo corregido de `castdiv.lap` corre en QEMU con el ensamblador hospedado), los tiempos del hallazgo 40.
+
+### Abierto
+- 127: el parámetro naked más ancho que su registro (diseño, sin cambio).
+
 ## [0.45.42] - 2026-12-18
 
 Corrección primero, medido antes con 0.45.41 (`2aab06b`). En `docs/DESIGN_SELFHOST_S1.md` §7 y `docs/DESIGN_SECURITY.md` no quedaba ningún abierto de corrección (40, 119, 122, las tres formas del marco y 127 son medición o diseño); la corrección salió de las mediciones pedidas: `-p`, `~p` y `!p` de un puntero, `-O2` hospedado con valores de 2^63 o más, y un `u64` o un `i64` en `bits 16`/`32`.

@@ -390,6 +390,14 @@ Ningún tamaño ni orden de struct cambia. De `tests/`, `examples/` y `bench/` e
 
 Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio; un `i64` que recibe por la llamada un `u32` de 2^31 o más lo lee con signo).
 
+### 2.42 Un literal de 2^31 o más con un valor con signo en `bits 16`/`32`; `-O2` hospedado medido otra vez (0.45.43)
+
+Medido antes con 0.45.42 (`03e45d9`). En `bits 16`/`32` un valor con signo es el registro de 32 bits con las instrucciones con signo, que leen un literal de 2^31 a 2^32 - 1 como él menos 2^32: con `t: i64 = 5`, `t < 0x90000000` era falso y `0x90000000 >> t` negativo, y `let x: i64 = 0x90000000;` dejaba `x` negativo, sin mensaje ([DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, 159 y 160; en QEMU 11 de 17 formas mal en `bits 32` y 5 de 6 en `bits 16`). Ahora las dos formas son errores que escriben la forma sin signo; un argumento y un valor devuelto siguen como el 127. Las sondas de `-O2` hospedado se repitieron en QEMU con una malla de cada operador sobre `i64`, `u32`, `u64` y punteros (8458 sondas) y 12 bucles con un índice `u64` que cruza 2^63: todas dan lo mismo a `-O0` y `-O2`, también con 0.45.42; ningún valor equivocado nuevo.
+
+Ningún tamaño ni orden de struct cambia. De `tests/`, `examples/` y `bench/` en los 7 modos no cambia el `-S` de ningún programa existente ni deja de compilar ninguno. Mensajes: un cast que es operando va entre paréntesis y la mezcla de signo no ofrece `as i64` a una constante que ningún `i64` tiene (161), y un número plegado por `-O1` está en la posición de su operador (162); ningún `.err` existente cambia. Pruebas: `tests/errors/memfix_wide_literal_bits32.lap`, `sign_cast_text.lap`, `fold_position.lap`.
+
+Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio; 12 programas del repositorio leen uno o pasan un `u32` donde `div_raw`/`rem_raw` toman un `i64`).
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
