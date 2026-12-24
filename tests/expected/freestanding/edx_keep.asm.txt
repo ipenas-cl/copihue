@@ -279,8 +279,8 @@ keep32:
     xor eax, eax
     jmp .L8_end
 .L8:
-    cdq
-    idiv ebx
+    xor edx, edx
+    div ebx
 .L8_end:
     pop edx
     pop ebx

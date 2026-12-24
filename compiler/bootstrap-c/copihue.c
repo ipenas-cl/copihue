@@ -8265,6 +8265,23 @@ static int builtin_ret_ty(const char* f, VTy* out) {
     return 0;
 }
 
+// 0.45.45 (finding 168). In bits 16/32 these builtins leave a 32-bit register the instruction writes
+// whole, a value from 0 to 2^32 - 1: cpuid (eax), cpuid_edx (edx), inl (in eax, dx), rdmsr (eax, the
+// low half), read_cr0 to read_cr4 (mov eax, crN). They are a u32 there, so a comparison, /, % and >>
+// of one are unsigned. Before, an i64 (cpuid and cpuid_edx had no type, read as one), so with
+// cpuid(0x80000000) = 0x8000000A (QEMU) `cpuid(0x80000000) > 5` was false and `>> 28` was -8, and
+// with inl(0xCFC) = 0xFFFFFFFF (no device) `inl(0xCFC) >> 16` was 0xFFFFFFFF, without a word; with a
+// literal of 2^31 or more it was the error of finding 159 (LapageriaOS: `cpuid(0x80000000) <
+// 0x80000001`). inb and inw are zero-extended 8 and 16 bits, which a signed instruction reads right.
+// In 64-bit code they stay as they were.
+static int reg32_builtin(const char* f) {
+    static const char* const names[] = { "cpuid", "cpuid_edx", "inl", "rdmsr", "read_cr0", "read_cr2",
+                                         "read_cr3", "read_cr4" };
+    for (int i = 0; f && i < (int)(sizeof names / sizeof names[0]); i++)
+        if (!strcmp(f, names[i])) return 1;
+    return 0;
+}
+
 static VTy ty_named_int(int bits, int sg) {
     const char* name = sg ? "i64" : "u64";
     if (bits <= 8) name = sg ? "i8" : "u8";
@@ -8527,6 +8544,7 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         // of a u32 of 2^31 or more compared as a negative number in bits 32).
         if (raw_div_op(n->name) && n->child_count == 2)
             return ty_int_result(expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]), 0);
+        if (legacy_bits() && reg32_builtin(n->name)) return ty_from_spelled(NULL, "u32");
         if (builtin_ret_ty(n->name, &b)) return b;
         Symbol* loc = (!n->qual && cg && cg->symtab) ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
         GlobalVar* gv = (!loc && cg && cg->global_symtab) ? global_symtab_lookup(cg->global_symtab, n->name) : NULL;
