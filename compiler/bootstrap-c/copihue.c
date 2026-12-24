@@ -628,6 +628,7 @@ typedef struct AstNode {
 #define AF_WIDE_LIT 134217728 // a literal written as 2^63 or more (0x8000000000000000 and up): its
                               // value is those 64 bits, so it fits a u64 (finding 136); also the
                               // folded arithmetic on one, a u64 too (0.45.40)
+#define AF_HEX_LIT 268435456  // a literal written in hex (0x90000000): a message writes it so (0.45.45)
 
 // Symbol table
 typedef struct {
@@ -3934,6 +3935,7 @@ AstNode* parse_primary(Parser* p) {
         AstNode* n = ast_new(AST_NUMBER);
         n->value = number_literal_to_decimal(t, negated);
         if (n->value[0] == '-' && !negated) n->flags |= AF_WIDE_LIT;
+        if (t.len > 2 && t.s[0] == '0' && (t.s[1] == 'x' || t.s[1] == 'X')) n->flags |= AF_HEX_LIT;
         return n;
     }
     if (check_tok(p, T_STR)) {
@@ -7763,6 +7765,7 @@ typedef struct {
     int lit;          // 1: an integer literal, litv; 2: one written as 2^63 or more (AF_WIDE_LIT)
     int addr_int;
     int own;          // 1: this pointer value is `own *T` (a local, or a call that returns one)
+    int hex;          // the literal was written in hex (AF_HEX_LIT): lit_spelling writes it so
     long long litv;
     char disp[160];
 } VTy;
@@ -7803,6 +7806,17 @@ static int lit_past_reg32(VTy lit) {
 static void lit_spelling(VTy lit, char* out, size_t n) {
     if (lit.lit == 2) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
     else snprintf(out, n, "%lld", lit.litv);
+}
+
+// The literal as the source wrote it also in hex below 2^63 (0x90000000, not 2415919104), for the
+// messages of findings 159 and 160 (0.45.45). While g_text_hex is set, expr_text writes a literal
+// written in hex so too (append_place); the other messages keep their decimal text.
+static int g_text_hex;
+
+static void lit_source_spelling(VTy lit, char* out, size_t n) {
+    if (lit.hex && lit.lit == 1 && lit.litv >= 0) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
+    else if (lit.hex && lit.lit == 1) snprintf(out, n, "-0x%llX", 0ULL - (unsigned long long)lit.litv);
+    else lit_spelling(lit, out, n);
 }
 
 static void canon_type(const char* in, char* out, int n) {
@@ -7865,6 +7879,7 @@ static VTy ty_lit(long long v) {
 static VTy ty_number(AstNode* n) {
     VTy t = ty_lit(n->value ? atoll(n->value) : 0);
     if (n->flags & AF_WIDE_LIT) t.lit = 2;
+    t.hex = (n->flags & AF_HEX_LIT) != 0;
     return t;
 }
 
@@ -7879,6 +7894,7 @@ static VTy ty_negated_lit(VTy c) {
     const_unop('-', c.litv, &v);
     t = ty_lit(v);
     if (u64_result(ty_is_u64(c), "-", v)) t.lit = 2;
+    t.hex = c.hex;
     return t;
 }
 
@@ -9546,18 +9562,23 @@ static void refuse_wide_literal_operand(Codegen* cg, AstNode* n) {
     t[1] = expr_ty(cg, n->children[1]);
     for (int li = 0; li < (shift ? 1 : 2); li++) {
         if (!lit_past_i32(t[li]) || t[1 - li].lit) continue;
+        // The literal as the source wrote it, in the quote and in the form (0.45.45; before, decimal).
+        g_text_hex = 1;
         char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
         char* fixed = binop_text_cast(n, shift ? 0 : 1 - li, "u32");
         char* other = expr_text(n->children[1 - li], 0);
+        g_text_hex = 0;
+        char lit[32];
         const char* what = shift ? "shift" : op[0] == '/' ? "division" : op[0] == '%' ? "remainder" : "comparison";
+        lit_source_spelling(t[li], lit, sizeof lit);
         n->flags |= AF_DIAG;
         if (shift)
-            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed (sar), and the 32-bit register reads %lld "
-                       "as %lld; write '%s' to shift in zeros", text, g_fn_bits, what, t[li].litv,
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed (sar), and the 32-bit register reads %s "
+                       "as %lld; write '%s' to shift in zeros", text, g_fn_bits, what, lit,
                        t[li].litv - 4294967296LL, fixed);
         else
-            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed, and the 32-bit register reads %lld "
-                       "as %lld; write '%s' if %s is never negative", text, g_fn_bits, what, t[li].litv,
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed, and the 32-bit register reads %s "
+                       "as %lld; write '%s' if %s is never negative", text, g_fn_bits, what, lit,
                        t[li].litv - 4294967296LL, fixed, other);
         free(text);
         free(fixed);
@@ -9586,10 +9607,14 @@ static void refuse_wide_literal_store(Codegen* cg, AstNode* n) {
     }
     if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
     v->flags |= AF_DIAG;
-    diag_error(v->line, v->col, "'%s' is an i64, and in bits %d an i64 is the 32-bit register, which the signed "
-               "instructions read from -2147483648 to 2147483647: %lld would be %lld; declare %s u32 for %lld, or "
-               "write '%lld as i32' for %lld", n->name, g_fn_bits, lit.litv, lit.litv - 4294967296LL, n->name,
-               lit.litv, lit.litv, lit.litv - 4294967296LL);
+    {
+        char spelled[32];
+        lit_source_spelling(lit, spelled, sizeof spelled);   // as written (0.45.45; before, decimal)
+        diag_error(v->line, v->col, "'%s' is an i64, and in bits %d an i64 is the 32-bit register, which the signed "
+                   "instructions read from -2147483648 to 2147483647: %s would be %lld; declare %s u32 for %s, or "
+                   "write '%s as i32' for %lld", n->name, g_fn_bits, spelled, lit.litv - 4294967296LL, n->name,
+                   spelled, spelled, lit.litv - 4294967296LL);
+    }
 }
 
 // 0.45.45 (finding 169). `let x: i64 = v`, `let x = v` (an i64) or `x = v` with v a u32, a u64 (a value,
@@ -9613,7 +9638,9 @@ static void refuse_wide_unsigned_store(Codegen* cg, AstNode* n) {
     }
     if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
     v->flags |= AF_DIAG;
+    g_text_hex = 1;
     text = expr_text(v, 0);
+    g_text_hex = 0;
     {
         int paren = operand_text_paren(v);
         diag_error(v->line, v->col, "'%s' is an i64%s, and in bits %d an i64 is the 32-bit register, which the signed "
@@ -16388,6 +16415,10 @@ static void append_place(AstNode* n, char* buf, int len) {
         VTy t = ty_lit(atoll(n->value));
         t.lit = 2;
         lit_spelling(t, lit, sizeof lit);   // as written: 0xFFFFFFFFFFFFFFFF, not -1
+        append_text(buf, len, lit);
+    } else if (g_text_hex && n->type == AST_NUMBER && n->value && (n->flags & AF_HEX_LIT)) {
+        char lit[32];
+        snprintf(lit, sizeof lit, "0x%llX", (unsigned long long)atoll(n->value));
         append_text(buf, len, lit);
     } else if ((n->type == AST_IDENT && n->name) || (n->type == AST_NUMBER && n->value)) {
         append_text(buf, len, n->type == AST_IDENT ? n->name : n->value);
