@@ -1,0 +1,11 @@
+// flags: -O2
+// At -O1 and -O2 the parser folds 200 + (50 + 50) into 300; the number is at the operator, as the
+// operation is at -O0 (0.45.43; 0.45.42 pointed at the last token of the right operand, the ')' here
+// and the 2 of `4 * 2`).
+fn main() -> i64 {
+    let a: [i64; 4];
+    let x: u8 = 200 + (50 + 50);
+    a[4 * 2] = 1;
+    print_int(x as i64);
+    return a[0];
+}

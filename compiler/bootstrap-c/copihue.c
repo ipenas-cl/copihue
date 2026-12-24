@@ -2141,12 +2141,16 @@ static int u64_result(int uns, const char* op, long long v) {
     return uns && !op_is_test(op) && v < 0;
 }
 
-// Fold binary operation at compile time, with the arithmetic of every constant
+static AstNode* binary_node(AstType t, Tok op, AstNode* l, AstNode* r);
+
+// Fold binary operation op_tok (+ - * / %) at compile time, with the arithmetic of every constant
 // (const_binop). A division by zero is left for run time. With a literal of 2^63 or more the
-// operation is a u64 one (0.45.40).
-AstNode* fold_binary_op(AstNode* left, AstNode* right, char* op) {
+// operation is a u64 one (0.45.40). The number is at the operator, as the operation it replaces
+// (0.45.43; before, at the last token of the right operand).
+AstNode* fold_binary_op(AstNode* left, AstNode* right, Tok op_tok) {
     long long a, b, result;
     int ua, ub;
+    char op[2] = {op_tok.s[0], '\0'};
     if (!can_fold_constants(left, right)) return NULL;
     a = atoll(left->value);
     b = atoll(right->value);
@@ -2160,13 +2164,11 @@ AstNode* fold_binary_op(AstNode* left, AstNode* right, char* op) {
     snprintf(buf, sizeof(buf), "%lld", result);
     folded->value = strdup(buf);
     folded->flags |= AF_FOLDED;
+    folded->line = op_tok.line;
+    folded->col = op_tok.col;
     if (u64_result(ua || ub, op, result)) folded->flags |= AF_WIDE_LIT;
     // The expression as written, for a message that quotes it (0.45.19; before, `x + 5` for `x + (2 + 3)`).
-    folded->folded_from = ast_new(AST_BINOP);
-    folded->folded_from->op = strdup(op);
-    ast_add(folded->folded_from, left);
-    ast_add(folded->folded_from, right);
-
+    folded->folded_from = binary_node(AST_BINOP, op_tok, left, right);
     return folded;
 }
 
@@ -4386,8 +4388,7 @@ AstNode* parse_multiplicative(Parser* p) {
 
         // Constant folding optimization (O1+)
         if (optimization_level >= 1) {
-            char op_str[2] = {op.s[0], '\0'};
-            AstNode* folded = fold_binary_op(left, right, op_str);
+            AstNode* folded = fold_binary_op(left, right, op);
             if (folded) {
                 left = folded;
                 continue;
@@ -4407,8 +4408,7 @@ AstNode* parse_additive(Parser* p) {
 
         // Constant folding optimization (O1+)
         if (optimization_level >= 1) {
-            char op_str[2] = {op.s[0], '\0'};
-            AstNode* folded = fold_binary_op(left, right, op_str);
+            AstNode* folded = fold_binary_op(left, right, op);
             if (folded) {
                 left = folded;
                 continue;
