@@ -398,6 +398,14 @@ Ningún tamaño ni orden de struct cambia. De `tests/`, `examples/` y `bench/` e
 
 Abiertos: el parámetro naked más ancho que su registro (diseño, sin cambio; 12 programas del repositorio leen uno o pasan un `u32` donde `div_raw`/`rem_raw` toman un `i64`).
 
+### 2.43 El acumulador después de un builtin en una función naked (0.45.44)
+
+Medido con 0.45.42 (`03e45d9`) sobre los casos de LapageriaOS (`boot.lap:41`, `:47`, `stage2.lap:172`, `:178`, `:243`, `:270`), que 0.45.34 compila y 0.45.40 a 0.45.42 rechazan con `--boot -S`. La regla del acumulador de 0.45.39/0.45.40 tomaba todo builtin que no fuera una instrucción quieta como algo que pisa el acumulador: `al` después de `lodsb()`, `eax` después de `int(0x15)` y `eax` después de `popfd()` eran error ([DESIGN_SELFHOST_S1.md](DESIGN_SELFHOST_S1.md) §7, 163), y `asm("lodsb")` en un bucle cuyo final era un `int(n)` también (164). Rechazos de más. Lo que ahora se acepta es lo que escribe la instrucción, con una decisión: `int(n)` cuenta como un resultado en el acumulador (como `syscall()` y `asm("int n")`), aunque un servicio de la BIOS que no devuelve nada ahí deja lo que él quiera; leerlo después es responsabilidad del programa, como después de un `asm`. Ahora cada builtin se sigue como la instrucción que emite (resultado, conservado o pisado; la tabla está en REFERENCE), después de sus argumentos, que siguen pasando por el acumulador: `lodsb(); outb(0x3F8, al);` y la lectura después de `lgdt(0x500)` siguen siendo error, porque de verdad leen el puerto o la dirección. La auditoría encontró una aceptación de más: una escritura de `ah` hacía válida una lectura de `al` (165: `ah = c` pasa `c` por `al`); ahora es error.
+
+QEMU: `tests/boot/acc_bios.lap` (modo real: E820 da `'SMAP'` en `eax`, la prueba de CPUID por el bit ID de EFLAGS con `popfd()` entre la lectura y la comparación, `lodsb()` y `asm("lodsb")` en bucles) y `tests/memfix/kernel_acc_builtins_ok.lap` (21 comprobaciones en 64 bits y `bits 32`). Mensaje: la lectura de `eax` en `bits 16` pide `push(eax)`/`pop(eax)` y `esi = eax` (166). Ningún programa existente de `tests/`, `examples/` y `bench/` cambia de `-S` ni deja de compilar (1035 programas en 5 modos, `-O0`, `-O2`, `--freestanding`, `--flat`, `--boot`, contra 0.45.42: solo cambian las 4 pruebas nuevas).
+
+Abierto, medido sin cambio: una escritura más angosta que un valor pisado (`al = 5`, `pop(ax)`) hace válida la lectura del nombre más ancho (`eax`), como desde 0.45.39; cerrarlo rechazaría `ah = 0; al = 5;` seguido de `ax`, que es correcto.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.

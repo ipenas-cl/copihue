@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.43** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.44** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -84,6 +84,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.41): `-x` and `~x` of a `u64` are a `u64` (they were an `i64`, so `(-x) >> 60` of 2^63 was -8). `>>` of a pointer is unsigned, and in `bits 16`/`bits 32` so are `/` and `%` of one (`p >> 60` of an upper-half address was -1). `div_raw` and `rem_raw` divide as `/` and `%` do (they were `idiv` for a `u64`). Hosted `-O2` no longer compares two `u64` or two pointers with signed jumps in the early return of `if (a < b) { return a; }`, and no longer folds or shortens a loop whose `u64` comparison is unsigned. `-p[1]` is `-(p[1])` (it was refused as `(-p)[1]`), and a message writes a call with its arguments (below).
 - Values that were wrong in silence (0.45.42): an integer computed from a pointer (`p | 1`, `p & k`, `p * 2`, `p << 1`, `0 - p`, `-p`, `~p`) is a `u64`, so a shift, a division or an ordered comparison of it is unsigned (it was an `i64`: `(p | 1) >> 60` of an upper-half address was -1). A constant and the initializer of a global read a cast to a pointer as the code does (`(0xF000000000000000 as *u8) >> 56` was -16 there and 240 in a function). In `bits 16`/`bits 32` a `u64` compares and divides unsigned (a `u64` parameter given `0x90000000` was below 5), and `x as i64` of an unsigned value of 32 bits or more is an error that says what to write. An error about a binary operation points at its operator, and a place named in a message writes a call with its arguments (below).
 - Values that were wrong in silence (0.45.43): in `bits 16`/`bits 32` a signed comparison, `/`, `%` or `>>` of a value with a literal of 2^31 to 2^32 - 1 (`t < 0x90000000` with `t: i64`) is an error that writes the unsigned form (the 32-bit signed instruction read the literal as negative: `t < 0x90000000` was false for `t = 5`), and so is an `i64` local given such a literal (`let x: i64 = 0x90000000;` left `x` negative). A message writes a cast that is an operand in parentheses, and an error about a number that `-O1` folded points at its operator, as at `-O0` (below).
+- Refusals too many, and one value wrong in silence (0.45.44): in a naked function a builtin is followed as the instruction it emits, so the accumulator read after `lodsb()` (in `al`), `int(n)`, `inb()`, `cpuid()`, `rdtsc()`, `rdmsr()` or `read_cr0()` is their result, and after `pushfd()`, `popfd()`, `stosb()`, `outb()`, `lgdt(gdtr)` or `wrmsr()` the value the program put there (0.45.40 to 0.45.42 refused those reads, among them six of LapageriaOS); `asm("lodsb")` in a loop gives `al` a value of that turn. A write of `ah` no longer makes a read of `al` valid (`ah = c` moves `c` through `al`). A read of `eax` in `bits 16` says `push(eax)` and `esi = eax`.
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -4572,6 +4573,38 @@ castdiv.lap:3:41: error: '(0xF000000000000000 as *u8) / k' mixes *u8 and i64: th
 - No `.err` file of 0.45.42 changes. New: the errors of the two sections above. Tests: `tests/errors/sign_cast_text.lap`, `tests/errors/fold_position.lap`.
 
 Not done in 0.45.43: a naked parameter wider than its register (a design decision, finding 127), the three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
+
+### The accumulator after a builtin in a naked function (0.45.44)
+
+Since 0.45.39 (0.45.40 in loops) a naked function that reads the accumulator by name after code that overwrote it is an error. Every builtin that was not a quiet instruction (`cli()`, `hlt()`) counted as overwriting it, also those whose instruction writes its result there or does not touch it at all, so six reads of the boot sector and the second stage of LapageriaOS, which 0.45.34 compiled, were refused from 0.45.40 to 0.45.42: `al` after `lodsb()`, `eax` after `int(0x15)` (E820 answers `'SMAP'` in `eax`) and `eax` after `popfd()`. A refusal too many, not a wrong value. `lodsfix.lap`:
+
+```copihue
+data msg { db 65, 66, 0; }
+
+bits 16 naked fn f() {
+    si = msg;
+    while (1) {
+        lodsb();
+        if (al == 0) { break; }
+    }
+}
+
+bits 16 naked fn _start() { f(); }
+```
+
+`copihue --boot -S lodsfix.lap` gave `lodsfix.lap:7:13: error: 'al' is part of ax, the accumulator, which line 6 overwrites before this read; write al after that line, or push(ax) before that line and pop(ax) after it`; since 0.45.44 it compiles. Each builtin is now followed as the instruction it emits, once its arguments are in place:
+
+- It writes its result in the accumulator, a new value of the program: `lodsb()` (`al`; `ax`, `eax` and `rax` keep the bits above it), `inb()`, `inw()`, `inl()` (they zero `eax` first), `int(n)` (it returns there, like `syscall()` and `asm("int n")`), `cpuid()`, `cpuid_edx()`, `rdtsc()`, `rdmsr()`, `read_cr0()` to `read_cr4()`, `read_rflags()`, `irq_save()`, `rdrand()`, `rdseed()`, `int_carry()` and `save_context()`.
+- It does not write the accumulator, which keeps what the program put there: `pushfd()`, `popfd()` (the flags and the stack only), `stosb()`, `stosd()` and the eight `rep_*()` (they read `al` or `eax`), `outb()`, `outw()`, `outl()`, `lgdt()`, `lidt()`, `invlpg()`, `ltr()`, `wrmsr()`, `write_cr0()`, `write_cr3()`, `write_cr4()`, `set_syscall_stack()`, `irq_restore()`, `swapgs()`, `iretq()`, `sysretq()`, `retfq()`, `ljmp()`, and `fence()` and `cpu_pause()` as a statement; `cli()`, `sti()`, `hlt()`, `pause()`, `cld()`, `std()`, `stc()`, `clc()` and `ud2()` already did.
+- It overwrites it: `sizeof()`, `offsetof()`, `label_addr()`, `section_start()`, `section_end()`, `bss_start()`, `bss_end()`, `div_raw()`, `rem_raw()` and the atomics (a value the compiler computes there, like a literal), `far_jump()` (`lea rax`), `restore_context()` (`mov rax`), and `fence()` or `cpu_pause()` as a value (`xor eax, eax`).
+
+The code of an argument is still followed as it runs, and an argument that is not the accumulator itself goes through it: `lodsb(); outb(0x3F8, al);` is still an error (`outb` puts the port in `eax` before the value, so `al` would be the low byte of `0x3F8`), and so is `lgdt(0x500)` of an address that is not a data label, which computes it in `eax`. Write `dx = 0x3F8; asm("out dx, al");`. `wrmsr(msr, v)` in `bits 16`/`bits 32` pops `v` back into `eax` after the number of the MSR, so the accumulator keeps the value (before, the number counted as overwriting it). An `asm` whose instruction writes its result in the accumulator (`lodsb`, `lodsw`, `lodsd`, `lodsq`, `in`, `rdtsc`, `rdtscp`, `rdmsr`, `rdpmc`, `cpuid`, `xgetbv`, `int`, `syscall`) gives it a new value too, so `asm("lodsb")` in a loop whose end is an `int(0x10)` reads the byte of that turn (0.45.42: `which line 8 overwrites before the loop comes back to this read`); an `asm` that also pops or exchanges is still a value that may be one from before. A write of `ah` no longer makes a read of `al` valid: `ah = c` is `mov eax, [c]` and `mov ah, al`, so after it `al` is `c` (0.45.42 accepted `lodsb(); ah = c; if (al == 0)`, which compared `c`). No program of this repository changes or stops compiling. Tests: `tests/boot/acc_bios.lap` (QEMU: E820, the CPUID check of EFLAGS with `popfd()`, `lodsb()` and `asm("lodsb")` in loops; COM1 says `COPIHUE`), `tests/memfix/kernel_acc_builtins_ok.lap` (QEMU, 21 checks in 64 bits and `bits 32`), `tests/freestanding/acc_builtins_ok.lap` (the cases of LapageriaOS), `tests/errors/memfix_acc_builtins.lap` (10 reads that are still errors).
+
+### Messages (0.45.44)
+
+- A read of `eax` in `bits 16` after code that overwrote it says to push and copy `eax`, which holds all of it: `write eax after that line, or push(eax) before that line and pop(eax) after it`, and on its own line `copy it before this line: esi = eax;` (before, `push(ax)`/`pop(ax)` and `si = ax`, which keep only its low half). `ax`, `al` and `ah` in `bits 16` still say `push(ax)` and `si = ax`, `bits 32` says `eax` and `esi`, 64-bit code `rax` and `rsi`. No `.err` file of 0.45.42 changes: none had that form.
+
+Not done in 0.45.44: a write narrower than a value that was overwritten (`al = 5` or `pop(ax)` after it) still makes a read of the wider name (`eax`) valid, as since 0.45.39; and the findings left open by 0.45.42.
 
 ### A function cannot be named like a built-in (0.45.17)
 
