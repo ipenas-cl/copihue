@@ -20202,7 +20202,13 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
             emit(cg, "    ; Optimized: x %% %ld => x & %ld\n", right_val, mask);
             // Signed remainder keeps the dividend's sign: ((x + bias) & mask) - bias
             emit(cg, "    mov rdx, rax\n    sar rdx, 63\n    shr rdx, %d\n", 64 - shift_amount);
-            emit(cg, "    add rax, rdx\n    and rax, %ld\n    sub rax, rdx\n", mask);
+            // A mask of 2^31 or more is no immediate of `and` (a sign-extended imm32): through rbx
+            // (0.45.45, finding 171; before, `and rax, 4294967295` was assembled as `and rax, -1`, so
+            // a % 0x100000000 was a at -O2, and a mask of 2^33 - 1 or more was cut to 32 bits).
+            if (mask > 2147483647L)
+                emit(cg, "    add rax, rdx\n    mov rbx, %ld\n    and rax, rbx\n    sub rax, rdx\n", mask);
+            else
+                emit(cg, "    add rax, rdx\n    and rax, %ld\n    sub rax, rdx\n", mask);
         } else {
             // Hosted -O2: a simple right-hand side lands in rbx. No push/pop.
             // bits 16/32 keep edx (the high half of an MSR) across the operator,
