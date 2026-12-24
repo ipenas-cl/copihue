@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.42** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.43** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -83,6 +83,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.40): an ordered comparison with a pointer is unsigned (`p < q` used the signed jumps, so an address of 2^63 or more, in a higher-half kernel, was below a low one). An operation on a literal of 2^63 or more is a `u64` operation, also between two literals and in a constant (`0xFFFFFFFFFFFFFFFF / 3` was 0, `1 < 0xFFFFFFFFFFFFFFFF` false). A `u64` or a pointer with a signed value that can be negative under `/`, `%` or `<`/`>` is an error that says which conversion to write (the unsigned instruction read -3 as 2^64 - 3). In a naked loop, a read of the accumulator after the same turn put a new value there is no longer refused. Messages say what to write for a literal out of range, a wider integer, `push`/`pop` of a register of another mode, and `x >>= 1` (not an operator).
 - Values that were wrong in silence (0.45.41): `-x` and `~x` of a `u64` are a `u64` (they were an `i64`, so `(-x) >> 60` of 2^63 was -8). `>>` of a pointer is unsigned, and in `bits 16`/`bits 32` so are `/` and `%` of one (`p >> 60` of an upper-half address was -1). `div_raw` and `rem_raw` divide as `/` and `%` do (they were `idiv` for a `u64`). Hosted `-O2` no longer compares two `u64` or two pointers with signed jumps in the early return of `if (a < b) { return a; }`, and no longer folds or shortens a loop whose `u64` comparison is unsigned. `-p[1]` is `-(p[1])` (it was refused as `(-p)[1]`), and a message writes a call with its arguments (below).
 - Values that were wrong in silence (0.45.42): an integer computed from a pointer (`p | 1`, `p & k`, `p * 2`, `p << 1`, `0 - p`, `-p`, `~p`) is a `u64`, so a shift, a division or an ordered comparison of it is unsigned (it was an `i64`: `(p | 1) >> 60` of an upper-half address was -1). A constant and the initializer of a global read a cast to a pointer as the code does (`(0xF000000000000000 as *u8) >> 56` was -16 there and 240 in a function). In `bits 16`/`bits 32` a `u64` compares and divides unsigned (a `u64` parameter given `0x90000000` was below 5), and `x as i64` of an unsigned value of 32 bits or more is an error that says what to write. An error about a binary operation points at its operator, and a place named in a message writes a call with its arguments (below).
+- Values that were wrong in silence (0.45.43): in `bits 16`/`bits 32` a signed comparison, `/`, `%` or `>>` of a value with a literal of 2^31 to 2^32 - 1 (`t < 0x90000000` with `t: i64`) is an error that writes the unsigned form (the 32-bit signed instruction read the literal as negative: `t < 0x90000000` was false for `t = 5`), and so is an `i64` local given such a literal (`let x: i64 = 0x90000000;` left `x` negative). A message writes a cast that is an operand in parentheses, and an error about a number that `-O1` folded points at its operator, as at `-O0` (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -4433,13 +4434,13 @@ fn main() -> i64 {
 ```
 
 ```
-constbad.lap:1:42: error: '0xF000000000000000 as *u8 / -2' mixes u64 and a negative literal: the division is unsigned and would read -2 as -2 + 2^64; write '0xF000000000000000 as *u8 / (-2 as u64)' for those bits, or '(0xF000000000000000 as *u8 as i64) / -2' if 0xF000000000000000 as *u8 is below 2^63
+constbad.lap:1:42: error: '(0xF000000000000000 as *u8) / -2' mixes u64 and a negative literal: the division is unsigned and would read -2 as -2 + 2^64; write '(0xF000000000000000 as *u8) / (-2 as u64)' for those bits
       1 | const HALF = (0xF000000000000000 as *u8) / -2;
         |                                          ^
 1 error, compilation failed
 ```
 
-Fix: the divisor meant; with `const HALF = (0xF000000000000000 as *u8) / 2;` the program prints `120`. Tests: the same two.
+Fix: the divisor meant; with `const HALF = (0xF000000000000000 as *u8) / 2;` the program prints `120`. Tests: the same two. (The message is that of 0.45.43: 0.45.42 wrote the cast without parentheses and also offered `as i64`, see Messages (0.45.43).)
 
 ### `bits 16`/`bits 32`: a `u64` is unsigned, and `x as i64` of an unsigned value is an error (0.45.42)
 
@@ -4478,6 +4479,99 @@ The probes of hosted `-O2` were repeated with values of 2^63 or more, and this t
 - New: the error of `x as i64` in `bits 16`/`bits 32`, above.
 
 Not done in 0.45.42: a naked parameter wider than its register (a design decision, finding 127), the three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
+
+### `bits 16`/`bits 32`: a literal of 2^31 or more with a signed value is an error (0.45.43)
+
+In `bits 16`/`bits 32` a signed value (`i64`, `i32`) is the 32-bit register with the signed instructions, and those read a literal of 2^31 to 2^32 - 1 as that number minus 2^32. A signed comparison, `/`, `%`, `div_raw`, `rem_raw` or `>>` of a value with such a literal used the negative number, with no message: with `t = 5`, `t < 0x90000000` was false, and `0x90000000 / t`, `0x90000000 % t` and `0x90000000 >> t` gave other numbers (finding 159; in QEMU 0.45.42 gave 11 of 17 forms wrong in `bits 32` and 5 of 6 in `bits 16`). It is now an error that writes the unsigned form. `widelit.lap`, a kernel fragment:
+
+```copihue
+let o: u32;
+
+bits 32 naked fn below(a: i64) {
+    let t: i64 = a;
+    if (t < 0x90000000) { o = 1; } else { o = 0; }
+}
+
+fn _start() {
+    below(5);
+}
+```
+
+```
+widelit.lap:5:11: error: 't < 2415919104' in bits 32: the comparison is signed, and the 32-bit register reads 2415919104 as -1879048192; write '(t as u32) < 2415919104' if t is never negative
+      5 |     if (t < 0x90000000) { o = 1; } else { o = 0; }
+        |           ^
+1 error, compilation failed
+```
+
+Fix: `if ((t as u32) < 0x90000000) { ... }` stores `1` in `o` (in QEMU; 0.45.42 stored `0` for the form above). For `>>` the message writes `(0x90000000 as u32) >> t`, which shifts in zeros. Not refused: two literals (they fold at 64 bits, `0x90000000 / 3`), an unsigned operand (`u < 0x90000000` with `u: u32` is already unsigned), and `==`, `+`, `|`, which keep the same bits. No program of this repository has the form. Test: `tests/errors/memfix_wide_literal_bits32.lap`.
+
+### `bits 16`/`bits 32`: an `i64` local does not take a literal of 2^31 or more (0.45.43)
+
+For the same reason `let x: i64 = 0x90000000;` (or `let y = 0xC0000000;`, or `x = 0x80000000;`) left `x` negative: `x < 5` was true and `x >> 28` was -7 (finding 160). It is an error now. `widelet.lap`:
+
+```copihue
+let o: u32;
+
+bits 32 naked fn top() {
+    let x: i64 = 0x90000000;
+    o = (x >> 28) as u32;
+}
+
+fn _start() {
+    top();
+}
+```
+
+```
+widelet.lap:4:18: error: 'x' is an i64, and in bits 32 an i64 is the 32-bit register, which the signed instructions read from -2147483648 to 2147483647: 2415919104 would be -1879048192; declare x u32 for 2415919104, or write '2415919104 as i32' for -1879048192
+      4 |     let x: i64 = 0x90000000;
+        |                  ^
+1 error, compilation failed
+```
+
+Fix: `let x: u32 = 0x90000000;` stores `9` in `o` (in QEMU; 0.45.42 stored `4294967289`, the low 32 bits of -7). `0x90000000 as i32` is the negative number on purpose. An argument and a value returned are not refused: they are the call's register as finding 127 leaves it (an MSR number for `wrmsr`, `0xC0000080`, is such a literal). Test: the same file.
+
+### Hosted `-O2` measured again: `i64`, `u32`, `u64`, pointers and `u64` loops (0.45.43)
+
+The harness of 0.45.42 (the hosted assembly after a long-mode entry, booted in QEMU) ran a generated grid: each operator (`+ - * / % & | ^ >> <<`, the six comparisons, the compound assignments, a `while` on a comparison) with each constant and with a second parameter, on a parameter of each type, called with values at the edges (2^31, 2^32 - 1, 2^63, 2^64 - 1, negatives). 3192 `i64`, 2492 `u32`, 1902 `u64` and 872 pointer probes compile; each gives the same value at `-O0` and `-O2`, and the 4706 `i64` and `u32` probes whose value the shell's 64-bit arithmetic gives match it. The earlier specs (34 `i64`, 34 `u32`, 18 pointer and 17 loop forms) and 12 more loops whose `u64` index or limit crosses 2^63 (`try_linear_sum`, an insertion sort of `u64` elements, a counter stepping down across 2^63, a `for` with a `u64` index) give the expected values too. All of that is the same with 0.45.42: no new wrong value.
+
+### A naked parameter wider than its register, counted (0.45.43)
+
+Unchanged, as finding 127 leaves it: in `bits 32` an `i64` parameter given a `u32` of 2^31 or more reads it with its sign (`lt5(gu)` with `gu = 0x90000000` says it is below 5), and in `bits 16` a `u32`, `i32`, `u64` or `i64` parameter arrives as `ax` (in QEMU, 5 of 5 forms each, with 0.45.42 and with 0.45.43). 12 programs of this repository read a naked parameter wider than its register or pass a `u32` where `div_raw`/`rem_raw` take an `i64` (and 4 in `tests/errors`); none of them changes.
+
+### Messages (0.45.43)
+
+- A cast that is an operand is in parentheses, in the expression quoted and in each form the message offers: `'(p as u64) / k' ... write '(p as u64) / (k as u64)' if k is never negative, or '((p as u64) as i64) / k' if p as u64 is below 2^63` (before, `'p as u64 / k'`, and `'-p as u64 < k'` for `-(p as u64) < k`, which reads as `(-p) as u64`).
+- The error of a mixed sign offers `as i64` on the unsigned side only when that side may be below 2^63 (2^31 for a `u32` in `bits 16`/`bits 32`): a cast of a literal of 2^63 or more is not. `castdiv.lap`:
+
+```copihue
+fn main() -> i64 {
+    let k: i64 = -2;
+    let r = (0xF000000000000000 as *u8) / k;
+    print_int((r >> 60) as i64);
+    println("");
+    return 0;
+}
+```
+
+```
+castdiv.lap:3:41: error: '(0xF000000000000000 as *u8) / k' mixes *u8 and i64: the division is unsigned and would read a negative k as k + 2^64; write '(0xF000000000000000 as *u8) / (k as *u8)' if k is never negative
+      3 |     let r = (0xF000000000000000 as *u8) / k;
+        |                                         ^
+1 error, compilation failed
+```
+
+  0.45.42 also offered `'(0xF000000000000000 as *u8 as i64) / k'`, which divides a negative number. Fix: with `k = 2` and `/ (k as *u8)` the program prints:
+
+```
+7
+```
+
+- An error about a number that `-O1` and `-O2` folded points at its operator, as at `-O0`: `let x: u8 = 200 + (50 + 50);` gives `folded.lap:2:21` under the first `+` at every level (0.45.42 at `-O2`: `2:31`, under the `)`).
+- No `.err` file of 0.45.42 changes. New: the errors of the two sections above. Tests: `tests/errors/sign_cast_text.lap`, `tests/errors/fold_position.lap`.
+
+Not done in 0.45.43: a naked parameter wider than its register (a design decision, finding 127), the three frame refusals of 0.45.31 that are safe, two pointers on the way for R3, the order of the assignments of a returned local, and the timings of `-O2` (finding 40), which need Linux.
 
 ### A function cannot be named like a built-in (0.45.17)
 

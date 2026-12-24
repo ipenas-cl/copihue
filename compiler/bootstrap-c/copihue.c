@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.42"
+#define LANG_VERSION  "0.45.43"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -2141,12 +2141,16 @@ static int u64_result(int uns, const char* op, long long v) {
     return uns && !op_is_test(op) && v < 0;
 }
 
-// Fold binary operation at compile time, with the arithmetic of every constant
+static AstNode* binary_node(AstType t, Tok op, AstNode* l, AstNode* r);
+
+// Fold binary operation op_tok (+ - * / %) at compile time, with the arithmetic of every constant
 // (const_binop). A division by zero is left for run time. With a literal of 2^63 or more the
-// operation is a u64 one (0.45.40).
-AstNode* fold_binary_op(AstNode* left, AstNode* right, char* op) {
+// operation is a u64 one (0.45.40). The number is at the operator, as the operation it replaces
+// (0.45.43; before, at the last token of the right operand).
+AstNode* fold_binary_op(AstNode* left, AstNode* right, Tok op_tok) {
     long long a, b, result;
     int ua, ub;
+    char op[2] = {op_tok.s[0], '\0'};
     if (!can_fold_constants(left, right)) return NULL;
     a = atoll(left->value);
     b = atoll(right->value);
@@ -2160,13 +2164,11 @@ AstNode* fold_binary_op(AstNode* left, AstNode* right, char* op) {
     snprintf(buf, sizeof(buf), "%lld", result);
     folded->value = strdup(buf);
     folded->flags |= AF_FOLDED;
+    folded->line = op_tok.line;
+    folded->col = op_tok.col;
     if (u64_result(ua || ub, op, result)) folded->flags |= AF_WIDE_LIT;
     // The expression as written, for a message that quotes it (0.45.19; before, `x + 5` for `x + (2 + 3)`).
-    folded->folded_from = ast_new(AST_BINOP);
-    folded->folded_from->op = strdup(op);
-    ast_add(folded->folded_from, left);
-    ast_add(folded->folded_from, right);
-
+    folded->folded_from = binary_node(AST_BINOP, op_tok, left, right);
     return folded;
 }
 
@@ -4386,8 +4388,7 @@ AstNode* parse_multiplicative(Parser* p) {
 
         // Constant folding optimization (O1+)
         if (optimization_level >= 1) {
-            char op_str[2] = {op.s[0], '\0'};
-            AstNode* folded = fold_binary_op(left, right, op_str);
+            AstNode* folded = fold_binary_op(left, right, op);
             if (folded) {
                 left = folded;
                 continue;
@@ -4407,8 +4408,7 @@ AstNode* parse_additive(Parser* p) {
 
         // Constant folding optimization (O1+)
         if (optimization_level >= 1) {
-            char op_str[2] = {op.s[0], '\0'};
-            AstNode* folded = fold_binary_op(left, right, op_str);
+            AstNode* folded = fold_binary_op(left, right, op);
             if (folded) {
                 left = folded;
                 continue;
@@ -7778,6 +7778,12 @@ static int lit_value_fits(int bits, int sg, VTy lit) {
     return lit_fits(bits, sg, lit.litv) || (lit.lit == 2 && bits >= 64);
 }
 
+// A literal of 2^31 to 2^32 - 1: in bits 16/32 a register holds its 32 bits, which the signed
+// instructions read as the literal minus 2^32.
+static int lit_past_i32(VTy lit) {
+    return lit.lit == 1 && lit.litv > 2147483647LL && lit.litv <= 4294967295LL;
+}
+
 // The literal as the source wrote it: a literal of 2^63 or more in hex (0xFFFFFFFFFFFFFFFF, not -1).
 static void lit_spelling(VTy lit, char* out, size_t n) {
     if (lit.lit == 2) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
@@ -9227,6 +9233,18 @@ static int is_binary_text(AstNode* e) {
            (e->type == AST_BINOP || e->type == AST_COMPARE || e->type == AST_LOGICAL);
 }
 
+// An operand a message writes in parentheses: an operator, or a cast (0.45.43; before,
+// `0xF000000000000000 as *u8 / -2`, right by precedence but hard to read, and `-p as u64 < k` for
+// -(p as u64), which reads as (-p) as u64).
+static int operand_text_paren(AstNode* e) {
+    return is_binary_text(e) || (e && e->type == AST_CAST && e->child_count == 1 && e->value);
+}
+
+// The left operand l of binary e: an operator of the same kind reads left to right without them.
+static int left_operand_paren(AstNode* l, AstNode* e) {
+    return is_binary_text(l) ? strcmp(l->op, e->op) != 0 : operand_text_paren(l);
+}
+
 static void append_receiver(AstNode* o, char* buf, int len);
 static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap);
 
@@ -9255,17 +9273,17 @@ static void append_expr(AstNode* e, int* to_i64, char** s, int* n, int* cap) {
     if (e && e->type == AST_UNARY && e->op && e->child_count == 1) {
         AstNode* l = as_written(e->children[0]);
         buf_add(s, n, cap, e->op);
-        append_operand(l, is_binary_text(l), to_i64, s, n, cap);
+        append_operand(l, operand_text_paren(l), to_i64, s, n, cap);
         return;
     }
     if (is_binary_text(e)) {
         AstNode* l = as_written(e->children[0]);
         AstNode* r = as_written(e->children[1]);
-        append_operand(l, is_binary_text(l) && strcmp(l->op, e->op), to_i64, s, n, cap);
+        append_operand(l, left_operand_paren(l, e), to_i64, s, n, cap);
         buf_add(s, n, cap, " ");
         buf_add(s, n, cap, e->op);
         buf_add(s, n, cap, " ");
-        append_operand(r, is_binary_text(r), to_i64, s, n, cap);
+        append_operand(r, operand_text_paren(r), to_i64, s, n, cap);
         return;
     }
     if (e && e->type == AST_CAST && e->child_count == 1 && e->value) {
@@ -9314,13 +9332,13 @@ static void diag_narrow_compare(AstNode* e, VTy t) {
 }
 
 // The text of operand i of binary n, as `(e as ty)` when ty is given (`e as ty` as an argument of
-// div_raw or rem_raw), with e's own parentheses when e is an operation.
+// div_raw or rem_raw), with e's own parentheses when e is an operation or a cast.
 static void append_side(AstNode* n, int i, const char* ty, char** s, int* len, int* cap) {
     AstNode* e = as_written(n->children[i]);
     int keep = 0;
     int paren = ty && n->type != AST_CALL;
     if (paren) buf_add(s, len, cap, "(");
-    append_operand(e, is_binary_text(e), &keep, s, len, cap);
+    append_operand(e, operand_text_paren(e), &keep, s, len, cap);
     if (ty) {
         buf_add(s, len, cap, " as ");
         buf_add(s, len, cap, ty);
@@ -9353,11 +9371,20 @@ static const char* node_sign_op(AstNode* n) {
     return n->type == AST_CALL ? raw_div_op(n->name) : n->op;
 }
 
+// e is a constant (a literal, or a cast of one) of 2^(w-1) or more, which no signed type of w bits holds.
+static int const_past_signed(AstNode* e, int w) {
+    long long v;
+    AstNode* stop = e;
+    if (const_eval(e, &v, &stop) != 1) return 0;
+    return w >= 64 ? v < 0 : (unsigned long long)v >= 1ULL << (w - 1);
+}
+
 // Binary n, under /, % or an ordered comparison, mixes operand ui of unsigned type ut (a u64, a
 // pointer; a u32 in bits 16/32) with a signed one: a value of signed type st, or a negative literal
 // (st NULL). The instruction is the unsigned one, of w bits, which reads a negative value as 2^w more.
-// The fixes: convert the signed side; or, when the unsigned side is not a literal (which is 2^63 or
-// more), the unsigned side.
+// The fixes: convert the signed side; or, unless the unsigned side is a constant no signed type holds
+// (a literal of 2^63 or more, and since 0.45.43 a cast of one, `0xF000000000000000 as *u8`), the
+// unsigned side.
 static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, int w) {
     char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
     char* s_text = expr_text(n->children[1 - ui], 0);
@@ -9369,7 +9396,7 @@ static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, 
     char* other = NULL;
     int olen = 0, ocap = 0;
     buf_add(&other, &olen, &ocap, "");
-    if (as_written(n->children[ui])->type != AST_NUMBER) {
+    if (!const_past_signed(as_written(n->children[ui]), w)) {
         char below[16];
         snprintf(below, sizeof below, "%d", w - 1);
         buf_add(&other, &olen, &ocap, ", or '");
@@ -9469,13 +9496,80 @@ static void refuse_wide_signed_cast(Codegen* cg, AstNode* n) {
     free(x);
 }
 
+// 0.45.43 (finding 159). In bits 16/32 a signed /, %, ordered comparison or >> is the 32-bit signed
+// instruction, which reads a literal of 2^31 or more as negative: with a: i64, `a < 0x90000000` was
+// false for a = 5, `0x90000000 / a` and `0x90000000 >> a` were negative, without a word (in 64-bit
+// code the literal is positive). Two literals fold at 64 bits, so only a literal with a value is
+// refused; the message gives the unsigned form, which is the value meant when the other side is
+// never negative.
+static void refuse_wide_literal_operand(Codegen* cg, AstNode* n) {
+    const char* op = node_sign_op(n);
+    int shift = op && !strcmp(op, ">>");
+    VTy t[2];
+    if (!legacy_bits() || !op || n->child_count != 2 || (n->flags & AF_DIAG)) return;
+    if (shift ? shift_unsigned(cg, n) : !op_sign_sensitive(op) || op_unsigned(cg, n)) return;
+    t[0] = expr_ty(cg, n->children[0]);
+    t[1] = expr_ty(cg, n->children[1]);
+    for (int li = 0; li < (shift ? 1 : 2); li++) {
+        if (!lit_past_i32(t[li]) || t[1 - li].lit) continue;
+        char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
+        char* fixed = binop_text_cast(n, shift ? 0 : 1 - li, "u32");
+        char* other = expr_text(n->children[1 - li], 0);
+        const char* what = shift ? "shift" : op[0] == '/' ? "division" : op[0] == '%' ? "remainder" : "comparison";
+        n->flags |= AF_DIAG;
+        if (shift)
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed (sar), and the 32-bit register reads %lld "
+                       "as %lld; write '%s' to shift in zeros", text, g_fn_bits, what, t[li].litv,
+                       t[li].litv - 4294967296LL, fixed);
+        else
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed, and the 32-bit register reads %lld "
+                       "as %lld; write '%s' if %s is never negative", text, g_fn_bits, what, t[li].litv,
+                       t[li].litv - 4294967296LL, fixed, other);
+        free(text);
+        free(fixed);
+        free(other);
+        return;
+    }
+}
+
+// 0.45.43 (finding 160). `let x: i64 = L` or `x = L` with a literal L of 2^31 or more in bits 16/32:
+// x is the 32-bit register with the signed instructions (finding 127), so with L = 0x90000000 `x < 5`
+// was true and `x >> 28` was -7, without a word. A u32 holds L. An argument or a return value is the
+// call's register as finding 127 leaves it (an MSR number for wrmsr is such a literal).
+static void refuse_wide_literal_store(Codegen* cg, AstNode* n) {
+    AstNode* v = n->child_count > 0 ? n->children[0] : NULL;
+    Symbol* s;
+    VTy lit, dst;
+    if (!legacy_bits() || !n->name || !v || (v->flags & AF_DIAG)) return;
+    lit = expr_ty(cg, v);
+    if (!lit_past_i32(lit)) return;
+    if (n->type == AST_LET) {
+        dst = n->value || (n->is_pointer & 1) ? ty_decl(cg, 0, n->is_pointer, n->value) : ty_i64();
+    } else {
+        s = symtab_lookup_symbol(cg->symtab, n->name);
+        if (!s || s->is_array) return;
+        dst = sym_vty(cg, s);
+    }
+    if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
+    v->flags |= AF_DIAG;
+    diag_error(v->line, v->col, "'%s' is an i64, and in bits %d an i64 is the 32-bit register, which the signed "
+               "instructions read from -2147483648 to 2147483647: %lld would be %lld; declare %s u32 for %lld, or "
+               "write '%lld as i32' for %lld", n->name, g_fn_bits, lit.litv, lit.litv - 4294967296LL, n->name,
+               lit.litv, lit.litv, lit.litv - 4294967296LL);
+}
+
 // Every comparison, / and % in the expressions of statement n (not in its blocks),
 // before any of its code: the -O2 branches read a comparison without gen_expr. The
-// width of a comparison's arithmetic, the sign of the operands, and a cast to i64 in bits 16/32.
+// width of a comparison's arithmetic, the sign of the operands, and, in bits 16/32, a cast to i64
+// and a literal of 2^31 or more (an operand, or the value of an i64 local).
 static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
+    if (n->type == AST_LET || n->type == AST_ASSIGN) refuse_wide_literal_store(cg, n);
     if (n->type == AST_COMPARE) widen_compare(cg, n);
-    if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) refuse_mixed_sign(cg, n);
+    if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) {
+        refuse_mixed_sign(cg, n);
+        refuse_wide_literal_operand(cg, n);
+    }
     if (n->type == AST_CAST) refuse_wide_signed_cast(cg, n);
     for (int i = 0; i < n->child_count; i++) check_operators(cg, n->children[i]);
 }
