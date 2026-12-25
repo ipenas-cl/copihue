@@ -1,0 +1,42 @@
+// In bits 16/32 an i64 is the 32-bit register with the signed instructions, so an i64 that takes a u32
+// or a u64 value is negative from 2^31 on, as `v as i64` is (finding 156). Without the cast it was not
+// refused (0.45.45, finding 169): with gu = 0x90000000, `let x: i64 = gu;` made `x < 5` true, and
+// `let x = cpuid(0x80000000);` (a let without a type is an i64) made `x > 5` false, without a word.
+// `let x: u32 = ...` holds the value; an i32 cast, a signed value, inb() (8 bits) and a literal that
+// fits are kept.
+let go: u32;
+let gu: u32 = 0x90000000;
+
+bits 32 naked fn typed() {
+    let x: i64 = gu;
+    if (x < 5) { go = 1; }
+}
+
+bits 32 naked fn untyped() {
+    let x = cpuid(0x80000000);
+    if (x > 5) { go = 1; }
+}
+
+bits 16 naked fn assign() {
+    let x: i64 = 0;
+    x = gu / 2;
+    go = (x >> 28) as u32;
+}
+
+bits 32 naked fn param(a: u64) {
+    let y: i64 = a;
+    go = y as u32;
+}
+
+bits 32 naked fn kept(a: i64) {
+    let t: i64 = a;
+    let c: u32 = cpuid(0x80000000);
+    let s: i64 = gu as i32;
+    let k = inb(0x60);
+    let w: i64 = 0x7FFFFFFF;
+    go = c + (s + t + k + w) as u32;
+}
+
+fn main() -> i64 {
+    return 0;
+}

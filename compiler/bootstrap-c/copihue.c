@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.44"
+#define LANG_VERSION  "0.45.45"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -628,6 +628,7 @@ typedef struct AstNode {
 #define AF_WIDE_LIT 134217728 // a literal written as 2^63 or more (0x8000000000000000 and up): its
                               // value is those 64 bits, so it fits a u64 (finding 136); also the
                               // folded arithmetic on one, a u64 too (0.45.40)
+#define AF_HEX_LIT 268435456  // a literal written in hex (0x90000000): a message writes it so (0.45.45)
 
 // Symbol table
 typedef struct {
@@ -812,13 +813,18 @@ static int legacy_bits(void) { return g_fn_bits == 16 || g_fn_bits == 32; }
 // fresh: since the top of the innermost loop every path put a new value there (0.45.40; before, a
 // read after `rax = 5` in the same turn was refused when the end of the loop overwrote rax);
 // break_lost and cont_lost are a break and a continue of the innermost loop taken with it
-// overwritten, and cont_stale a continue taken when it was not fresh.
-typedef struct { int lost; AstNode* loop_read; int break_lost, cont_lost, fresh, cont_stale; } AccTrack;
+// overwritten, and cont_stale a continue taken when it was not fresh. part, while lost, is the bytes of
+// the value written again since (bit 0 al, bit 1 ah, on every path): ah = 0 and al = 5 give ax back,
+// al = 5 alone gives back none of ax or eax (0.45.45, finding 170).
+typedef struct { int lost; AstNode* loop_read; int break_lost, cont_lost, fresh, cont_stale, part; } AccTrack;
 enum { ACC_PARAM, ACC_RAX, ACC_EAX, ACC_AX, ACC_AL, ACC_TRACKS };
 static AccTrack g_acc[ACC_TRACKS];
 
 static void acc_lose(int t, int line) {
-    if (!g_acc[t].lost) g_acc[t].lost = line > 0 ? line : 1;
+    if (!g_acc[t].lost) {
+        g_acc[t].lost = line > 0 ? line : 1;
+        g_acc[t].part = 0;
+    }
 }
 
 static void acc_overwritten(int line) {
@@ -3929,6 +3935,7 @@ AstNode* parse_primary(Parser* p) {
         AstNode* n = ast_new(AST_NUMBER);
         n->value = number_literal_to_decimal(t, negated);
         if (n->value[0] == '-' && !negated) n->flags |= AF_WIDE_LIT;
+        if (t.len > 2 && t.s[0] == '0' && (t.s[1] == 'x' || t.s[1] == 'X')) n->flags |= AF_HEX_LIT;
         return n;
     }
     if (check_tok(p, T_STR)) {
@@ -7758,6 +7765,7 @@ typedef struct {
     int lit;          // 1: an integer literal, litv; 2: one written as 2^63 or more (AF_WIDE_LIT)
     int addr_int;
     int own;          // 1: this pointer value is `own *T` (a local, or a call that returns one)
+    int hex;          // the literal was written in hex (AF_HEX_LIT): lit_source_spelling writes it so
     long long litv;
     char disp[160];
 } VTy;
@@ -7786,10 +7794,29 @@ static int lit_past_i32(VTy lit) {
     return lit.lit == 1 && lit.litv > 2147483647LL && lit.litv <= 4294967295LL;
 }
 
+// In bits 16/32, a literal no 32-bit register holds: below -2^31, above 2^32 - 1, or written as 2^63 or
+// more. Its code is the error "does not fit in 32 bits" (finding 167), which says what is wrong; the
+// operator checks say nothing more of it.
+static int lit_past_reg32(VTy lit) {
+    if (!legacy_bits() || !lit.lit) return 0;
+    return lit.lit == 2 || lit.litv < -2147483648LL || lit.litv > 4294967295LL;
+}
+
 // The literal as the source wrote it: a literal of 2^63 or more in hex (0xFFFFFFFFFFFFFFFF, not -1).
 static void lit_spelling(VTy lit, char* out, size_t n) {
     if (lit.lit == 2) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
     else snprintf(out, n, "%lld", lit.litv);
+}
+
+// The literal as the source wrote it also in hex below 2^63 (0x90000000, not 2415919104), for the
+// messages of findings 159 and 160 (0.45.45). While g_text_hex is set, expr_text writes a literal
+// written in hex so too (append_place); the other messages keep their decimal text.
+static int g_text_hex;
+
+static void lit_source_spelling(VTy lit, char* out, size_t n) {
+    if (lit.hex && lit.lit == 1 && lit.litv >= 0) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
+    else if (lit.hex && lit.lit == 1) snprintf(out, n, "-0x%llX", 0ULL - (unsigned long long)lit.litv);
+    else lit_spelling(lit, out, n);
 }
 
 static void canon_type(const char* in, char* out, int n) {
@@ -7852,6 +7879,7 @@ static VTy ty_lit(long long v) {
 static VTy ty_number(AstNode* n) {
     VTy t = ty_lit(n->value ? atoll(n->value) : 0);
     if (n->flags & AF_WIDE_LIT) t.lit = 2;
+    t.hex = (n->flags & AF_HEX_LIT) != 0;
     return t;
 }
 
@@ -7866,6 +7894,7 @@ static VTy ty_negated_lit(VTy c) {
     const_unop('-', c.litv, &v);
     t = ty_lit(v);
     if (u64_result(ty_is_u64(c), "-", v)) t.lit = 2;
+    t.hex = c.hex;
     return t;
 }
 
@@ -8257,6 +8286,23 @@ static int builtin_ret_ty(const char* f, VTy* out) {
     return 0;
 }
 
+// 0.45.45 (finding 168). In bits 16/32 these builtins leave a 32-bit register the instruction writes
+// whole, a value from 0 to 2^32 - 1: cpuid (eax), cpuid_edx (edx), inl (in eax, dx), rdmsr (eax, the
+// low half), read_cr0 to read_cr4 (mov eax, crN). They are a u32 there, so a comparison, /, % and >>
+// of one are unsigned. Before, an i64 (cpuid and cpuid_edx had no type, read as one), so with
+// cpuid(0x80000000) = 0x8000000A (QEMU) `cpuid(0x80000000) > 5` was false and `>> 28` was -8, and
+// with inl(0xCFC) = 0xFFFFFFFF (no device) `inl(0xCFC) >> 16` was 0xFFFFFFFF, without a word; with a
+// literal of 2^31 or more it was the error of finding 159 (LapageriaOS: `cpuid(0x80000000) <
+// 0x80000001`). inb and inw are zero-extended 8 and 16 bits, which a signed instruction reads right.
+// In 64-bit code they stay as they were.
+static int reg32_builtin(const char* f) {
+    static const char* const names[] = { "cpuid", "cpuid_edx", "inl", "rdmsr", "read_cr0", "read_cr2",
+                                         "read_cr3", "read_cr4" };
+    for (int i = 0; f && i < (int)(sizeof names / sizeof names[0]); i++)
+        if (!strcmp(f, names[i])) return 1;
+    return 0;
+}
+
 static VTy ty_named_int(int bits, int sg) {
     const char* name = sg ? "i64" : "u64";
     if (bits <= 8) name = sg ? "i8" : "u8";
@@ -8519,6 +8565,7 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         // of a u32 of 2^31 or more compared as a negative number in bits 32).
         if (raw_div_op(n->name) && n->child_count == 2)
             return ty_int_result(expr_ty(cg, n->children[0]), expr_ty(cg, n->children[1]), 0);
+        if (legacy_bits() && reg32_builtin(n->name)) return ty_from_spelled(NULL, "u32");
         if (builtin_ret_ty(n->name, &b)) return b;
         Symbol* loc = (!n->qual && cg && cg->symtab) ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
         GlobalVar* gv = (!loc && cg && cg->global_symtab) ? global_symtab_lookup(cg->global_symtab, n->name) : NULL;
@@ -9242,6 +9289,19 @@ static int operand_text_paren(AstNode* e) {
     return is_binary_text(e) || (e && e->type == AST_CAST && e->child_count == 1 && e->value);
 }
 
+// The text of operand e where a message names it outside a quoted form ("if (p as u64) is below
+// 2^63", "would read a negative (k + 1) as ..."), in parentheses when it is an operation or a cast,
+// as in the forms (0.45.45; before, "if p as u64 is below 2^63" read as p as (u64 is below 2^63)).
+static char* operand_text(AstNode* e) {
+    char* t = expr_text(e, 0);
+    char* p;
+    if (!operand_text_paren(e)) return t;
+    p = malloc(strlen(t) + 3);
+    sprintf(p, "(%s)", t);
+    free(t);
+    return p;
+}
+
 // The left operand l of binary e: an operator of the same kind reads left to right without them.
 static int left_operand_paren(AstNode* l, AstNode* e) {
     return is_binary_text(l) ? strcmp(l->op, e->op) != 0 : operand_text_paren(l);
@@ -9389,8 +9449,8 @@ static int const_past_signed(AstNode* e, int w) {
 // unsigned side.
 static void diag_mixed_sign(AstNode* n, int ui, const char* ut, const char* st, int w) {
     char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
-    char* s_text = expr_text(n->children[1 - ui], 0);
-    char* u_text = expr_text(n->children[ui], 0);
+    char* s_text = operand_text(n->children[1 - ui]);
+    char* u_text = operand_text(n->children[ui]);
     char* as_u = binop_text_cast(n, 1 - ui, ut);
     char* as_s = binop_text_cast(n, ui, w == 64 ? "i64" : "i32");
     const char* op = node_sign_op(n);
@@ -9440,6 +9500,7 @@ static void refuse_mixed_sign(Codegen* cg, AstNode* n) {
     if (!op || n->child_count != 2 || (n->flags & AF_DIAG) || !op_sign_sensitive(op)) return;
     t[0] = expr_ty(cg, n->children[0]);
     t[1] = expr_ty(cg, n->children[1]);
+    if (lit_past_reg32(t[0]) || lit_past_reg32(t[1])) return;
     for (int ui = 0; ui < 2; ui++) {
         VTy s = t[1 - ui];
         if (!ty_unsigned_operand(t[ui]) || !ty_may_be_negative(s)) continue;
@@ -9491,7 +9552,7 @@ static void refuse_wide_signed_cast(Codegen* cg, AstNode* n) {
     t = expr_ty(cg, n->children[0]);
     if (t.lit || !ty_unsigned_operand(t)) return;
     n->flags |= AF_DIAG;
-    x = expr_text(n->children[0], 0);
+    x = operand_text(n->children[0]);
     diag_error(n->line, n->col, "'%s as i64' in bits %d: an i64 here is the 32-bit register, which the signed "
                "instructions read as negative from 2^31 on; write '%s as u64' for the value of %s, or "
                "'%s as i32' if it is below 2^31", x, g_fn_bits, x, x, x);
@@ -9514,18 +9575,23 @@ static void refuse_wide_literal_operand(Codegen* cg, AstNode* n) {
     t[1] = expr_ty(cg, n->children[1]);
     for (int li = 0; li < (shift ? 1 : 2); li++) {
         if (!lit_past_i32(t[li]) || t[1 - li].lit) continue;
+        // The literal as the source wrote it, in the quote and in the form (0.45.45; before, decimal).
+        g_text_hex = 1;
         char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
         char* fixed = binop_text_cast(n, shift ? 0 : 1 - li, "u32");
-        char* other = expr_text(n->children[1 - li], 0);
+        char* other = operand_text(n->children[1 - li]);
+        g_text_hex = 0;
+        char lit[32];
         const char* what = shift ? "shift" : op[0] == '/' ? "division" : op[0] == '%' ? "remainder" : "comparison";
+        lit_source_spelling(t[li], lit, sizeof lit);
         n->flags |= AF_DIAG;
         if (shift)
-            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed (sar), and the 32-bit register reads %lld "
-                       "as %lld; write '%s' to shift in zeros", text, g_fn_bits, what, t[li].litv,
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed (sar), and the 32-bit register reads %s "
+                       "as %lld; write '%s' to shift in zeros", text, g_fn_bits, what, lit,
                        t[li].litv - 4294967296LL, fixed);
         else
-            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed, and the 32-bit register reads %lld "
-                       "as %lld; write '%s' if %s is never negative", text, g_fn_bits, what, t[li].litv,
+            diag_error(n->line, n->col, "'%s' in bits %d: the %s is signed, and the 32-bit register reads %s "
+                       "as %lld; write '%s' if %s is never negative", text, g_fn_bits, what, lit,
                        t[li].litv - 4294967296LL, fixed, other);
         free(text);
         free(fixed);
@@ -9554,10 +9620,48 @@ static void refuse_wide_literal_store(Codegen* cg, AstNode* n) {
     }
     if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
     v->flags |= AF_DIAG;
-    diag_error(v->line, v->col, "'%s' is an i64, and in bits %d an i64 is the 32-bit register, which the signed "
-               "instructions read from -2147483648 to 2147483647: %lld would be %lld; declare %s u32 for %lld, or "
-               "write '%lld as i32' for %lld", n->name, g_fn_bits, lit.litv, lit.litv - 4294967296LL, n->name,
-               lit.litv, lit.litv, lit.litv - 4294967296LL);
+    {
+        char spelled[32];
+        lit_source_spelling(lit, spelled, sizeof spelled);   // as written (0.45.45; before, decimal)
+        diag_error(v->line, v->col, "'%s' is an i64, and in bits %d an i64 is the 32-bit register, which the signed "
+                   "instructions read from -2147483648 to 2147483647: %s would be %lld; declare %s u32 for %s, or "
+                   "write '%s as i32' for %lld", n->name, g_fn_bits, spelled, lit.litv - 4294967296LL, n->name,
+                   spelled, spelled, lit.litv - 4294967296LL);
+    }
+}
+
+// 0.45.45 (finding 169). `let x: i64 = v`, `let x = v` (an i64) or `x = v` with v a u32, a u64 (a value,
+// not a literal) in bits 16/32: x is the 32-bit register with the signed instructions, so from 2^31 on
+// x is negative, as `v as i64` is (finding 156): with gu: u32 = 0x90000000, `let x: i64 = gu;` made
+// `x < 5` true, and `let x = cpuid(0x80000000);` made `x > 5` false, without a word. x of v's type holds v.
+static void refuse_wide_unsigned_store(Codegen* cg, AstNode* n) {
+    AstNode* v = n->child_count > 0 ? n->children[0] : NULL;
+    Symbol* s;
+    VTy src, dst;
+    char* text;
+    if (!legacy_bits() || !n->name || !v || (v->flags & AF_DIAG)) return;
+    src = expr_ty(cg, v);
+    if (src.kind != VK_INT || src.lit || src.sg || src.bits < 32) return;
+    if (n->type == AST_LET) {
+        dst = n->value || (n->is_pointer & 1) ? ty_decl(cg, 0, n->is_pointer, n->value) : ty_i64();
+    } else {
+        s = symtab_lookup_symbol(cg->symtab, n->name);
+        if (!s || s->is_array) return;
+        dst = sym_vty(cg, s);
+    }
+    if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
+    v->flags |= AF_DIAG;
+    g_text_hex = 1;
+    text = expr_text(v, 0);
+    g_text_hex = 0;
+    {
+        int paren = operand_text_paren(v);
+        diag_error(v->line, v->col, "'%s' is an i64%s, and in bits %d an i64 is the 32-bit register, which the signed "
+                   "instructions read as negative from 2^31 on: '%s' is a %s; declare %s %s, or write '%s%s%s as i32' "
+                   "if it is below 2^31", n->name, n->type == AST_LET && !n->value ? " (a let without a type)" : "",
+                   g_fn_bits, text, src.disp, n->name, src.disp, paren ? "(" : "", text, paren ? ")" : "");
+    }
+    free(text);
 }
 
 // Every comparison, / and % in the expressions of statement n (not in its blocks),
@@ -9566,7 +9670,10 @@ static void refuse_wide_literal_store(Codegen* cg, AstNode* n) {
 // and a literal of 2^31 or more (an operand, or the value of an i64 local).
 static void check_operators(Codegen* cg, AstNode* n) {
     if (!n || n->type == AST_BLOCK || n->type == AST_FUNCTION) return;
-    if (n->type == AST_LET || n->type == AST_ASSIGN) refuse_wide_literal_store(cg, n);
+    if (n->type == AST_LET || n->type == AST_ASSIGN) {
+        refuse_wide_literal_store(cg, n);
+        refuse_wide_unsigned_store(cg, n);
+    }
     if (n->type == AST_COMPARE) widen_compare(cg, n);
     if (n->type == AST_COMPARE || n->type == AST_BINOP || n->type == AST_CALL) {
         refuse_mixed_sign(cg, n);
@@ -16322,6 +16429,10 @@ static void append_place(AstNode* n, char* buf, int len) {
         t.lit = 2;
         lit_spelling(t, lit, sizeof lit);   // as written: 0xFFFFFFFFFFFFFFFF, not -1
         append_text(buf, len, lit);
+    } else if (g_text_hex && n->type == AST_NUMBER && n->value && (n->flags & AF_HEX_LIT)) {
+        char lit[32];
+        snprintf(lit, sizeof lit, "0x%llX", (unsigned long long)atoll(n->value));
+        append_text(buf, len, lit);
     } else if ((n->type == AST_IDENT && n->name) || (n->type == AST_NUMBER && n->value)) {
         append_text(buf, len, n->type == AST_IDENT ? n->name : n->value);
     } else if (n->type == AST_INDEX && n->child_count >= 2) {
@@ -17213,6 +17324,32 @@ static int fits_imm32_val(long long v) {
     return v >= -2147483648LL && v <= 2147483647LL;
 }
 
+// A constant the 32-bit register of bits 16/32 holds, signed or unsigned: -2^31 to 2^32 - 1. A literal
+// written as 2^63 or more (wide, AF_WIDE_LIT) is those 64 bits, whatever its i64 value: no 32-bit
+// register holds 0xFFFFFFFFFFFFFFFF, though its i64 value is -1 (0.45.45, finding 167).
+static int fits_reg32(long long v, int wide) {
+    return !wide && v >= -2147483648LL && v <= 4294967295LL;
+}
+
+// The error of a constant v that does not fit the 32-bit register, written in hex with its sign.
+static void diag_wide_const(int line, int col, long long v, int wide) {
+    unsigned long long mag = (!wide && v < 0) ? 0ULL - (unsigned long long)v : (unsigned long long)v;
+    diag_error(line, col, "constant %s0x%llX does not fit in 32 bits (bits %d)", !wide && v < 0 ? "-" : "", mag,
+               g_fn_bits);
+}
+
+// 0.45.45 (finding 167). `-L` with a literal L of 2^31 + 1 to 2^32 - 1 in bits 16/32 is below -2^31, and
+// `neg eax` of L gives 2^32 - L, a positive number: with a: i64 = 5, `a < -0x90000000` was true, and
+// `-0x90000000 / a` positive, without a word. A literal of 2^32 or more is already the error of the
+// literal; this is the same error for its negation.
+static void refuse_wide_negated_literal(AstNode* n) {
+    AstNode* c = n->child_count == 1 ? n->children[0] : NULL;
+    long long v;
+    if (!n->op || n->op[0] != '-' || !c || c->type != AST_NUMBER || !c->value || (c->flags & AF_WIDE_LIT)) return;
+    if (!parse_i64(c->value, &v) || v <= 2147483648LL || v > 4294967295LL) return;
+    diag_wide_const(n->line, n->col, -v, 0);
+}
+
 // ---- the width a scalar slot is read at (0.45.37, finding 128) ----
 // A scalar local or global is an 8-byte slot, stored whole with the value's extension, and read
 // whole. A store through its address (`*p = v` with `p = &x`, a callee that writes through it, an
@@ -18100,6 +18237,8 @@ static int legacy_acc_clash(Codegen* cg, AstNode* addr, AstNode* value) {
 static const char* acc_reg(void) { return g_fn_bits == 16 ? "ax" : g_fn_bits == 32 ? "eax" : "rax"; }
 static const char* acc_copy_reg(void) { return g_fn_bits == 16 ? "si" : g_fn_bits == 32 ? "esi" : "rsi"; }
 
+static int acc_read_track(Codegen* cg, AstNode* n);
+
 // n reads a followed value after line overwrote it, there or when the loop comes back to it. The
 // register the message pushes or copies holds all of the name read (0.45.44): eax in bits 16 is
 // pushed as eax and copied to esi (before, push(ax) and si = ax kept only its low half).
@@ -18122,14 +18261,17 @@ static void refuse_acc_read(Codegen* cg, AstNode* n, int line, int loop_back) {
             snprintf(what, sizeof what, "is");
         else
             snprintf(what, sizeof what, "is part of %s,", acc);
+        int t = acc_read_track(cg, n);
+        // 0.45.45 (finding 170): al, ah or ax written again after that line is only part of the name read.
+        const char* part = t >= 0 && g_acc[t].part ? ", and what is written after that line is only part of it" : "";
         if (line == n->line && !loop_back)
             diag_error(n->line, n->col, "'%s' %s the accumulator, which the code in front of it on this line "
-                       "overwrites before this read; put %s first in the expression, or copy it before this "
-                       "line: %s = %s;", n->name, what, n->name, copy, acc);
+                       "overwrites before this read%s; put %s first in the expression, or copy it before this "
+                       "line: %s = %s;", n->name, what, part, n->name, copy, acc);
         else
-            diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s; write %s "
-                       "after that line, or push(%s) before that line and pop(%s) after it", n->name, what, line,
-                       when, n->name, acc, acc);
+            diag_error(n->line, n->col, "'%s' %s the accumulator, which line %d overwrites before %s%s; write %s "
+                       "after that line, or push(%s) before that line and pop(%s) after it", n->name, what,
+                       line, when, part, n->name, acc, acc);
     }
 }
 
@@ -18229,9 +18371,21 @@ static int builtin_acc(Codegen* cg, AstNode* n, int* bits) {
     return -1;
 }
 
+// The bytes of track t, as part counts them.
+static int acc_all_bytes(int t) {
+    return (1 << (acc_track_bits(t) / 8)) - 1;
+}
+
+// The bytes of track t as an if leaves them: those each arm that falls through gives back (an arm
+// where the value is not lost gives all).
+static int acc_part_after(int t, const AccTrack* a) {
+    return a->lost ? a->part : acc_all_bytes(t);
+}
+
 static void acc_apply(int t, int effect, int line) {
     if (effect == ACC_SET || effect == ACC_NEW) {
         g_acc[t].lost = 0;
+        g_acc[t].part = 0;
         g_acc[t].fresh = effect == ACC_NEW;
     } else if (effect == ACC_LOSE) {
         acc_lose(t, line);
@@ -18281,12 +18435,22 @@ static void acc_after_expr(Codegen* cg, AstNode* n) {
     // A value wider than the bits the read leaves is overwritten, and one wider than the bits the write
     // gives is not new (al = 5 leaves the high bits of rax as they were). A write of ah gives al no
     // value (0.45.44): al stays as the code before left it, `mov ah, 14` or `mov ah, al` after a
-    // value in eax (before, ah = c made a read of al after it valid).
+    // value in eax (before, ah = c made a read of al after it valid). A value already overwritten gets
+    // back only the bytes written (0.45.45, finding 170): before, `al = 5` or `pop(ax)` after the
+    // accumulator was overwritten made a read of eax valid, whose bits above came from the code that
+    // overwrote it: `eax = 0x12340000; ecx = 1 + 2; al = 5; return eax;` returned 5 at -O0, without a
+    // word. ax is back once al and ah are both written again (`ah = 0; al = 5;`).
     for (int t = 0; t < ACC_TRACKS; t++) {
         int effect = t == ACC_PARAM ? param : named;
         if (high && t == ACC_AL) continue;
-        if (acc_track_bits(t) > kept)
-            effect = effect == ACC_KEEP ? ACC_LOSE : effect == ACC_NEW ? ACC_SET : effect;
+        if (acc_track_bits(t) > kept) {
+            if (effect == ACC_KEEP) effect = ACC_LOSE;
+            else if ((effect == ACC_NEW || effect == ACC_SET) && g_acc[t].lost) {
+                g_acc[t].part |= high ? 2 : (1 << (kept / 8)) - 1;
+                if ((g_acc[t].part & acc_all_bytes(t)) != acc_all_bytes(t)) continue;
+                effect = ACC_SET;
+            } else if (effect == ACC_NEW) effect = ACC_SET;
+        }
         acc_apply(t, effect, n->line);
     }
 }
@@ -18338,6 +18502,8 @@ static void acc_loop_leave(Codegen* cg, const AccTrack* saved, int body_leaves) 
         int again = body_leaves ? a->cont_lost : a->lost ? a->lost : a->cont_lost;
         AstNode* r = a->loop_read;
         if (again && r) refuse_acc_read(cg, r, again, 1);
+        // The body may not run: what it wrote again does not count after the loop.
+        a->part = !again && saved[t].lost ? saved[t].part : 0;
         a->lost = again ? again : saved[t].lost ? saved[t].lost : a->break_lost;
         a->loop_read = saved[t].loop_read ? saved[t].loop_read : again ? NULL : r;
         a->break_lost = saved[t].break_lost;
@@ -18358,6 +18524,7 @@ static void acc_restore(const AccTrack* s) {
     for (int t = 0; t < ACC_TRACKS; t++) {
         g_acc[t].lost = s[t].lost;
         g_acc[t].fresh = s[t].fresh;
+        g_acc[t].part = s[t].part;
     }
 }
 
@@ -19874,9 +20041,8 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
     if (n->type == AST_NUMBER) {
         long long nv;
         if (legacy_bits()) {
-            if (n->value && parse_i64(n->value, &nv) && (nv < -2147483648LL || nv > 4294967295LL))
-                diag_error(n->line, n->col, "constant 0x%llX does not fit in 32 bits (bits %d)",
-                           (unsigned long long)nv, g_fn_bits);
+            if (n->value && parse_i64(n->value, &nv) && !fits_reg32(nv, n->flags & AF_WIDE_LIT))
+                diag_wide_const(n->line, n->col, nv, n->flags & AF_WIDE_LIT);
             emit(cg, "    mov eax, %s\n", n->value);
         } else emit(cg, "    mov rax, %s\n", n->value);
     } else if (n->type == AST_STRING) {
@@ -20002,6 +20168,7 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
     } else if (n->type == AST_UNARY) {
         // Unary operators: '-' (negation) and '!' (logical NOT)
         if (n->children && n->child_count > 0) {
+            if (legacy_bits()) refuse_wide_negated_literal(n);
             gen_expr(cg, n->children[0]);
             if (legacy_bits()) {
                 if (n->op && n->op[0] == '-') emit(cg, "    neg eax\n");
@@ -20167,7 +20334,13 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
             emit(cg, "    ; Optimized: x %% %ld => x & %ld\n", right_val, mask);
             // Signed remainder keeps the dividend's sign: ((x + bias) & mask) - bias
             emit(cg, "    mov rdx, rax\n    sar rdx, 63\n    shr rdx, %d\n", 64 - shift_amount);
-            emit(cg, "    add rax, rdx\n    and rax, %ld\n    sub rax, rdx\n", mask);
+            // A mask of 2^31 or more is no immediate of `and` (a sign-extended imm32): through rbx
+            // (0.45.45, finding 171; before, `and rax, 4294967295` was assembled as `and rax, -1`, so
+            // a % 0x100000000 was a at -O2, and a mask of 2^33 - 1 or more was cut to 32 bits).
+            if (mask > 2147483647L)
+                emit(cg, "    add rax, rdx\n    mov rbx, %ld\n    and rax, rbx\n    sub rax, rdx\n", mask);
+            else
+                emit(cg, "    add rax, rdx\n    and rax, %ld\n    sub rax, rdx\n", mask);
         } else {
             // Hosted -O2: a simple right-hand side lands in rbx. No push/pop.
             // bits 16/32 keep edx (the high half of an MSR) across the operator,
@@ -24209,6 +24382,8 @@ static void gen_if_arms(Codegen* cg, AstNode* then_arm, AstNode* else_arm, int e
     if (else_arm) gen_stmt(cg, else_arm);
     for (int t = 0; t < ACC_TRACKS; t++) {
         AccTrack* a = &g_acc[t];
+        int then_part = acc_part_after(t, &then_end[t]), else_part = acc_part_after(t, a);
+        a->part = then_leaves ? else_part : else_leaves ? then_part : then_part & else_part;
         if (else_leaves) a->lost = 0;
         if (then_end[t].lost && !then_leaves) a->lost = then_end[t].lost;
         if (else_leaves) a->fresh = then_end[t].fresh;

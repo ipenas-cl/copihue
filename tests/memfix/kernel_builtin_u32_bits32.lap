@@ -1,0 +1,134 @@
+// Flat kernel at 0x8000 for QEMU (0.45.45), with and without --checked: in bits 32 the value of
+// cpuid(), cpuid_edx(), inl(), rdmsr() and read_cr0() to read_cr4() is a u32, the 32-bit register
+// the instruction writes, so it compares, divides and shifts unsigned (finding 168). cpuid(0x80000000)
+// is the highest extended leaf, 0x80000001 or more on a CPU with long mode (QEMU: 0x8000000A), and
+// inl(0xCFC) of an absent PCI device (bus 0, device 31) is 0xFFFFFFFF. 0.45.44 typed them i64 (cpuid
+// had no type): `cpuid(0x80000000) > 5` was false, `>> 28` was -8 and `inl(0xCFC) >> 16` 0xFFFFFFFF,
+// and a literal of 2^31 or more was the error of finding 159. A local that holds one is a u32 (an i64
+// is finding 169). _start calls the bits 32 function before long mode and kmain checks what it stored.
+// COM1 says MEMOK, or FAIL and the number of the first check that failed.
+
+let bad: i64 = 0;
+let o1: u32;
+let o2: u32;
+let o3: u32;
+let o4: u32;
+let o5: u32;
+let o6: u32;
+let o7: u32;
+let o8: u32;
+let o9: u32;
+let o10: u32;
+let o11: u32;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+bits 32 naked fn regs32() {
+    if (cpuid(0x80000000) < 0x80000001) { o1 = 0; } else { o1 = 1; }
+    if (cpuid(0x80000000) > 5) { o2 = 1; } else { o2 = 0; }
+    o3 = cpuid(0x80000000) >> 28;
+    o4 = cpuid(0x80000000) / 0x10000000;
+    outl(0xCF8, 0x8000F800);
+    o5 = inl(0xCFC) >> 16;
+    o6 = inl(0xCFC) % 16;
+    o7 = inl(0xCFC) / 0xFFFFFFFF;
+    o8 = read_cr0() & 1;
+    if (read_cr0() < 0x80000000) { o9 = 1; } else { o9 = 0; }
+    let c: u32 = cpuid(0x80000000);
+    if (c >= 0x80000001) { o10 = 1; } else { o10 = 0; }
+    o11 = (cpuid_edx(0x80000001) >> 29) & 1;
+}
+
+fn kmain() -> i64 {
+    check(1, o1 == 1);
+    check(2, o2 == 1);
+    check(3, o3 == 8);
+    check(4, o4 == 8);
+    check(5, o5 == 0xFFFF);
+    check(6, o6 == 15);
+    check(7, o7 == 1);
+    check(8, o8 == 1);
+    check(9, o9 == 1);
+    check(10, o10 == 1);
+    check(11, o11 == 1);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    regs32();
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}

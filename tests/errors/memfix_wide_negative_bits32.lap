@@ -1,0 +1,38 @@
+// In bits 16/32 a constant is the 32-bit register, which holds -2^31 to 2^32 - 1 (0.45.45, finding 167).
+// A literal of 2^32 or more was already `constant 0x100000000 does not fit in 32 bits`; two forms were
+// not: the negation of a literal of 2^31 + 1 to 2^32 - 1 (`neg eax` of 0x90000000 is +0x70000000), and a
+// literal written as 2^63 or more, whose i64 value fits (0xFFFFFFFFFFFFFFFF is -1). With t = 5,
+// `t < -0x90000000` was true and `-2147483649 / t` positive; with v = 0xFFFFFFFF, `v < 0xFFFFFFFFFFFFFFFF`
+// was false. Each was silent; each is now the same error. -2^31 itself fits (kept).
+let go: u32;
+const K = -0x90000000;
+
+bits 32 naked fn below(a: i64) {
+    let t: i64 = a;
+    if (t < -0x90000000) { go = 1; }
+    go = (-2147483649 / t) as u32;
+    if (t > K) { go = 2; }
+}
+
+bits 32 naked fn wide(u: u32) {
+    let v: u32 = u;
+    if (v < 0xFFFFFFFFFFFFFFFF) { go = 1; }
+    go = (v & 0xFFFFFFFF80000000) as u32;
+}
+
+bits 16 naked fn store16() {
+    let x: i64 = -0xFFFFFFFF;
+    go = x as u32;
+}
+
+bits 32 naked fn kept(a: i64, u: u32) {
+    let t: i64 = a;
+    if (t < -0x80000000) { go = 1; }
+    if (t > -2147483648) { go = 2; }
+    go = (u & 0xFFFFFFFF) as u32;
+    go = (-0x7FFFFFFF + t) as u32;
+}
+
+fn main() -> i64 {
+    return 0;
+}

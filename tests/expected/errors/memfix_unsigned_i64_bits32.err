@@ -1,0 +1,13 @@
+tests/errors/memfix_unsigned_i64_bits32.lap:11:18: error: 'x' is an i64, and in bits 32 an i64 is the 32-bit register, which the signed instructions read as negative from 2^31 on: 'gu' is a u32; declare x u32, or write 'gu as i32' if it is below 2^31
+     11 |     let x: i64 = gu;
+        |                  ^
+tests/errors/memfix_unsigned_i64_bits32.lap:16:13: error: 'x' is an i64 (a let without a type), and in bits 32 an i64 is the 32-bit register, which the signed instructions read as negative from 2^31 on: 'cpuid(0x80000000)' is a u32; declare x u32, or write 'cpuid(0x80000000) as i32' if it is below 2^31
+     16 |     let x = cpuid(0x80000000);
+        |             ^
+tests/errors/memfix_unsigned_i64_bits32.lap:22:12: error: 'x' is an i64, and in bits 16 an i64 is the 32-bit register, which the signed instructions read as negative from 2^31 on: 'gu / 2' is a u32; declare x u32, or write '(gu / 2) as i32' if it is below 2^31
+     22 |     x = gu / 2;
+        |            ^
+tests/errors/memfix_unsigned_i64_bits32.lap:27:18: error: 'y' is an i64, and in bits 32 an i64 is the 32-bit register, which the signed instructions read as negative from 2^31 on: 'a' is a u64; declare y u64, or write 'a as i32' if it is below 2^31
+     27 |     let y: i64 = a;
+        |                  ^
+4 errors, compilation failed

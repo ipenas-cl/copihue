@@ -1,0 +1,39 @@
+// In bits 16 the value of cpuid(), cpuid_edx(), inl(), rdmsr() and read_cr0() to read_cr4() is a u32
+// (0.45.45, finding 168): the 32-bit register the instruction writes, compared, divided and shifted
+// unsigned. cpuid(0x80000000) is the highest extended leaf, 0x80000001 or more on any CPU with long
+// mode (QEMU: 0x8000000A), and inl(0xCFC) of an absent PCI device (bus 0, device 31) is 0xFFFFFFFF.
+// The first test is the one of LapageriaOS stage 2, which 0.45.44 refused (finding 159: the
+// comparison was signed); 0.45.44 also took cpuid(0x80000000) for a negative number below 5, and
+// inl(0xCFC) >> 16 for 0xFFFFFFFF, without a word. COM1 gets COPIHUE only when each one holds.
+
+data msg { db 67, 79, 80, 73, 72, 85, 69, 0; }
+
+bits 16 naked fn stop() {
+    while (1) { hlt(); }
+}
+
+bits 16 naked fn _start() {
+    cli();
+    ax = 0;
+    ds = ax;
+    es = ax;
+    ss = ax;
+    sp = 0x7C00;
+    cld();
+
+    if (cpuid(0x80000000) < 0x80000001) { stop(); }
+    if (cpuid(0x80000000) <= 5) { stop(); }
+    if ((cpuid(0x80000000) >> 28) != 8) { stop(); }
+    outl(0xCF8, 0x8000F800);
+    if ((inl(0xCFC) >> 16) != 0xFFFF) { stop(); }
+    if (inl(0xCFC) % 16 != 15) { stop(); }
+
+    dx = 0x3F8;
+    si = msg;
+    while (1) {
+        lodsb();
+        if (al == 0) { break; }
+        asm("out dx, al");
+    }
+    stop();
+}

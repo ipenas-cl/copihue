@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.44** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.45** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -85,6 +85,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.42): an integer computed from a pointer (`p | 1`, `p & k`, `p * 2`, `p << 1`, `0 - p`, `-p`, `~p`) is a `u64`, so a shift, a division or an ordered comparison of it is unsigned (it was an `i64`: `(p | 1) >> 60` of an upper-half address was -1). A constant and the initializer of a global read a cast to a pointer as the code does (`(0xF000000000000000 as *u8) >> 56` was -16 there and 240 in a function). In `bits 16`/`bits 32` a `u64` compares and divides unsigned (a `u64` parameter given `0x90000000` was below 5), and `x as i64` of an unsigned value of 32 bits or more is an error that says what to write. An error about a binary operation points at its operator, and a place named in a message writes a call with its arguments (below).
 - Values that were wrong in silence (0.45.43): in `bits 16`/`bits 32` a signed comparison, `/`, `%` or `>>` of a value with a literal of 2^31 to 2^32 - 1 (`t < 0x90000000` with `t: i64`) is an error that writes the unsigned form (the 32-bit signed instruction read the literal as negative: `t < 0x90000000` was false for `t = 5`), and so is an `i64` local given such a literal (`let x: i64 = 0x90000000;` left `x` negative). A message writes a cast that is an operand in parentheses, and an error about a number that `-O1` folded points at its operator, as at `-O0` (below).
 - Refusals too many, and one value wrong in silence (0.45.44): in a naked function a builtin is followed as the instruction it emits, so the accumulator read after `lodsb()` (in `al`), `int(n)`, `inb()`, `cpuid()`, `rdtsc()`, `rdmsr()` or `read_cr0()` is their result, and after `pushfd()`, `popfd()`, `stosb()`, `outb()`, `lgdt(gdtr)` or `wrmsr()` the value the program put there (0.45.40 to 0.45.42 refused those reads, among them six of LapageriaOS); `asm("lodsb")` in a loop gives `al` a value of that turn. A write of `ah` no longer makes a read of `al` valid (`ah = c` moves `c` through `al`). A read of `eax` in `bits 16` says `push(eax)` and `esi = eax`.
+- Values that were wrong in silence (0.45.45), found by a grid of every operator run in QEMU against the right value: in `bits 16`/`bits 32` a negative literal below -2^31 (`-0x90000000`, which was +0x70000000) and a literal written as 2^63 or more (`0xFFFFFFFFFFFFFFFF`, which was -1) are the error of a constant that does not fit in 32 bits. There the value of `cpuid()`, `cpuid_edx()`, `inl()`, `rdmsr()` and `read_cr0()` to `read_cr4()` is a `u32`, so it compares, divides and shifts unsigned (`cpuid(0x80000000) > 5` was false; LapageriaOS's `cpuid(0x80000000) < 0x80000001` compiles), and an `i64` that takes a `u32` or `u64` without a cast is an error, as `v as i64` is. In a naked function a write narrower than an accumulator already overwritten (`al = 5`, `pop(ax)`) no longer makes a read of the wider name valid (`ah = 0; al = 5;` still gives `ax` back). At `-O2` in 64-bit code `a % 0x100000000` is right (it was `a`). Messages write a literal of 0.45.43's errors as the source wrote it (`0x90000000`) and a cast in a condition in parentheses (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -4505,7 +4506,7 @@ widelit.lap:5:11: error: 't < 2415919104' in bits 32: the comparison is signed, 
 1 error, compilation failed
 ```
 
-Fix: `if ((t as u32) < 0x90000000) { ... }` stores `1` in `o` (in QEMU; 0.45.42 stored `0` for the form above). For `>>` the message writes `(0x90000000 as u32) >> t`, which shifts in zeros. Not refused: two literals (they fold at 64 bits, `0x90000000 / 3`), an unsigned operand (`u < 0x90000000` with `u: u32` is already unsigned), and `==`, `+`, `|`, which keep the same bits. No program of this repository has the form. Test: `tests/errors/memfix_wide_literal_bits32.lap`.
+That is the text of 0.45.43 and 0.45.44; since 0.45.45 the message writes the literal as the source did: `'t < 0x90000000' in bits 32: the comparison is signed, and the 32-bit register reads 0x90000000 as -1879048192; write '(t as u32) < 0x90000000' if t is never negative`. Fix: `if ((t as u32) < 0x90000000) { ... }` stores `1` in `o` (in QEMU; 0.45.42 stored `0` for the form above). For `>>` the message writes `(0x90000000 as u32) >> t`, which shifts in zeros. Not refused: two literals (they fold at 64 bits, `0x90000000 / 3`), an unsigned operand (`u < 0x90000000` with `u: u32` is already unsigned), and `==`, `+`, `|`, which keep the same bits. No program of this repository has the form. Test: `tests/errors/memfix_wide_literal_bits32.lap`.
 
 ### `bits 16`/`bits 32`: an `i64` local does not take a literal of 2^31 or more (0.45.43)
 
@@ -4531,7 +4532,7 @@ widelet.lap:4:18: error: 'x' is an i64, and in bits 32 an i64 is the 32-bit regi
 1 error, compilation failed
 ```
 
-Fix: `let x: u32 = 0x90000000;` stores `9` in `o` (in QEMU; 0.45.42 stored `4294967289`, the low 32 bits of -7). `0x90000000 as i32` is the negative number on purpose. An argument and a value returned are not refused: they are the call's register as finding 127 leaves it (an MSR number for `wrmsr`, `0xC0000080`, is such a literal). Test: the same file.
+Since 0.45.45 the message writes `0x90000000 would be -1879048192; declare x u32 for 0x90000000, or write '0x90000000 as i32' for -1879048192`. Fix: `let x: u32 = 0x90000000;` stores `9` in `o` (in QEMU; 0.45.42 stored `4294967289`, the low 32 bits of -7). `0x90000000 as i32` is the negative number on purpose. An argument and a value returned are not refused: they are the call's register as finding 127 leaves it (an MSR number for `wrmsr`, `0xC0000080`, is such a literal). Test: the same file.
 
 ### Hosted `-O2` measured again: `i64`, `u32`, `u64`, pointers and `u64` loops (0.45.43)
 
@@ -4543,7 +4544,7 @@ Unchanged, as finding 127 leaves it: in `bits 32` an `i64` parameter given a `u3
 
 ### Messages (0.45.43)
 
-- A cast that is an operand is in parentheses, in the expression quoted and in each form the message offers: `'(p as u64) / k' ... write '(p as u64) / (k as u64)' if k is never negative, or '((p as u64) as i64) / k' if p as u64 is below 2^63` (before, `'p as u64 / k'`, and `'-p as u64 < k'` for `-(p as u64) < k`, which reads as `(-p) as u64`).
+- A cast that is an operand is in parentheses, in the expression quoted and in each form the message offers: `'(p as u64) / k' ... write '(p as u64) / (k as u64)' if k is never negative, or '((p as u64) as i64) / k' if p as u64 is below 2^63` (before, `'p as u64 / k'`, and `'-p as u64 < k'` for `-(p as u64) < k`, which reads as `(-p) as u64`). Since 0.45.45 the condition at the end is in parentheses too: `if (p as u64) is below 2^63`.
 - The error of a mixed sign offers `as i64` on the unsigned side only when that side may be below 2^63 (2^31 for a `u32` in `bits 16`/`bits 32`): a cast of a literal of 2^63 or more is not. `castdiv.lap`:
 
 ```copihue
@@ -4605,6 +4606,121 @@ The code of an argument is still followed as it runs, and an argument that is no
 - A read of `eax` in `bits 16` after code that overwrote it says to push and copy `eax`, which holds all of it: `write eax after that line, or push(eax) before that line and pop(eax) after it`, and on its own line `copy it before this line: esi = eax;` (before, `push(ax)`/`pop(ax)` and `si = ax`, which keep only its low half). `ax`, `al` and `ah` in `bits 16` still say `push(ax)` and `si = ax`, `bits 32` says `eax` and `esi`, 64-bit code `rax` and `rsi`. No `.err` file of 0.45.42 changes: none had that form.
 
 Not done in 0.45.44: a write narrower than a value that was overwritten (`al = 5` or `pop(ax)` after it) still makes a read of the wider name (`eax`) valid, as since 0.45.39; and the findings left open by 0.45.42.
+
+### Every operator against the right value, in `bits 16`, `bits 32` and 64-bit code (0.45.45)
+
+A harness outside the repository (shell and C) generates each operator (`+ - * / % & | ^ >> <<`, the six comparisons, the compound assignments, a `while` on a comparison) with constants at the edges (2^31 - 1, 2^31, 2^32 - 1, 2^32, 2^63, 2^64 - 1, and negatives down to -2^32), on the left and on the right, and with a second input, on an `i32`, `u32`, `i64`, `u64` or `*u8` that is a parameter, a copy of one, or a global read into a local; computes the right value with exact arithmetic (in `bits 16`/`bits 32` each type is the 32-bit register, `i32` and `i64` signed, the others unsigned; `==` and `!=` compare the bits); and runs it in QEMU from its own boot sector: `bits 16` (real mode) and `bits 32` at `-O0` and `-O2`, 64-bit `--flat` at `-O0` and `-O2` and `--freestanding -O2`. With 0.45.44, of 47160 forms 32257 compile, and 728318 runs give 5854 wrong values: 5800 in `bits 16`/`bits 32`, all with a literal no 32-bit register holds (finding 167, below), and 54 in 64-bit code at `-O2`, all `% 0x100000000` (finding 171, below). With 0.45.45, 29589 forms compile and 691554 runs give no wrong value; the 2668 forms 0.45.44 took and 0.45.45 refuses all have such a literal, and the 64-bit forms are the same. A parameter of `bits 16` wider than `ax` (finding 127) is not in the grid: it is a design decision, and it does not change.
+
+### `bits 16`/`bits 32`: a literal no 32-bit register holds (0.45.45)
+
+A constant there is the 32-bit register, which holds -2^31 to 2^32 - 1; a literal of 2^32 or more was already `constant 0x100000000 does not fit in 32 bits`. Two literals were not: the negation of one of 2^31 + 1 to 2^32 - 1 (`-0x90000000` is `mov eax, 0x90000000` and `neg eax`, +0x70000000), and one written as 2^63 or more, whose `i64` value fits (`0xFFFFFFFFFFFFFFFF` is -1, `0xFFFFFFFF80000000` is -2^31). With `t = 5`, `t < -0x90000000` was true; with `v: u32 = 0xFFFFFFFF`, `v < 0xFFFFFFFFFFFFFFFF` was false and `0xFFFFFFFFFFFFFFFF >> b` gave `0x7FFFFFFF` (finding 167). Both are that error now. `widneg.lap`:
+
+```copihue
+let o: u32;
+
+bits 32 naked fn below(a: i64) {
+    let t: i64 = a;
+    if (t < -0x90000000) { o = 1; } else { o = 0; }
+}
+
+fn _start() {
+    below(5);
+}
+```
+
+```
+widneg.lap:5:13: error: constant -0x90000000 does not fit in 32 bits (bits 32)
+      5 |     if (t < -0x90000000) { o = 1; } else { o = 0; }
+        |             ^
+1 error, compilation failed
+```
+
+0.45.44 compiled it and stored `1` in `o` (in QEMU, at `-O0` and `-O2`). A value from -2^31 (`-0x80000000`) to 2^32 - 1 is what the register holds. The same error is given once: the check of a mixed sign says nothing more of such a literal. No program of this repository changes. Test: `tests/errors/memfix_wide_negative_bits32.lap`.
+
+### `bits 16`/`bits 32`: the value of `cpuid()`, `inl()`, `rdmsr()` and `read_cr0()` is a `u32` (0.45.45)
+
+These builtins leave a 32-bit register that the instruction writes whole: `cpuid()` (`eax`), `cpuid_edx()` (`edx`), `inl()` (`in eax, dx`), `rdmsr()` (`eax`, the low half) and `read_cr0()` to `read_cr4()` (`mov eax, crN`). They were `i64` (`cpuid` had no type and was read as one), so in `bits 16`/`bits 32` a comparison, `/`, `%` or `>>` of one was signed: in QEMU, where `cpuid(0x80000000)` is `0x8000000A` and `inl(0xCFC)` of an absent PCI device is `0xFFFFFFFF`, `cpuid(0x80000000) > 5` was false, `cpuid(0x80000000) >> 28` was `0xFFFFFFF8` and `inl(0xCFC) >> 16` was `0xFFFFFFFF`, at `-O0` and `-O2`, and with a literal of 2^31 or more it was the error of finding 159 (finding 168). They are a `u32` there now, so all of that is unsigned. The second stage of LapageriaOS has this line in `bits 16`; `cpuidcmp.lap`:
+
+```copihue
+let o: u32;
+
+bits 16 naked fn ext() {
+    if (cpuid(0x80000000) < 0x80000001) { o = 0; } else { o = 1; }
+}
+
+fn _start() {
+    ext();
+}
+```
+
+0.45.44 gave `cpuidcmp.lap:4:27: error: 'cpuid(2147483648) < 2147483649' in bits 16: the comparison is signed, and the 32-bit register reads 2147483649 as -2147483647; write '(cpuid(2147483648) as u32) < 2147483649' if cpuid(2147483648) is never negative`; 0.45.45 compiles it, and the comparison is `jb`, which is what the line means: it stores `1` in `o` (in QEMU, at `-O0` and `-O2`; `tests/boot/builtin_u32.lap` has the line and says `COPIHUE`). With 0.45.44 the form its message writes, `(cpuid(0x80000000) as u32) < 0x80000001`, already gave `1`. `inb()` and `inw()` (8 and 16 bits, zero-extended) and 64-bit code do not change. A comparison of one of them with an `i64` value is now the error of a mixed sign. Programs that change: the `-S` of `tests/freestanding/edx_keep.lap`, where `rdmsr(0xC0000080) / 2` is `div` instead of `idiv`. Tests: `tests/boot/builtin_u32.lap`, `tests/memfix/kernel_builtin_u32_bits32.lap` (11 checks in `bits 32`).
+
+### `bits 16`/`bits 32`: an `i64` does not take a `u32` (0.45.45)
+
+`x as i64` of a `u32` or a `u64` is an error there since 0.45.42 (finding 156): an `i64` is the 32-bit register with the signed instructions, negative from 2^31 on. The same value given to an `i64` without the cast was not: with `gu: u32 = 0x90000000`, `let x: i64 = gu;` made `x < 5` true, and `let x = cpuid(0x80000000);` (a `let` without a type is an `i64`) made `x > 5` false (finding 169; in QEMU, 4 of 4 forms wrong in each mode). It is an error now, for a `let` with or without a type and for an assignment. `letu32.lap`:
+
+```copihue
+let o: u32;
+let gu: u32 = 0x90000000;
+
+bits 32 naked fn small() {
+    let x: i64 = gu;
+    if (x < 5) { o = 1; } else { o = 0; }
+}
+
+fn _start() {
+    small();
+}
+```
+
+```
+letu32.lap:5:18: error: 'x' is an i64, and in bits 32 an i64 is the 32-bit register, which the signed instructions read as negative from 2^31 on: 'gu' is a u32; declare x u32, or write 'gu as i32' if it is below 2^31
+      5 |     let x: i64 = gu;
+        |                  ^
+1 error, compilation failed
+```
+
+0.45.44 stored `1` in `o`. Fix: `let x: u32 = gu;`, which stores `0` (in QEMU, at `-O0` and `-O2`). One program of this repository stopped compiling, `tests/freestanding/edx_keep.lap` (`let q = u / 2;` with `u: u32`, a value it never reads); it now declares `q: u32`, with the same assembly. Test: `tests/errors/memfix_unsigned_i64_bits32.lap`.
+
+### A write narrower than an overwritten accumulator (0.45.45)
+
+Since 0.45.39 `al = 5` or `pop(ax)` after code that overwrote the accumulator of a naked function made a read of `eax` (and `al = 5` one of `ax`) valid, though the bits above are those the overwriting code left (open in 0.45.44). In QEMU, in `bits 16` and `bits 32` at `-O0` and `-O2`, `accnarrow.lap` returned `5`, not `0x12340005`:
+
+```copihue
+let z: u32 = 2;
+
+bits 32 naked fn low() -> i64 {
+    eax = 0x12340000;
+    ecx = z + 1;
+    al = 5;
+    return eax;
+}
+
+fn _start() {
+    low();
+}
+```
+
+```
+accnarrow.lap:7:12: error: 'eax' is the accumulator, which line 5 overwrites before this read, and what is written after that line is only part of it; write eax after that line, or push(eax) before that line and pop(eax) after it
+      7 |     return eax;
+        |            ^
+1 error, compilation failed
+```
+
+The compiler counts the bytes written again after the accumulator was overwritten, on every path: `ax` is back once `al` and `ah` are both written (`ah = 0; al = 5;` then a read of `ax` still compiles), `eax` once it is written whole. Fix: `ecx = z + 1; eax = 0x12340000; al = 5;`, which returns `0x12340005` (in QEMU, at `-O0` and `-O2`). One `.err` changes: in `tests/errors/memfix_acc_loop.lap` the read of `rax` after `al = 5` in the first turn of a loop is now refused there, naming the comparison that overwrote it, and not only when the loop comes back. No program of this repository changes. Test: `tests/errors/memfix_acc_narrow.lap`.
+
+### `-O2`: a remainder by 2^32 or more (0.45.45)
+
+`-O2` writes `a % 2^k` as an `and` with the mask `2^k - 1`. From 2^32 on that mask is no immediate of `and`, which takes a sign-extended 32-bit one: `and rax, 4294967295` is `and rax, -1`, so `a % 0x100000000` was `a`, and a mask of 2^33 - 1 or more was cut (finding 171; hosted, `--flat` and `--freestanding`; `-O0` divides and was right). `modwide.lap` (`fn low32(a: i64) -> i64 { return a % 0x100000000; }` and `print_int(low32(0x7FFFFFFFFFFFFFFF));`) prints `4294967295`; 0.45.44 at `-O2` gave `9223372036854775807` (in QEMU, the same function in a flat kernel: `tests/memfix/kernel_mod_pow2_wide.lap` says `MEMOK`, and `FAIL01` with 0.45.44 at `-O2`). The mask goes through `rbx` now. No program of this repository changes its `-S`.
+
+### Messages (0.45.45)
+
+- The errors of findings 159 and 160 write the literal as the source wrote it: `'t < 0x90000000' in bits 32: ... reads 0x90000000 as -1879048192; write '(t as u32) < 0x90000000'` (before, `2415919104`), and so does the error of an `i64` that takes a `u32` (`'cpuid(0x80000000)' is a u32`). Other messages keep their decimal text.
+- The condition of the second form of a mixed sign puts a cast or an operation in parentheses, as the forms do: `castcond.lap:4:24: error: '(p as u64) / k' mixes u64 and i64: the division is unsigned and would read a negative k as k + 2^64; write '(p as u64) / (k as u64)' if k is never negative, or '((p as u64) as i64) / k' if (p as u64) is below 2^63` (before, `if p as u64 is below 2^63`, which reads as `p as (u64 is below 2^63)`); the same where a message names such an operand outside a form.
+- `.err` files that change: `memfix_wide_literal_bits32` (the literal in hex), `sign_cast_text` (the parentheses) and `memfix_acc_loop` (above).
+
+Not done in 0.45.45: a naked parameter wider than its register (finding 127, a design decision); `rdmsr()` in 64-bit code is still an `i64` of the 64 bits of the MSR (signed from 2^63); and the findings left open by 0.45.42.
 
 ### A function cannot be named like a built-in (0.45.17)
 

@@ -203,6 +203,12 @@
 #    read_cr0() and int_carry(), and the value kept by pushfd() and popfd(), stosb(), stosd(),
 #    rep_movsb(), write_cr0(), wrmsr(), lgdt(), fence(), cpu_pause() and swapgs(). 0.45.42 refused
 #    every one of those reads.
+#    tests/memfix/kernel_builtin_u32_bits32.lap (0.45.45, with and without --checked) compares, divides
+#    and shifts cpuid(0x80000000), inl() of an absent PCI device and read_cr0() in bits 32: a u32,
+#    unsigned (finding 168). 0.45.44 took them for i64 (signed) and refused a literal of 2^31 or more.
+#    tests/memfix/kernel_mod_pow2_wide.lap (0.45.45, with and without --checked) takes the signed
+#    remainder by 2^31, 2^32, 2^33 and 2^40, which -O2 writes as an and with a mask: from 2^32 on the
+#    mask goes through rbx (finding 171). 0.45.44 emitted `and rax, 4294967295`, which is and with -1.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -489,7 +495,11 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_u64_bits32.lap -O0" "kernel_u64_bits32.lap -O2" \
               "kernel_u64_bits32.lap -O0 --checked" "kernel_u64_bits32.lap -O2 --checked" \
               "kernel_acc_builtins_ok.lap -O0" "kernel_acc_builtins_ok.lap -O2" \
-              "kernel_acc_builtins_ok.lap -O0 --checked" "kernel_acc_builtins_ok.lap -O2 --checked"; do
+              "kernel_acc_builtins_ok.lap -O0 --checked" "kernel_acc_builtins_ok.lap -O2 --checked" \
+              "kernel_builtin_u32_bits32.lap -O0" "kernel_builtin_u32_bits32.lap -O2" \
+              "kernel_builtin_u32_bits32.lap -O0 --checked" "kernel_builtin_u32_bits32.lap -O2 --checked" \
+              "kernel_mod_pow2_wide.lap -O0" "kernel_mod_pow2_wide.lap -O2" \
+              "kernel_mod_pow2_wide.lap -O0 --checked" "kernel_mod_pow2_wide.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

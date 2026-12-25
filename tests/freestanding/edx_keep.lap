@@ -5,6 +5,8 @@
 // wrmsr of rdmsr / 2 pops edx before it pushes the value, so the high
 // half is still there. Assembled, not booted. tests/boot/edx_keep.lap
 // runs the bits 16 idiv, the u32 div, the store, and lgdt under QEMU.
+// Since 0.45.45 rdmsr() is a u32 in bits 32, so rdmsr / 2 is div (finding
+// 168), and q and m are u32, the type of u / 2 and u % 2 (finding 169).
 
 data gdtr {
     dw 0;
@@ -21,8 +23,8 @@ bits 16 naked fn keep16() {
     ax = 1;
     ax = ax / 0;
     let u: u32 = 4294967295;
-    let q = u / 2;
-    let m = u % 2;
+    let q: u32 = u / 2;
+    let m: u32 = u % 2;
     let slot: u32 = 0;
     let p: *u32 = &slot;
     *(p + 0) = 65;
@@ -42,7 +44,7 @@ bits 32 naked fn keep32() {
     eax = 100;
     eax = eax % 7;
     let u: u32 = 4294967295;
-    let q = u / 2;
+    let q: u32 = u / 2;
     let slot: u32 = 0;
     let p: *u32 = &slot;
     *(p + 0) = 65;
