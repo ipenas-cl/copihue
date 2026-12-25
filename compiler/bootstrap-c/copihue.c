@@ -93,11 +93,25 @@ static void print_source_line(FILE* out, int line, int col) {
     fprintf(out, "^\n");
 }
 
-#define MAX_LOADED 64
+// realloc that ends the compilation with a message when there is no memory,
+// for the tables that grow with the program (0.45.47).
+static void* grow_or_die(void* p, size_t n, size_t size) {
+    void* q = n > SIZE_MAX / size ? NULL : realloc(p, n * size);
+    if (!q) {
+        fprintf(stderr, COMPILER_BIN ": error: out of memory\n");
+        exit(1);
+    }
+    return q;
+}
+
+// The source files of the compilation, in the order they are loaded, and the
+// files whose import is being parsed. Both grow with the program: before
+// 0.45.47 they held 64 files ("too many source files (maximum 64)"). A file
+// is its name pointer, which stays where it is when the tables grow.
 typedef struct { char* name; char* text; const char* mod; } LoadedSrc;
-static LoadedSrc g_loaded[MAX_LOADED];
-static int g_nloaded = 0;
-static char* g_import_stack[MAX_LOADED];
+static LoadedSrc* g_loaded = NULL;
+static int g_nloaded = 0, g_loaded_cap = 0;
+static char** g_import_stack = NULL;
 static int g_import_depth = 0;
 
 // The file currently being parsed. NULL is the flat namespace (pre-0.33).
@@ -109,14 +123,17 @@ static const char* g_cur_mod = NULL;
 // Set while generating one monomorphized copy. Operation errors name this.
 static const char* g_inst_disp = NULL;
 
-#define MAX_MODULES 64
+// The modules declared so far, one at most per file (before 0.45.47, 64:
+// "too many modules").
 typedef struct { char* name; const char* file; int line, col; } ModInfo;
-static ModInfo g_mods[MAX_MODULES];
-static int g_nmods = 0;
+static ModInfo* g_mods = NULL;
+static int g_nmods = 0, g_mods_cap = 0;
 // The module of each file of the program, from decl_prescan, before the file is
 // parsed: in a message, its item's link name mod__item is mod::item (0.45.13).
-static const char* g_mod_names[MAX_LOADED];
-static int g_nmod_names = 0;
+// Before 0.45.47 a module after the 64th was left out, and its names were
+// shown as mod__item.
+static const char** g_mod_names = NULL;
+static int g_nmod_names = 0, g_mod_names_cap = 0;
 
 // The length of the module name that link name p[0..len) starts with
 // (mod__item, a non-empty item), or 0.
@@ -2593,9 +2610,10 @@ static int tok_word(Tok t, const char* s) {
     return t.t == T_IDENT && t.len == n && !memcmp(t.s, s, n);
 }
 
-// The tokens of each file of g_loaded (same index), and whether it is parsed.
+// The tokens of each file of g_loaded (same index, same capacity), and whether
+// it is parsed.
 typedef struct { Tok* toks; int count; int parsed; } LoadedToks;
-static LoadedToks g_loaded_toks[MAX_LOADED];
+static LoadedToks* g_loaded_toks = NULL;
 
 // What a name is in the tokens of a file, for the message of a constant
 // expression that uses it: its first declaration, or its first one of kind
@@ -6362,9 +6380,9 @@ static void declare_module(const char* name, int line, int col) {
             return;
         }
     }
-    if (g_nmods >= MAX_MODULES) {
-        diag_error(line, col, "too many modules");
-        return;
+    if (g_nmods == g_mods_cap) {
+        g_mods_cap = g_mods_cap ? g_mods_cap * 2 : 64;
+        g_mods = grow_or_die(g_mods, (size_t)g_mods_cap, sizeof *g_mods);
     }
     g_mods[g_nmods].name = strdup(name);
     g_mods[g_nmods].file = g_src_file;
@@ -6469,12 +6487,21 @@ static int load_source(const char* path, int from_import, int line, int col) {
     size_t got = fread(src, 1, (size_t)sz, f);
     src[got] = '\0';
     fclose(f);
-    if (g_nloaded >= MAX_LOADED) {
-        diag_error(line, col, "too many source files (maximum %d)", MAX_LOADED);
+    if (g_nloaded == INT_MAX) {
+        diag_error(line, col, "too many source files");
         free(src);
         return -1;
     }
+    if (g_nloaded == g_loaded_cap) {
+        // The import stack holds distinct files (a cycle is refused), so it
+        // never needs more than the loaded files.
+        g_loaded_cap = g_loaded_cap ? (g_loaded_cap > INT_MAX / 2 ? INT_MAX : g_loaded_cap * 2) : 64;
+        g_loaded = grow_or_die(g_loaded, (size_t)g_loaded_cap, sizeof *g_loaded);
+        g_loaded_toks = grow_or_die(g_loaded_toks, (size_t)g_loaded_cap, sizeof *g_loaded_toks);
+        g_import_stack = grow_or_die(g_import_stack, (size_t)g_loaded_cap, sizeof *g_import_stack);
+    }
     i = g_nloaded++;
+    memset(&g_loaded_toks[i], 0, sizeof g_loaded_toks[i]);
     g_loaded[i].name = strdup(path);
     g_loaded[i].text = src;
     g_loaded[i].mod = NULL;
@@ -7209,7 +7236,11 @@ static void decl_prescan(Tok* toks, int count, const char* file, const char* tex
     int depth = 0, section_next = 0, in_section = 0;
     if (peek_word(&p, "module") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_SEMI)) {
         mod = strndup(toks[1].s, toks[1].len);
-        if (g_nmod_names < MAX_LOADED) g_mod_names[g_nmod_names++] = mod;
+        if (g_nmod_names == g_mod_names_cap) {
+            g_mod_names_cap = g_mod_names_cap ? g_mod_names_cap * 2 : 64;
+            g_mod_names = grow_or_die(g_mod_names, (size_t)g_mod_names_cap, sizeof *g_mod_names);
+        }
+        g_mod_names[g_nmod_names++] = mod;
     }
     for (; p.pos < count; p.pos++) {
         Tok t = toks[p.pos];
@@ -33159,7 +33190,8 @@ static int native_build(const char* text, const char* exe, int obj, char* err, s
 }
 
 int main(int argc, char** argv) {
-    const char* inputs[MAX_LOADED];
+    // At most one input per argument (before 0.45.47, 64).
+    const char** inputs = grow_or_die(NULL, (size_t)argc, sizeof *inputs);
     int ninputs = 0;
     const char* out = NULL;
     int only_asm = 0, want_asm = 0, verbose = 0;
@@ -33198,10 +33230,7 @@ int main(int argc, char** argv) {
             out = argv[++i];
         }
         else if (a[0] == '-') { fprintf(stderr, COMPILER_BIN ": error: unknown option '%s'\n", a); usage(stderr); return 2; }
-        else if (ninputs >= MAX_LOADED) {
-            fprintf(stderr, COMPILER_BIN ": error: too many input files (maximum %d)\n", MAX_LOADED);
-            return 2;
-        } else inputs[ninputs++] = a;
+        else inputs[ninputs++] = a;
     }
     if (g_pe_efi) {
         // A PE32+ EFI application is its own layout: --flat 0x1000 (the RVA of the text) --pic, and a
