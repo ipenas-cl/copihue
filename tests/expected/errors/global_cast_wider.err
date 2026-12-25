@@ -1,0 +1,13 @@
+tests/errors/global_cast_wider.lap:6:18: error: expected u8, found u16; write '5 as u16 as u8' for its low 8 bits
+      6 | let G: u8 = 5 as u16;
+        |                  ^
+tests/errors/global_cast_wider.lap:7:19: error: expected u16, found u32; write 'K as u32 as u16' for its low 16 bits
+      7 | let H: u16 = K as u32;
+        |                   ^
+tests/errors/global_cast_wider.lap:8:24: error: expected i8, found i64; write '(2 + 3) as i64 as i8' for its low 8 bits
+      8 | let I: i8 = (2 + 3) as i64;
+        |                        ^
+tests/errors/global_cast_wider.lap:9:24: error: expected u8, found u16; write '5 as u16 as u8' for its low 8 bits
+      9 | let A: [u8; 2] = [5 as u16, 1];
+        |                        ^
+4 errors, compilation failed

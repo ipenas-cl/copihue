@@ -1,0 +1,19 @@
+// 0.45.50 (finding 183 in the text of asm): bits 16 code at 0x8000 whose image (its .bss) passes
+// 0xFFFF, and asm("...") that names a label there in a 16-bit operand. nasm -f bin keeps the low 16
+// bits with no message. The text is the program's (a segment register may make up the rest), so the
+// image is built and the compiler warns, once per label: `mov si, M` and `mov word [M], 1`. A
+// distance between two labels (`M - O`), a 32-bit register (`mov eax, M`) and a 32-bit address
+// (`[ebx + M]`) are not warned. At --flat 0x1000 the same program builds with no warning.
+bits 16 naked fn _start() {
+    O = 1;
+    asm("mov si, M");
+    asm("mov ax, M - O");
+    asm("mov eax, M");
+    asm("mov word [N], 1");
+    asm("mov al, [ebx + M]");
+    asm("hlt");
+}
+let O: u32;
+let PAD: [u8; 33000];
+let M: u8;
+let N: u16;

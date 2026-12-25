@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 typedef enum { X_NONE, X_REG, X_IMM, X_MEM } XKind;
-typedef enum { RC_GPR, RC_XMM } XRegClass;
+typedef enum { RC_GPR, RC_XMM, RC_CR, RC_SEG } XRegClass;   // RC_CR: cr0..cr8; RC_SEG: es cs ss ds fs gs
 
 typedef struct {
     XKind kind;
@@ -41,6 +41,7 @@ typedef struct {
     char mnem[16];
     int lock;           // lock prefix
     int rep;            // 0, 0xF3 (rep, repe) or 0xF2 (repne)
+    int o64;            // o64 prefix (REX.W): only `o64 sysret` takes it
     int nops;
     XOp op[3];
 } XInsn;
@@ -68,6 +69,10 @@ typedef struct {
 // that point (its first pass, defined further down), with *v a stand-in value.
 typedef int (*XConstFn)(const char* name, int64_t* v, void* ctx);
 void x64_set_consts(XConstFn fn, void* ctx);
+
+// `default rel` (1) or `default abs` (0, the start): with rel, a memory operand with no register
+// and no `abs` keyword is RIP-relative, as `[rel sym]`. `[abs sym]` is read only under rel.
+void x64_set_default_rel(int on);
 
 // 1 when s starts with nasm's escape for a symbol, `$name`: the symbol is s + 1,
 // even when name is a register or a nasm keyword (`$rax`, `$byte`). 0 otherwise.

@@ -21,7 +21,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.49"
+#define LANG_VERSION  "0.45.50"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -462,6 +462,19 @@ void diag_error(int line, int col, const char* fmt, ...) {
         hold_diag(g_src_file, line, col, held);
     }
     g_error_count++;
+}
+
+// A warning at line:col of the current file, with the source line; the compilation goes on.
+static void diag_warning(int line, int col, const char* fmt, ...) {
+    va_list ap;
+    const char* mod = module_file(g_src_file);
+    if (mod) fprintf(stderr, "%s:%s:%d:%d: warning: ", mod, g_src_file, line, col);
+    else fprintf(stderr, "%s:%d:%d: warning: ", g_src_file, line, col);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    print_source_line(stderr, line, col);
 }
 
 // Optimization level (0 = none, 1 = basic, 2 = aggressive)
@@ -3306,6 +3319,12 @@ static void const_settle(void) {
 }
 
 #define MAX_TPARAMS 8
+// Levels of type arguments and pointers that a type written in the source can nest (in Wrap<*Wrap<i64>>,
+// i64 is at level 3). Every walk of a mangled type goes to twice that, so that what an instance makes of
+// one (a *T, a Wrap<Wrap<T>>) is walked whole; a deeper type is refused where it is written or made
+// (0.45.50; before, the walks stopped at 32 with no word and the type was untyped).
+#define MAX_TYPE_NEST 64
+#define MAX_TYPE_WALK (2 * MAX_TYPE_NEST)
 static char* g_tparse_names[MAX_TPARAMS];
 static int g_ntparse = 0;
 static int g_self_on = 0;
@@ -3448,7 +3467,7 @@ static int mangled_ident_end(const char* s, int i, int end) {
 // End index of one mangled type starting at i. Malformed input stops at i.
 static int mangled_ty_end(const char* s, int i, int end, int depth) {
     int pre = 0, j, count, a, n;
-    if (!s || i >= end || depth > 32) return i;
+    if (!s || i >= end || depth > MAX_TYPE_WALK) return i;
     if (mangled_ptr_prefix(s + i, &pre))
         return mangled_ty_end(s, i + pre, end, depth + 1);
     j = mangled_ident_end(s, i, end);
@@ -3474,6 +3493,34 @@ static int mangled_ty_end(const char* s, int i, int end, int depth) {
         return n;
     }
     return j;
+}
+
+// The deepest level that mangled type s[i..end) reaches, from depth (the type itself), and no more
+// than MAX_TYPE_WALK + 1: each type argument and each pointer is one more (Wrap$1$p$i64 from 0 is 2).
+static int mangled_nest(const char* s, int i, int end, int depth) {
+    int pre = 0, j, count, a, n, deep = depth;
+    if (!s || i >= end || depth > MAX_TYPE_WALK) return depth;
+    if (mangled_ptr_prefix(s + i, &pre))
+        return mangled_nest(s, i + pre, end, depth + 1);
+    j = mangled_ident_end(s, i, end);
+    if (j == i || j + 1 >= end || s[j] != '$' || !isdigit((unsigned char)s[j + 1])) return depth;
+    count = 0;
+    n = j + 1;
+    while (n < end && isdigit((unsigned char)s[n])) {
+        count = count * 10 + (s[n] - '0');
+        n++;
+    }
+    if (n >= end || s[n] != '$' || count > MAX_TPARAMS) return depth;
+    n++;
+    for (a = 0; a < count && deep <= MAX_TYPE_WALK; a++) {
+        int d = mangled_nest(s, n, end, depth + 1);
+        int n2 = mangled_ty_end(s, n, end, depth + 1);
+        if (d > deep) deep = d;
+        if (n2 <= n) break;
+        n = n2;
+        if (n < end && s[n] == '$') n++;
+    }
+    return deep;
 }
 
 static char* mangle_spelled(const char* s) {
@@ -3623,7 +3670,7 @@ static void buf_add_name(char** s, int* n, int* cap, const char* p, int len) {
 
 static void demangle_into(const char* m, int i, int end, char** s, int* n, int* cap, int depth) {
     int pre = 0, j, count, a, pos;
-    if (!m || i >= end || depth > 32) return;
+    if (!m || i >= end || depth > MAX_TYPE_WALK) return;
     if (mangled_ptr_prefix(m + i, &pre)) {
         buf_add(s, n, cap, !strncmp(m + i, "pv$", 3) ? "*volatile " : "*");
         demangle_into(m, i + pre, end, s, n, cap, depth + 1);
@@ -3665,11 +3712,12 @@ static char* demangle_disp(const char* m) {
 }
 
 static char* subst_mangled(const char* in, char** params, char** args, int np);
+static int g_subst_deep;   // a substitution made a type deeper than MAX_TYPE_WALK
 
 static void subst_into(const char* m, int i, int end, char** params, char** args, int np,
                        char** s, int* n, int* cap, int depth) {
     int pre = 0, j, count, a, pos, p;
-    if (!m || i >= end || depth > 32) return;
+    if (!m || i >= end || depth > MAX_TYPE_WALK) return;
     if (mangled_ptr_prefix(m + i, &pre)) {
         buf_add_span(s, n, cap, m + i, pre);
         subst_into(m, i + pre, end, params, args, np, s, n, cap, depth + 1);
@@ -3716,10 +3764,24 @@ static char* subst_mangled(const char* in, char** params, char** args, int np) {
     if (in[0] == '[') return strdup(in);
     buf_add(&s, &n, &cap, "");
     subst_into(in, 0, (int)strlen(in), params, args, np, &s, &n, &cap, 0);
+    if (mangled_nest(s, 0, n, 0) > MAX_TYPE_WALK) g_subst_deep = 1;
     return s;
 }
 
+static int g_targ_level;   // the type-argument lists being read, one inside the other
+static int g_nest_said;    // the outermost one already said it nests too deep
+
+static int parse_mangled_args_in(Parser* p, char** out, int* nout);
+
 static int parse_mangled_args(Parser* p, char** out, int* nout) {
+    int r;
+    if (g_targ_level++ == 0) g_nest_said = 0;
+    r = parse_mangled_args_in(p, out, nout);
+    g_targ_level--;
+    return r;
+}
+
+static int parse_mangled_args_in(Parser* p, char** out, int* nout) {
     Tok lt;
     *nout = 0;
     if (!match_tok(p, T_LT)) return 0;
@@ -3749,6 +3811,13 @@ static int parse_mangled_args(Parser* p, char** out, int* nout) {
         } else {
             out[*nout] = mangle_spec(spec);
             free(spec.base_type);
+            if (mangled_nest(out[*nout], 0, (int)strlen(out[*nout]), 1) > MAX_TYPE_NEST) {
+                if (!spec.bad && !g_nest_said++)
+                    diag_error(got.line, got.col, "type arguments nested more than %d levels deep (each "
+                               "'<...>' and each '*' inside one is a level)", MAX_TYPE_NEST);
+                free(out[*nout]);
+                out[*nout] = strdup("i64");
+            }
         }
         (*nout)++;
         if (match_gt(p)) return 1;
@@ -5566,21 +5635,24 @@ static void error_expected_type(Parser* p) {
 }
 
 // A nested pointer or array, spelled back out so one TypeSpec level can hold it.
-// A plain `*u8` does not use this: its base stays `u8`.
+// A plain `*u8` does not use this: its base stays `u8`. The spelling has its own memory (0.45.50;
+// before, 256 bytes: the `*` of **T, or [*T; N], of a struct T of a 255-byte name was the pointer to
+// the struct named by its first 254 bytes, and the program used that struct's layout with no word).
 static char* type_spec_name(TypeSpec s) {
-    char buf[256];
+    const char* base = s.base_type ? s.base_type : "";
+    char* out;
     if (s.is_array) {
-        snprintf(buf, sizeof(buf), "[%s; %d]", s.base_type ? s.base_type : "i64", s.array_count);
-        return strdup(buf);
+        if (!s.base_type) base = "i64";
+        out = malloc(strlen(base) + 24);
+        sprintf(out, "[%s; %d]", base, s.array_count);
+        return out;
     }
     if (s.is_pointer) {
-        snprintf(buf, sizeof(buf), "*%s%s%s",
-                 s.is_volatile ? "volatile " : "",
-                 s.is_mutable ? "mut " : "",
-                 s.base_type ? s.base_type : "");
-        return strdup(buf);
+        out = malloc(strlen(base) + 16);
+        sprintf(out, "*%s%s%s", s.is_volatile ? "volatile " : "", s.is_mutable ? "mut " : "", base);
+        return out;
     }
-    return s.base_type ? strdup(s.base_type) : strdup("");
+    return strdup(base);
 }
 
 static char* pointee_name(TypeSpec inner) {
@@ -7529,12 +7601,15 @@ static void parse_into(Parser* p, AstNode* prog) {
 // another place than a read of G through a pointer (a 32-bit address). emit notes each label the
 // generated bits 16 code names in a 16-bit address or a 16-bit immediate, with the statement that
 // wrote it; once nasm has assembled the image, b16_check_map looks them up in its map. The text of
-// asm("...") is the program's, as written, and is not noted. A jump or a call is relative.
+// asm("...") is the program's, as written: its labels are noted too (0.45.50), but one above 0xFFFF
+// is a warning, not an error (the program may mean the low 16 bits, with a segment), and an operand
+// that subtracts another label (`msg - base`) is not noted. A jump or a call is relative.
 typedef struct {
     char* name;
     long long off;           // [G+4]: 4
     const char* file;
     int line, col;
+    int user;                // named by the text of asm("...")
 } B16Ref;
 static B16Ref* g_b16_refs;
 static int g_b16_n, g_b16_cap;
@@ -7563,8 +7638,17 @@ static const char* const B16_NOT_LABEL[] = {
 };
 
 // The labels of [s, e) that a 16-bit address or immediate names: every word that is not a
-// register, a size, a number, a local label (`.L3`) or `$`.
+// register, a size, a number, a local label (`.L3`) or `$`. In asm("...") text, none when a
+// label is subtracted in it (`msg - base`, `$ - start`): that is a distance, not an address.
 static void b16_note_words(const char* s, const char* e) {
+    if (g_b16_user) {
+        for (const char* q = s; q < e; q++) {
+            if (*q != '-') continue;
+            const char* w = q + 1;
+            while (w < e && (*w == ' ' || *w == '\t' || *w == '(')) w++;
+            if (w < e && !isdigit((unsigned char)*w) && b16_idch(*w)) return;
+        }
+    }
     while (s < e) {
         if (isdigit((unsigned char)*s)) {
             while (s < e && b16_idch(*s)) s++;
@@ -7592,6 +7676,7 @@ static void b16_note_words(const char* s, const char* e) {
         g_b16_refs[g_b16_n].file = g_b16_file;
         g_b16_refs[g_b16_n].line = g_b16_line;
         g_b16_refs[g_b16_n].col = g_b16_col;
+        g_b16_refs[g_b16_n].user = g_b16_user;
         g_b16_n++;
     }
 }
@@ -10634,6 +10719,23 @@ static void subst_node(AstNode* n, char** params, char** args, int np) {
         subst_node(n->children[i], params, args, np);
 }
 
+// subst_node for the instance inst of a generic, used at file:line:col. A type of it nested more than
+// MAX_TYPE_WALK levels deep (one instance inside another, each adding its own levels) is an error
+// there (0.45.50), and the instance is not made: 0.
+static int subst_instance(AstNode* inst, char** params, char** args, int np,
+                          const char* file, int line, int col) {
+    int deep;
+    g_subst_deep = 0;
+    subst_node(inst, params, args, np);
+    deep = g_subst_deep;
+    g_subst_deep = 0;
+    if (!deep) return 1;
+    if (file) focus_file(file);
+    diag_error(line, col, "'%s' makes a type with type arguments nested more than %d levels deep",
+               inst->inst_disp ? inst->inst_disp : inst->name, MAX_TYPE_WALK);
+    return 0;
+}
+
 static const char* struct_link_of(AstNode* s) {
     if (!s || !s->name) return "";
     if (s->mod) return link_sym(s->mod, s->name);
@@ -10977,8 +11079,14 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
     inst->name = src;
     inst->ntparams = 0;
     inst->inst_disp = demangle_disp(src);
-    subst_node(inst, tmpl->tparams, args, count);
+    ok = subst_instance(inst, tmpl->tparams, args, count, file, line, col);
     free_args(args, count);
+    if (!ok) {
+        g_nens--;
+        free(g_ens_name[g_nens]);
+        g_ens_name[g_nens] = NULL;
+        return 0;
+    }
     walk_type_uses(prog, tt, inst);
     g_made_struct++;
     if (tt) {
@@ -11106,9 +11214,9 @@ static int ensure_enum_app(AstNode* prog, TypeTable* tt, const char* app,
     inst->name = src;
     inst->ntparams = 0;
     inst->inst_disp = demangle_disp(src);
-    subst_node(inst, tmpl->tparams, args, count);
+    ok = subst_instance(inst, tmpl->tparams, args, count, file, line, col);
     free_args(args, count);
-    if (!enum_fields_prim(inst, file, line, col)) {
+    if (!ok || !enum_fields_prim(inst, file, line, col)) {
         enum_bad_note(src);
         g_nens--;
         free(g_ens_name[g_nens]);
@@ -11266,7 +11374,7 @@ static int parse_app_count(const char* s, int j, int end, int* count, int* args)
 
 static int mentions_span(const char* m, int i, int end, const char* param, int depth) {
     int pre = 0, j, count, args, a, pl;
-    if (!m || !param || i >= end || depth > 32) return 0;
+    if (!m || !param || i >= end || depth > MAX_TYPE_WALK) return 0;
     if (mangled_ptr_prefix(m + i, &pre))
         return mentions_span(m, i + pre, end, param, depth + 1);
     j = mangled_ident_end(m, i, end);
@@ -11700,7 +11808,11 @@ static int monomorphize_call(Codegen* cg, AstNode* n) {
         inst->ntparams = 0;
         disp = demangle_disp(src);
         inst->inst_disp = disp;
-        subst_node(inst, fn->tparams, args, nargs);
+        if (!subst_instance(inst, fn->tparams, args, nargs, n->file, n->line, n->col)) {
+            free(src);
+            free_args(args, nargs);
+            return mono_fail(n);
+        }
         if (cg->program) ast_add(cg->program, inst);
         g_made_fn++;
         walk_type_uses(cg->program, cg->types, inst);
@@ -13627,6 +13739,16 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             else emit(cg, "%c", *c);
         }
         emit(cg, "\n");
+        if (g_fn_bits == 16) {
+            const char* st = src;
+            for (const char* c = src;; c++) {
+                if (*c == ';' || !*c) {
+                    b16_scan_line(st, c);
+                    st = c + 1;
+                }
+                if (!*c) break;
+            }
+        }
         g_b16_user = 0;
         return 1;
     }
@@ -31102,7 +31224,7 @@ static AstNode* type_def(const char* key, const char* via) {
 static void mangled_read(const char* m, int i, int end, int depth) {
     int pre = 0, j, count, args;
     char* name;
-    if (i >= end || depth > 32) return;
+    if (i >= end || depth > MAX_TYPE_WALK) return;
     if (mangled_ptr_prefix(m + i, &pre)) {
         mangled_read(m, i + pre, end, depth + 1);
         return;
@@ -31602,14 +31724,19 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         if (is_int) {
             // `x as u32` where the slot is 32 bits wide is a reinterpretation, as in a local let.
             int cb, cs;
-            if (e->type == AST_CAST && !(e->is_pointer & 1) && e->value &&
-                int_name(e->value, &cb, &cs) && cb == bits)
+            int cast = e->type == AST_CAST && !(e->is_pointer & 1) && e->value && int_name(e->value, &cb, &cs);
+            if (cast && cb == bits)
                 v = wrap_to_int(bits, sg, v);
             else if (bits < 64 && !lit_fits(bits, sg, v)) {
                 // On the operator, as in a local and at -O2, where the parser folded it (0.45.47; before,
                 // -O0 put it on the first literal of the expression).
                 diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, NULL,
                                ty_from_spelled(NULL, tname), ty_lit(v), "constant value", e);
+                return 1;
+            } else if (cast && cb > bits) {
+                // A cast to a wider integer is that type, as in a local let, even when its value fits
+                // (0.45.50; before, `let G: u8 = 5 as u16;` compiled and the local was refused).
+                diag_int_wider(e, NULL, ty_from_spelled(NULL, tname), ty_from_spelled(NULL, e->value));
                 return 1;
             }
         }
@@ -32810,14 +32937,22 @@ static int b16_check_map(const char* map_path) {
         B16Ref* r = &g_b16_refs[i];
         B16Sym key = { r->name, 0, 0 };
         B16Sym* s = bsearch(&key, syms, (size_t)nsym, sizeof *syms, b16_sym_cmp);
-        if (!s || s->told) continue;
+        if (!s || (s->told & (r->user ? 3 : 1))) continue;
         unsigned long long at = s->virt + (unsigned long long)r->off;
         if (at <= 0xFFFFULL) continue;
         char shown[32] = "";
         if (r->off) snprintf(shown, sizeof shown, "%+lld", r->off);
-        s->told = 1;
-        bad = 1;
         focus_file(r->file);
+        if (r->user) {
+            s->told |= 2;
+            diag_warning(r->line, r->col, "this asm text names '%s%s' in a 16-bit address or immediate, and it is "
+                         "at 0x%llX, above 0xFFFF: the 16 bits keep 0x%04llX. Unless a segment register makes up "
+                         "the rest, keep it below 0x10000 (a lower --flat address, a smaller image)",
+                         r->name, shown, at, at & 0xFFFFULL);
+            continue;
+        }
+        s->told |= 1;
+        bad = 1;
         diag_error(r->line, r->col, "bits 16 code addresses '%s%s' at 0x%llX, above 0xFFFF; a 16-bit address "
                    "keeps its low 16 bits (0x%04llX), another place. Keep what bits 16 code names below 0x10000: "
                    "a lower --flat address, a smaller image, or a section at an address below 0x10000",
@@ -32832,12 +32967,55 @@ static int b16_check_map(const char* map_path) {
     return !bad;
 }
 
+int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz);
+static int g_verbose;
+
+// A plain --flat image of 64-bit code from compiler/native/asm.c, the bytes nasm -f bin writes
+// (0.45.50): 0 when it wrote output.bin in the work directory. What the built-in assembler does not
+// take (bits 16 or 32, a section at an address, an address that does not fit its field, an
+// instruction it does not encode) is left to nasm with no message; -v says which one assembled it.
+static int flat_native(void) {
+    char p[WORK_PATH_MAX + 64], err[256] = "";
+    uint8_t* img = NULL;
+    size_t n = 0, got;
+    long len;
+    char* text;
+    FILE* f;
+    work_path(p, sizeof p, WORK_ASM);
+    f = fopen(p, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+    text = grow_or_die(NULL, (size_t)len + 1, 1);
+    got = fread(text, 1, (size_t)len, f);
+    fclose(f);
+    text[got] = 0;
+    if (got != (size_t)len || asm_assemble_flat(text, &img, &n, err, sizeof err) != 0) {
+        if (g_verbose) fprintf(stderr, "  the built-in assembler does not take this image (%s); nasm assembles it\n", err);
+        free(text);
+        return -1;
+    }
+    free(text);
+    work_path(p, sizeof p, "output.bin");
+    f = fopen(p, "wb");
+    if (!f || fwrite(img, 1, n, f) != n) {
+        if (f) fclose(f);
+        free(img);
+        return -1;
+    }
+    free(img);
+    if (fclose(f) != 0) return -1;
+    if (g_verbose) fprintf(stderr, "  assembled by the built-in assembler (%zu bytes)\n", n);
+    return 0;
+}
+
 // nasm -f bin of a plain --flat or --boot image. When bits 16 code named a label in a 16-bit address,
 // the work directory's copy of the assembly (not the -S file) gets `[map symbols]` at its end, and
 // b16_check_map reads that map. Nonzero when nasm failed or a label is above 0xFFFF (g_b16_refused).
+// A --flat image with no such label goes first to the built-in assembler (flat_native), unless --nasm.
 static int flat_assemble_plain(void) {
     char p[WORK_PATH_MAX + 64];
     FILE* f;
+    if (!g_b16_n && !g_boot && !g_nasm && flat_native() == 0) return 0;
     if (!g_b16_n) return run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
     work_path(p, sizeof p, WORK_ASM);
     f = fopen(p, "a");
@@ -33731,6 +33909,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    g_verbose = verbose;
     // --freestanding alone still stops at assembly. -c assembles an object
     // unless the user also passed -S. --flat and --boot assemble a raw image.
     only_asm = want_asm || (g_freestanding && !g_flat_org && !g_reloc);

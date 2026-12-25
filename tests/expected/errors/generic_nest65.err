@@ -1,0 +1,10 @@
+tests/errors/generic_nest65.lap:20:17: error: type arguments nested more than 64 levels deep (each '<...>' and each '*' inside one is a level)
+     20 |     let w: Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Cell>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+        |                 ^
+tests/errors/generic_nest65.lap:21:17: error: type arguments nested more than 64 levels deep (each '<...>' and each '*' inside one is a level)
+     21 |     let p: Wrap<****************************************************************i64>;
+        |                 ^
+tests/errors/generic_nest65.lap:16:78: error: 'g<******************************************************************************************************************************i64>' makes a type with type arguments nested more than 128 levels deep
+     16 |     return g<***************************************************************T>(x);
+        |                                                                              ^
+3 errors, compilation failed

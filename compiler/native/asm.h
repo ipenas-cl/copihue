@@ -88,6 +88,17 @@ int asm_assemble(const char* src, AsmOut* out, char* err, size_t errsz);
 int asm_assemble_obj(const char* src, AsmOut* out, char* err, size_t errsz);
 void asm_free(AsmOut* out);
 
+// A flat binary as `nasm -f bin` writes it, for a --flat image of 64-bit code (0.45.50): the text
+// must say `bits 64` before its first instruction (16 and 32 are refused: those images stay with
+// nasm), `org` the load address, and may say `default abs`/`default rel` and `section .data|.bss
+// align=N`. .text is at org; .data follows it, and .bss follows .data, each at a multiple of its
+// alignment (that of `align=` or of its largest `align N`, else 4). The file is .text, the zeros up
+// to .data and .data (none of it when .data is empty); .bss is not in it. Every relocation of the
+// object is applied with those addresses. Returns 0 and the image in *img (malloc'd, *len bytes);
+// on failure -1 and "line N: reason" in err, also when an address does not fit its field (nasm
+// would warn and cut it) or the text has .rodata, an extern or another section.
+int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz);
+
 // The label `name` (a `global` or not), or NULL.
 const AsmSym* asm_find_sym(const AsmOut* out, const char* name);
 

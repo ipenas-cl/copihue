@@ -774,6 +774,22 @@ for src in tests/flat/refuse/*.lap; do
   if ( cd "$WORK" && "$CC" -O2 --flat 0x1000 -o low.bin "$ROOT/$src" >/dev/null 2>err.txt ); then pass=$((pass+1))
   else fail=$((fail+1)); failed+=("$src --flat 0x1000"); echo "FAIL $src --flat 0x1000:"; cat "$WORK/err.txt"; fi
 done
+# 5d. (0.45.50) The same in the text of asm("..."): tests/flat/warn/*.lap build at --flat 0x8000 (plain
+#     and --sizes) at -O0 and -O2 with the warnings of tests/expected/flat/warn/<name>.err; at
+#     --flat 0x1000 they build with no message.
+for src in tests/flat/warn/*.lap; do
+  name=$(basename "$src" .lap)
+  for run in "-O0" "-O2" "-O0 --sizes"; do
+    rm -f "$WORK/warned.bin"
+    if ! ( cd "$WORK" && "$CC" $run --flat 0x8000 -o warned.bin "$ROOT/$src" >/dev/null 2>err.txt ) || [ ! -s "$WORK/warned.bin" ]; then
+      fail=$((fail+1)); failed+=("$src $run"); echo "FAIL $src $run: it should build, with warnings:"; cat "$WORK/err.txt"; continue
+    fi
+    sed "s|$ROOT/||g" "$WORK/err.txt" > "$WORK/err.norm"
+    check "$src $run" "tests/expected/flat/warn/$name.err" "$WORK/err.norm"
+  done
+  if ( cd "$WORK" && "$CC" -O2 --flat 0x1000 -o low.bin "$ROOT/$src" >/dev/null 2>err.txt ) && [ ! -s "$WORK/err.txt" ]; then pass=$((pass+1))
+  else fail=$((fail+1)); failed+=("$src --flat 0x1000"); echo "FAIL $src --flat 0x1000:"; cat "$WORK/err.txt"; fi
+done
 
 # 6. User mode: a 512-byte real-mode sector plus a flat kernel at 0x8000.
 #    The sector reads 16 sectors (8192 bytes) to 0x8000. -O0 and -O2 must

@@ -10,8 +10,10 @@
 
 static XConstFn g_const_fn;
 static void* g_const_ctx;
+static int g_default_rel;
 
 void x64_set_consts(XConstFn fn, void* ctx) { g_const_fn = fn; g_const_ctx = ctx; }
+void x64_set_default_rel(int on) { g_default_rel = on; }
 
 // ---------------------------------------------------------------- registers
 
@@ -46,6 +48,15 @@ static int reg_lookup(const char* s, int* num, int* size, int* rclass, int* hi8)
     if (s[0] == 'x' && s[1] == 'm' && s[2] == 'm' && isdigit((unsigned char)s[3])) {
         char* end; long n = strtol(s + 3, &end, 10);
         if (!*end && n >= 0 && n <= 15) { *num = (int)n; *size = 16; *rclass = RC_XMM; return 1; }
+    }
+    if (s[0] == 'c' && s[1] == 'r' && isdigit((unsigned char)s[2])) {
+        char* end; long n = strtol(s + 2, &end, 10);
+        if (!*end && (n == 0 || n == 2 || n == 3 || n == 4 || n == 8)) { *num = (int)n; *size = 8; *rclass = RC_CR; return 1; }
+    }
+    {
+        static const char* const SEG[6] = {"es", "cs", "ss", "ds", "fs", "gs"};
+        for (int i = 0; i < 6; i++)
+            if (!strcmp(s, SEG[i])) { *num = i; *size = 2; *rclass = RC_SEG; return 1; }
     }
     return 0;
 }
@@ -205,11 +216,19 @@ static int parse_operand(char* s, XOp* o, char* err, size_t errsz) {
         if (!close || close[1]) { seterr(err, errsz, "memory operand: %s", s); return 0; }
         *close = 0;
         char* inner = trim(s + 1);
-        if (!strncmp(inner, "abs ", 4)) { seterr(err, errsz, "abs memory: %s", inner); return 0; }
-        if (!strncmp(inner, "rel ", 4)) { o->rip = 1; inner = trim(inner + 4); }
+        int absk = 0, relk = 0;
+        if (!strncmp(inner, "abs ", 4)) { absk = 1; inner = trim(inner + 4); }
+        else if (!strncmp(inner, "rel ", 4)) { relk = o->rip = 1; inner = trim(inner + 4); }
         Expr x;
         if (!parse_expr(inner, &x)) { seterr(err, errsz, "memory expression: %s", inner); return 0; }
         if (x.sym_neg) { seterr(err, errsz, "negated symbol in address: %s", inner); return 0; }
+        // `default rel` (x64_set_default_rel): an address with no register and no `abs` is RIP-relative.
+        // A plain number there is nasm's warning and an absolute address: not covered.
+        if (g_default_rel && !absk && !relk && !x.nreg) {
+            if (!x.has_sym) { seterr(err, errsz, "default rel with a numeric address: %s", inner); return 0; }
+            o->rip = 1;
+        }
+        if (absk && !g_default_rel) { seterr(err, errsz, "abs memory: %s", inner); return 0; }
         o->kind = X_MEM;
         // A symbol nasm does not know yet has no segment, and nasm 2.16 drops `rel` from an
         // address without one (asm/assemble.c process_ea, "absolute address can not be
@@ -278,6 +297,7 @@ static int parse_line(char* buf, const char* line, XInsn* in, char* err, size_t 
         if (!strcmp(w, "lock")) in->lock = 1;
         else if (!strcmp(w, "rep") || !strcmp(w, "repe") || !strcmp(w, "repz")) in->rep = 0xF3;
         else if (!strcmp(w, "repne") || !strcmp(w, "repnz")) in->rep = 0xF2;
+        else if (!strcmp(w, "o64")) in->o64 = 1;
         else break;
         s = trim(s + i);
     }
@@ -493,6 +513,9 @@ static int fixed(const char* m, const uint8_t** bytes, int* n, int* prefix66, in
         {"stosb",{0xAA},1,0,0}, {"stosw",{0xAB},1,1,0}, {"stosd",{0xAB},1,0,0}, {"stosq",{0xAB},1,0,1},
         {"lodsb",{0xAC},1,0,0}, {"lodsq",{0xAD},1,0,1}, {"scasb",{0xAE},1,0,0}, {"scasq",{0xAF},1,0,1},
         {"cmpsb",{0xA6},1,0,0}, {"cmpsq",{0xA7},1,0,1},
+        // system: the return from an interrupt and a far return of 64 bits, the MSRs, sysret
+        {"iretq",{0xCF},1,0,1}, {"retfq",{0xCB},1,0,1}, {"wrmsr",{0x0F,0x30},2,0,0},
+        {"rdmsr",{0x0F,0x32},2,0,0}, {"sysret",{0x0F,0x07},2,0,0}, {"swapgs",{0x0F,0x01,0xF8},3,0,0},
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++)
         if (!strcmp(m, T[i].m)) { *bytes = T[i].b; *n = T[i].n; *prefix66 = T[i].p66; *w = T[i].w; return 1; }
@@ -535,6 +558,12 @@ static int encode_in(const XInsn* in, XEnc* e, const char** why) {
     memset(e, 0, sizeof *e);
     if (why) *why = "";
 
+    // `o64 sysret`: the return to 64-bit ring 3 (REX.W). o64 on anything else is not covered.
+    if (in->o64) {
+        if (strcmp(m, "sysret") || in->nops || in->lock || in->rep) FAIL("o64");
+        s.w = 1; s.nopc = 2; s.opc[0] = 0x0F; s.opc[1] = 0x07;
+        return emit(e, in, &s);
+    }
     // pause is `rep nop`
     if (!strcmp(m, "pause") && !in->nops) {
         s.mand = 0xF3; s.nopc = 1; s.opc[0] = 0x90;
@@ -590,6 +619,32 @@ static int encode_in(const XInsn* in, XEnc* e, const char** why) {
     // -- mov
     if (!strcmp(m, "mov") && in->nops == 2) {
         if (is_xmm(a) || is_xmm(b)) FAIL("mov with xmm");
+        // control registers: mov crN, r64 (0F 22 /r) and mov r64, crN (0F 20 /r)
+        if (a->kind == X_REG && a->rclass == RC_CR) {
+            if (!is_reg(b) || b->size != 8) FAIL("mov to a control register takes a 64-bit register");
+            s.opc[0] = 0x0F; s.opc[1] = 0x22; s.nopc = 2; s.reg = a->reg; s.rm = b;
+            return emit(e, in, &s);
+        }
+        if (b->kind == X_REG && b->rclass == RC_CR) {
+            if (!is_reg(a) || a->size != 8) FAIL("mov from a control register takes a 64-bit register");
+            s.opc[0] = 0x0F; s.opc[1] = 0x20; s.nopc = 2; s.reg = b->reg; s.rm = a;
+            return emit(e, in, &s);
+        }
+        // segment registers: mov sreg, r16/r32/m16 (8E /r) and mov r16/r32/m16, sreg (8C /r)
+        if (a->kind == X_REG && a->rclass == RC_SEG) {
+            if (a->reg == 1) FAIL("mov to cs");
+            if (!((is_reg(b) && (b->size == 2 || b->size == 4) && !b->hi8) || (is_mem(b) && (b->size == 0 || b->size == 2))))
+                FAIL("mov to a segment register shape");
+            s.opc[0] = 0x8E; s.nopc = 1; s.reg = a->reg; s.rm = b;
+            return emit(e, in, &s);
+        }
+        if (b->kind == X_REG && b->rclass == RC_SEG) {
+            if (!((is_reg(a) && (a->size == 2 || a->size == 4) && !a->hi8) || (is_mem(a) && (a->size == 0 || a->size == 2))))
+                FAIL("mov from a segment register shape");
+            if (is_reg(a) && a->size == 2) s.p66 = 1;
+            s.opc[0] = 0x8C; s.nopc = 1; s.reg = b->reg; s.rm = a;
+            return emit(e, in, &s);
+        }
         s.hi8 = hi8any(a, b);
         int sz = pair_size(a, b);
         if (is_reg(a) && is_imm(b)) sz = a->size;
@@ -911,6 +966,41 @@ static int encode_in(const XInsn* in, XEnc* e, const char** why) {
                 s.mand = 0x66; s.w = q; s.opc[0] = 0x0F; s.opc[1] = 0x7E; s.nopc = 2; s.reg = b->reg; s.rm = a;
                 return emit(e, in, &s);
             }
+        }
+    }
+
+    // -- port I/O: in al/ax/eax, dx|imm8 and out dx|imm8, al/ax/eax
+    if ((!strcmp(m, "in") || !strcmp(m, "out")) && in->nops == 2) {
+        int isin = m[0] == 'i';
+        const XOp* acc = isin ? a : b;
+        const XOp* port = isin ? b : a;
+        if (!is_reg(acc) || acc->reg != 0 || acc->hi8 || (acc->size != 1 && acc->size != 2 && acc->size != 4))
+            FAIL("port operand shape");
+        if (acc->size == 2) s.p66 = 1;
+        s.nopc = 1;
+        if (is_reg(port) && port->reg == 2 && port->size == 2) {
+            s.opc[0] = (uint8_t)((isin ? 0xEC : 0xEE) + (acc->size == 1 ? 0 : 1));
+            return emit(e, in, &s);
+        }
+        if (is_imm(port) && !port->has_sym && port->imm >= 0 && port->imm <= 255) {
+            s.opc[0] = (uint8_t)((isin ? 0xE4 : 0xE6) + (acc->size == 1 ? 0 : 1));
+            s.nimm = 1; s.imm = port->imm;
+            return emit(e, in, &s);
+        }
+        FAIL("port operand shape");
+    }
+
+    // -- descriptor tables and the TLB: lgdt lidt sgdt sidt invlpg (0F 01 /d, memory), ltr lldt (0F 00 /d)
+    {
+        static const struct { const char* n; uint8_t op; int digit; int reg16; } D[] = {
+            {"sgdt",0x01,0,0},{"sidt",0x01,1,0},{"lgdt",0x01,2,0},{"lidt",0x01,3,0},{"invlpg",0x01,7,0},
+            {"lldt",0x00,2,1},{"ltr",0x00,3,1}};
+        for (size_t i = 0; i < sizeof D / sizeof D[0]; i++) {
+            if (strcmp(m, D[i].n) || in->nops != 1) continue;
+            if (is_mem(a) && (a->size == 0 || (D[i].reg16 && a->size == 2))) { /* memory */ }
+            else if (!(D[i].reg16 && is_reg(a) && a->size == 2)) FAIL("operand shape");
+            s.opc[0] = 0x0F; s.opc[1] = D[i].op; s.nopc = 2; s.reg = D[i].digit; s.rm = a;
+            return emit(e, in, &s);
         }
     }
 
