@@ -3220,6 +3220,8 @@ static void const_fold(ConstDef* cd) {
 // A use of constant cd at t: the number it stands for, marked AF_BAD when its
 // value is an error, so what uses it (an array length, another constant, an
 // index) does not report a second one.
+static int expr_has_hex(AstNode* e);
+
 static AstNode* const_use(ConstDef* cd, Tok t) {
     AstNode* n;
     char nb[32];
@@ -3232,6 +3234,8 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     n->value = strdup(nb);
     if (cd->state != CONST_OK) n->flags |= AF_BAD;
     if (cd->val < 0 && const_unsigned(cd->expr)) n->flags |= AF_WIDE_LIT;
+    // A message writes the value as the definition did: in hex if a literal of it is (0.45.46, finding 175).
+    if (expr_has_hex(cd->expr)) n->flags |= AF_HEX_LIT;
     return n;
 }
 
@@ -7809,10 +7813,9 @@ static void lit_spelling(VTy lit, char* out, size_t n) {
 }
 
 // The literal as the source wrote it also in hex below 2^63 (0x90000000, not 2415919104), for the
-// messages of findings 159 and 160 (0.45.45). While g_text_hex is set, expr_text writes a literal
-// written in hex so too (append_place); the other messages keep their decimal text.
-static int g_text_hex;
-
+// messages of findings 159 and 160 (0.45.45) and the range of a literal (0.45.46). expr_text writes a
+// literal written in hex so too in every message (append_place; 0.45.45 did it only in those of 159,
+// 160 and 169, finding 175).
 static void lit_source_spelling(VTy lit, char* out, size_t n) {
     if (lit.hex && lit.lit == 1 && lit.litv >= 0) snprintf(out, n, "0x%llX", (unsigned long long)lit.litv);
     else if (lit.hex && lit.lit == 1) snprintf(out, n, "-0x%llX", 0ULL - (unsigned long long)lit.litv);
@@ -8623,7 +8626,7 @@ static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) 
 static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what) {
     char spelled[32], lo[24], hi[24], low_bits[32], kept[32];
     long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
-    lit_spelling(lit, spelled, sizeof spelled);
+    lit_source_spelling(lit, spelled, sizeof spelled);   // as written (0.45.46; before, decimal)
     if (dst.sg) {
         snprintf(lo, sizeof lo, "%lld", dst.bits >= 64 ? LLONG_MIN : -(1LL << (dst.bits - 1)));
         snprintf(hi, sizeof hi, "%lld", dst.bits >= 64 ? LLONG_MAX : (1LL << (dst.bits - 1)) - 1);
@@ -9578,11 +9581,9 @@ static void refuse_wide_literal_operand(Codegen* cg, AstNode* n) {
     for (int li = 0; li < (shift ? 1 : 2); li++) {
         if (!lit_past_i32(t[li]) || t[1 - li].lit) continue;
         // The literal as the source wrote it, in the quote and in the form (0.45.45; before, decimal).
-        g_text_hex = 1;
         char* text = n->type == AST_CALL ? binop_text_cast(n, -1, NULL) : expr_text(n, 0);
         char* fixed = binop_text_cast(n, shift ? 0 : 1 - li, "u32");
         char* other = operand_text(n->children[1 - li]);
-        g_text_hex = 0;
         char lit[32];
         const char* what = shift ? "shift" : op[0] == '/' ? "division" : op[0] == '%' ? "remainder" : "comparison";
         lit_source_spelling(t[li], lit, sizeof lit);
@@ -9653,9 +9654,7 @@ static void refuse_wide_unsigned_store(Codegen* cg, AstNode* n) {
     }
     if (dst.kind != VK_INT || dst.bits != 64 || !dst.sg) return;
     v->flags |= AF_DIAG;
-    g_text_hex = 1;
     text = expr_text(v, 0);
-    g_text_hex = 0;
     {
         int paren = operand_text_paren(v);
         diag_error(v->line, v->col, "'%s' is an i64%s, and in bits %d an i64 is the 32-bit register, which the signed "
@@ -16431,9 +16430,12 @@ static void append_place(AstNode* n, char* buf, int len) {
         t.lit = 2;
         lit_spelling(t, lit, sizeof lit);   // as written: 0xFFFFFFFFFFFFFFFF, not -1
         append_text(buf, len, lit);
-    } else if (g_text_hex && n->type == AST_NUMBER && n->value && (n->flags & AF_HEX_LIT)) {
+    } else if (n->type == AST_NUMBER && n->value && (n->flags & AF_HEX_LIT)) {
+        // Written in hex, in hex (0.45.46, every message; a const of a hex definition is its value so).
         char lit[32];
-        snprintf(lit, sizeof lit, "0x%llX", (unsigned long long)atoll(n->value));
+        long long v = atoll(n->value);
+        if (v < 0) snprintf(lit, sizeof lit, "-0x%llX", 0ULL - (unsigned long long)v);
+        else snprintf(lit, sizeof lit, "0x%llX", (unsigned long long)v);
         append_text(buf, len, lit);
     } else if ((n->type == AST_IDENT && n->name) || (n->type == AST_NUMBER && n->value)) {
         append_text(buf, len, n->type == AST_IDENT ? n->name : n->value);
@@ -17333,11 +17335,36 @@ static int fits_reg32(long long v, int wide) {
     return !wide && v >= -2147483648LL && v <= 4294967295LL;
 }
 
-// The error of a constant v that does not fit the 32-bit register, written in hex with its sign.
+// A literal of e (an operand of an operation of literals) was written in hex.
+static int expr_has_hex(AstNode* e) {
+    if (!e) return 0;
+    if (e->type == AST_NUMBER && (e->flags & AF_HEX_LIT)) return 1;
+    for (int i = 0; i < e->child_count; i++)
+        if (expr_has_hex(e->children[i])) return 1;
+    return 0;
+}
+
+// The error of a constant v that does not fit the 32-bit register, at n: a literal, the negation of one, a
+// constant (a use of a const is the number of its value), or an operation of literals (finding 174). The
+// constant as the source writes it (0.45.46, finding 175; before, always in hex): a literal in decimal or
+// in hex as written, a const as its definition, and an operation of literals as written with its value
+// (in hex if one of its literals is); a literal written as 2^63 or more is its 64 bits in hex.
 static void diag_wide_const(AstNode* n, long long v, int wide) {
+    AstNode* w = as_written(n);
+    int tree = w && (w->type == AST_BINOP ||
+                     (w->type == AST_UNARY && w->child_count == 1 && w->children[0]->type != AST_NUMBER));
+    int hex = wide || expr_has_hex(w);
     unsigned long long mag = (!wide && v < 0) ? 0ULL - (unsigned long long)v : (unsigned long long)v;
-    diag_error(n->line, n->col, "constant %s0x%llX does not fit in 32 bits (bits %d)", !wide && v < 0 ? "-" : "",
-               mag, g_fn_bits);
+    char val[40];
+    if (hex) snprintf(val, sizeof val, "%s0x%llX", !wide && v < 0 ? "-" : "", mag);
+    else snprintf(val, sizeof val, "%lld", v);
+    if (tree) {
+        char* text = expr_text(w, 0);
+        diag_error(n->line, n->col, "constant %s = %s does not fit in 32 bits (bits %d)", text, val, g_fn_bits);
+        free(text);
+    } else {
+        diag_error(n->line, n->col, "constant %s does not fit in 32 bits (bits %d)", val, g_fn_bits);
+    }
 }
 
 // 0.45.45 (finding 167). `-L` with a literal L of 2^31 + 1 to 2^32 - 1 in bits 16/32 is below -2^31, and

@@ -1,0 +1,25 @@
+tests/errors/lit_source_text.lap:11:13: error: constant 4294967296 does not fit in 32 bits (bits 32)
+     11 |     if (t < 4294967296) { go = 1; }
+        |             ^
+tests/errors/lit_source_text.lap:12:13: error: constant 4294967296 does not fit in 32 bits (bits 32)
+     12 |     if (t < KD) { go = 2; }
+        |             ^
+tests/errors/lit_source_text.lap:13:13: error: constant 0x100000000 does not fit in 32 bits (bits 32)
+     13 |     if (t < KH) { go = 3; }
+        |             ^
+tests/errors/lit_source_text.lap:14:24: error: constant 4294967295 + 1 = 4294967296 does not fit in 32 bits (bits 32)
+     14 |     if (t < 4294967295 + 1) { go = 4; }
+        |                        ^
+tests/errors/lit_source_text.lap:15:13: error: constant -2415919104 does not fit in 32 bits (bits 32)
+     15 |     if (t < -2415919104) { go = 5; }
+        |             ^
+tests/errors/lit_source_text.lap:19:17: error: expected u8, found integer literal 0x12C; u8 holds 0 to 255: write a value in that range, or '0x12C as u8' for its low 8 bits (44)
+     19 |     let x: u8 = 0x12C;
+        |                 ^
+tests/errors/lit_source_text.lap:21:11: error: 'y < -0x10' mixes u64 and a negative literal: the comparison is unsigned and would read -0x10 as -0x10 + 2^64; write 'y < (-0x10 as u64)' for those bits, or '(y as i64) < -0x10' if y is below 2^63
+     21 |     if (y < -0x10) { print_int(1); }
+        |           ^
+tests/errors/lit_source_text.lap:23:27: error: 'rdmsr(0xC0000080) < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write 'rdmsr(0xC0000080) < (k as u64)' if k is never negative, or '(rdmsr(0xC0000080) as i64) < k' if rdmsr(0xC0000080) is below 2^63
+     23 |     if (rdmsr(0xC0000080) < k) { print_int(2); }
+        |                           ^
+8 errors, compilation failed

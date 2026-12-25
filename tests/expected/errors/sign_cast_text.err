@@ -10,7 +10,7 @@ tests/errors/sign_cast_text.lap:12:41: error: '(0xF000000000000000 as *u8) / k' 
 tests/errors/sign_cast_text.lap:13:21: error: '-(p as u64) < k' mixes u64 and i64: the comparison is unsigned and would read a negative k as k + 2^64; write '-(p as u64) < (k as u64)' if k is never negative, or '(-(p as u64) as i64) < k' if -(p as u64) is below 2^63
      13 |     if (-(p as u64) < k) { return 1; }
         |                     ^
-tests/errors/sign_cast_text.lap:19:32: error: '(2415919104 as u32) / k' mixes u32 and i32: the division is unsigned and would read a negative k as k + 2^32; write '(2415919104 as u32) / (k as u32)' if k is never negative
+tests/errors/sign_cast_text.lap:19:32: error: '(0x90000000 as u32) / k' mixes u32 and i32: the division is unsigned and would read a negative k as k + 2^32; write '(0x90000000 as u32) / (k as u32)' if k is never negative
      19 |     return (0x90000000 as u32) / k;
         |                                ^
 5 errors, compilation failed

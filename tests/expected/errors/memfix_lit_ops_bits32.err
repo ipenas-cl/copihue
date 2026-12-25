@@ -1,13 +1,13 @@
-tests/errors/memfix_lit_ops_bits32.lap:11:24: error: constant 0x100000000 does not fit in 32 bits (bits 32)
+tests/errors/memfix_lit_ops_bits32.lap:11:24: error: constant 0xFFFFFFFF + 1 = 0x100000000 does not fit in 32 bits (bits 32)
      11 |     if (t < 0xFFFFFFFF + 1) { go = 1; }
         |                        ^
-tests/errors/memfix_lit_ops_bits32.lap:12:25: error: constant -0x80000001 does not fit in 32 bits (bits 32)
+tests/errors/memfix_lit_ops_bits32.lap:12:25: error: constant -0x7FFFFFFF - 2 = -0x80000001 does not fit in 32 bits (bits 32)
      12 |     if (t > -0x7FFFFFFF - 2) { go = 2; }
         |                         ^
-tests/errors/memfix_lit_ops_bits32.lap:13:23: error: constant 0x100000000 does not fit in 32 bits (bits 32)
+tests/errors/memfix_lit_ops_bits32.lap:13:23: error: constant 0x10000 * 0x10000 = 0x100000000 does not fit in 32 bits (bits 32)
      13 |     go = (t + 0x10000 * 0x10000) as u32;
         |                       ^
-tests/errors/memfix_lit_ops_bits32.lap:18:24: error: constant 0x100000000 does not fit in 32 bits (bits 16)
+tests/errors/memfix_lit_ops_bits32.lap:18:24: error: constant 1 << 31 << 1 = 4294967296 does not fit in 32 bits (bits 16)
      18 |     go = u ^ ((1 << 31 << 1) as u32);
         |                        ^
 4 errors, compilation failed
