@@ -32780,20 +32780,39 @@ static int boot_sector_whole(void) {
 // map nasm writes for it. Section bytes in the ELF are the bin bytes. The
 // virtual address is the section's vstart. One invocation, every file and
 // every module, is one ET_EXEC. It is not a relocatable -c object.
-#define FLAT_MAX_SEC 64
-#define FLAT_MAX_SYM 2048
-
+// The map's sections and labels have no fixed count and their names no fixed length (0.45.52: they
+// were 64 sections and 2048 labels, of 127 bytes; a program of some 1000 ifs had more labels).
 typedef struct {
-    char name[128];
+    char* name;
     unsigned long long vstart, start, length;
     int nobits;
 } FlatSec;
 
 typedef struct {
-    char name[128];
-    char sec[128];
+    char* name;
+    char* sec;              // the name of its section, shared with the other labels of the section
     unsigned long long virt;
 } FlatSym;
+
+typedef struct {
+    unsigned long long origin;
+    FlatSec* secs;
+    int nsec;
+    FlatSym* syms;
+    int nsym;
+    char** cur;             // the section names the labels point to, freed with the map
+    int ncur;
+} FlatMap;
+
+static void flat_map_free(FlatMap* m) {
+    for (int i = 0; i < m->nsec; i++) free(m->secs[i].name);
+    for (int i = 0; i < m->nsym; i++) free(m->syms[i].name);
+    for (int i = 0; i < m->ncur; i++) free(m->cur[i]);
+    free(m->secs);
+    free(m->syms);
+    free(m->cur);
+    memset(m, 0, sizeof *m);
+}
 
 static void flat_chomp(char* s) {
     size_t n = strlen(s);
@@ -32839,20 +32858,35 @@ static unsigned flat_ph_flags(const FlatSec* s) {
     return 7;                                                // PF_R | PF_W | PF_X
 }
 
-static int flat_parse_map(const char* path, unsigned long long* origin,
-                          FlatSec* secs, int* nsec, FlatSym* syms, int* nsym) {
+// The word at p (up to a blank or the end), in a new string.
+static char* flat_word(const char* p) {
+    size_t k = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    while (p[k] && p[k] != ' ' && p[k] != '\t') k++;
+    char* s = grow_or_die(NULL, k + 1, 1);
+    memcpy(s, p, k);
+    s[k] = 0;
+    return s;
+}
+
+// The origin, the summary of the sections and the labels of each section of the map at path (nasm's
+// [map all], or the one flat_map_write writes in its layout), into *m; flat_map_free frees it. A line
+// of the map has no length limit.
+static int flat_parse_map(const char* path, FlatMap* m) {
     FILE* f = fopen(path, "r");
-    char line[512];
-    char cur[128];
+    char* line = NULL;
+    size_t lcap = 0;
+    char* cur = NULL;
     int state = 0; // 1 origin, 2 summary, 3 symbols
-    int skip_sym = 0;
+    int csec = 0, csym = 0, ccur = 0;
+    memset(m, 0, sizeof *m);
     if (!f) {
         fprintf(stderr, COMPILER_BIN ": error: flat map was not written\n");
         return 0;
     }
-    cur[0] = 0;
-    while (fgets(line, sizeof line, f)) {
+    while (getline(&line, &lcap, f) > 0) {
         char* p;
+        int at = 0;
         flat_chomp(line);
         if (strstr(line, "Program origin")) { state = 1; continue; }
         if (strstr(line, "Sections (summary)")) { state = 2; continue; }
@@ -32865,64 +32899,61 @@ static int flat_parse_map(const char* path, unsigned long long* origin,
             while (*p == ' ' || *p == '\t') p++;
             if (!*p) continue;
             v = strtoull(p, &end, 16);
-            if (end && end != p && *end == 0) { *origin = v; state = 0; }
+            if (end && end != p && *end == 0) { m->origin = v; state = 0; }
             continue;
         }
         if (state == 2) {
             unsigned long long vstart, start, stop, length;
-            char cls[32], name[128];
-            if (sscanf(line, "%llx %llx %llx %llx %31s %127s",
-                       &vstart, &start, &stop, &length, cls, name) != 6)
+            char cls[32];
+            if (sscanf(line, "%llx %llx %llx %llx %31s %n", &vstart, &start, &stop, &length, cls, &at) != 5 ||
+                !at || !line[at])
                 continue;
-            if (*nsec >= FLAT_MAX_SEC) {
-                fprintf(stderr, COMPILER_BIN ": error: flat map has too many sections\n");
-                fclose(f);
-                return 0;
+            if (m->nsec == csec) {
+                csec = csec ? csec * 2 : 8;
+                m->secs = grow_or_die(m->secs, (size_t)csec, sizeof *m->secs);
             }
-            memset(&secs[*nsec], 0, sizeof secs[*nsec]);
-            snprintf(secs[*nsec].name, sizeof secs[*nsec].name, "%s", name);
-            secs[*nsec].vstart = vstart;
-            secs[*nsec].start = start;
-            secs[*nsec].length = length;
-            secs[*nsec].nobits = !strcmp(cls, "nobits");
-            (*nsec)++;
+            memset(&m->secs[m->nsec], 0, sizeof m->secs[m->nsec]);
+            m->secs[m->nsec].name = flat_word(line + at);
+            m->secs[m->nsec].vstart = vstart;
+            m->secs[m->nsec].start = start;
+            m->secs[m->nsec].length = length;
+            m->secs[m->nsec].nobits = !strcmp(cls, "nobits");
+            m->nsec++;
             continue;
         }
         if (state == 3 && !strncmp(line, "---- ", 5)) {
-            if (strstr(line, "No Section")) { skip_sym = 1; cur[0] = 0; continue; }
+            cur = NULL;
+            if (strstr(line, "No Section")) continue;
             p = strstr(line, "Section ");
-            skip_sym = 1;
-            cur[0] = 0;
             if (!p) continue;
             p += 8;
             while (*p == ' ') p++;
-            {
-                int k = 0;
-                while (*p && *p != ' ' && k < 127) cur[k++] = *p++;
-                cur[k] = 0;
+            if (!*p || *p == '-') continue;
+            if (m->ncur == ccur) {
+                ccur = ccur ? ccur * 2 : 8;
+                m->cur = grow_or_die(m->cur, (size_t)ccur, sizeof *m->cur);
             }
-            skip_sym = cur[0] == 0;
+            m->cur[m->ncur] = flat_word(p);
+            cur = m->cur[m->ncur++];
             continue;
         }
-        if (state == 3 && !skip_sym && cur[0]) {
+        if (state == 3 && cur) {
             unsigned long long real, virt;
-            char name[128];
-            if (sscanf(line, "%llx %llx %127s", &real, &virt, name) != 3) continue;
+            if (sscanf(line, "%llx %llx %n", &real, &virt, &at) != 2 || !at || !line[at]) continue;
             (void)real;
-            if (*nsym >= FLAT_MAX_SYM) {
-                fprintf(stderr, COMPILER_BIN ": error: flat map has too many symbols\n");
-                fclose(f);
-                return 0;
+            if (m->nsym == csym) {
+                csym = csym ? csym * 2 : 64;
+                m->syms = grow_or_die(m->syms, (size_t)csym, sizeof *m->syms);
             }
-            memset(&syms[*nsym], 0, sizeof syms[*nsym]);
-            snprintf(syms[*nsym].name, sizeof syms[*nsym].name, "%s", name);
-            snprintf(syms[*nsym].sec, sizeof syms[*nsym].sec, "%s", cur);
-            syms[*nsym].virt = virt;
-            (*nsym)++;
+            m->syms[m->nsym].name = flat_word(line + at);
+            m->syms[m->nsym].sec = cur;
+            m->syms[m->nsym].virt = virt;
+            m->nsym++;
         }
     }
+    free(line);
     fclose(f);
-    if (*nsec == 0) {
+    if (m->nsec == 0) {
         fprintf(stderr, COMPILER_BIN ": error: flat map has no sections\n");
         return 0;
     }
@@ -33119,6 +33150,7 @@ static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
 
 static int emit_flat_elf(const char* elf_path) {
     char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
+    FlatMap map;
     FlatSec* secs = NULL;
     FlatSym* syms = NULL;
     unsigned char* raw = NULL;
@@ -33131,17 +33163,25 @@ static int emit_flat_elf(const char* elf_path) {
     size_t raw_len = 0;
     size_t shstr_len = 1, str_len = 1;
     size_t blob, sym_off, shoff, total;
-    int shstr_names[FLAT_MAX_SEC];
-    int str_names[FLAT_MAX_SYM];
+    size_t* shstr_names = NULL;
+    size_t* str_names = NULL;
     int shstr_sh, shstr_sym, shstr_str;
     unsigned char* sp;
     int rc = 1;
 
+    memset(&map, 0, sizeof map);
     if (!flat_assemble_mapped(map_path, raw_path, sizeof map_path)) return 1;
-    secs = calloc(FLAT_MAX_SEC, sizeof *secs);
-    syms = calloc(FLAT_MAX_SYM, sizeof *syms);
-    if (!secs || !syms || !flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym))
+    if (!flat_parse_map(map_path, &map))
         goto done;
+    origin = map.origin; secs = map.secs; nsec = map.nsec; syms = map.syms; nsym = map.nsym;
+    // e_shnum is 16 bits, and the section indexes from 0xFF00 on are reserved.
+    if (nsec + 4 >= 0xFF00) {
+        fprintf(stderr, COMPILER_BIN ": error: flat ELF: the image has %d sections; an ELF file holds at most %d "
+                "next to its .shstrtab, .symtab and .strtab\n", nsec, 0xFF00 - 5);
+        goto done;
+    }
+    shstr_names = grow_or_die(NULL, (size_t)nsec + 1, sizeof *shstr_names);
+    str_names = grow_or_die(NULL, (size_t)nsym + 1, sizeof *str_names);
     rf = fopen(raw_path, "rb");
     if (!rf) {
         fprintf(stderr, COMPILER_BIN ": error: flat image was not written\n");
@@ -33179,12 +33219,12 @@ static int emit_flat_elf(const char* elf_path) {
     {
         size_t at = 1;
         for (int i = 0; i < nsec; i++) {
-            shstr_names[i] = (int)at;
+            shstr_names[i] = at;
             at += strlen(secs[i].name) + 1;
         }
     }
     for (int i = 0; i < nsym; i++) {
-        str_names[i] = (int)str_len;
+        str_names[i] = str_len;
         str_len += strlen(syms[i].name) + 1;
         if (!strcmp(syms[i].name, "_start")) { entry = syms[i].virt; has_entry = 1; }
     }
@@ -33325,8 +33365,9 @@ static int emit_flat_elf(const char* elf_path) {
     fclose(out);
     rc = 0;
 done:
-    free(secs);
-    free(syms);
+    flat_map_free(&map);
+    free(shstr_names);
+    free(str_names);
     free(raw);
     free(elf);
     return rc;
@@ -33470,8 +33511,9 @@ static size_t axe2_image_bytes(size_t raw_len, unsigned long long text_bytes) {
 static int emit_flat_measured(const char* out_path, int axe, int sizes) {
     int axe1 = axe == 1, axe2 = axe == 2;
     char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
-    FlatSec* secs = calloc(FLAT_MAX_SEC, sizeof *secs);
-    FlatSym* syms = calloc(FLAT_MAX_SYM, sizeof *syms);
+    FlatMap map;
+    FlatSec* secs;
+    FlatSym* syms;
     unsigned char* image = NULL;
     unsigned long long origin = 0, entry = 0;
     unsigned long long text_len = 0, data_len = 0, bss_len = 0, text_bytes = 0, mem_size = 0;
@@ -33480,8 +33522,10 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
     size_t raw_len = 0, image_len = 0;
     FILE* rf;
 
-    if (!secs || !syms || !flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
-    if (!flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym)) goto done;
+    memset(&map, 0, sizeof map);
+    if (!flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
+    if (!flat_parse_map(map_path, &map)) goto done;
+    origin = map.origin; secs = map.secs; nsec = map.nsec; syms = map.syms; nsym = map.nsym;
     {
         int t = flat_sec_index(secs, nsec, ".text");
         int d = flat_sec_index(secs, nsec, ".data");
@@ -33603,8 +33647,7 @@ static int emit_flat_measured(const char* out_path, int axe, int sizes) {
     }
     rc = 0;
 done:
-    free(secs);
-    free(syms);
+    flat_map_free(&map);
     free(image);
     return rc;
 }
@@ -33630,8 +33673,9 @@ typedef struct {
 
 static int emit_pe_efi(const char* out_path) {
     char map_path[WORK_PATH_MAX + 64], raw_path[WORK_PATH_MAX + 64];
-    FlatSec* secs = calloc(FLAT_MAX_SEC, sizeof *secs);
-    FlatSym* syms = calloc(FLAT_MAX_SYM, sizeof *syms);
+    FlatMap map;
+    FlatSec* secs;
+    FlatSym* syms;
     unsigned char* raw = NULL;
     unsigned char* file = NULL;
     unsigned long long origin = 0, entry = 0;
@@ -33641,8 +33685,10 @@ static int emit_pe_efi(const char* out_path) {
     PeSec pe[4];
     FILE* rf;
 
-    if (!secs || !syms || !flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
-    if (!flat_parse_map(map_path, &origin, secs, &nsec, syms, &nsym)) goto done;
+    memset(&map, 0, sizeof map);
+    if (!flat_assemble_mapped(map_path, raw_path, sizeof map_path)) goto done;
+    if (!flat_parse_map(map_path, &map)) goto done;
+    origin = map.origin; secs = map.secs; nsec = map.nsec; syms = map.syms; nsym = map.nsym;
     {
         int t = flat_sec_index(secs, nsec, ".text");
         int d = flat_sec_index(secs, nsec, ".data");
@@ -33802,8 +33848,7 @@ static int emit_pe_efi(const char* out_path) {
     }
     rc = 0;
 done:
-    free(secs);
-    free(syms);
+    flat_map_free(&map);
     free(raw);
     free(file);
     return rc;
