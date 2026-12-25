@@ -32962,12 +32962,55 @@ static int b16_check_map(const char* map_path) {
     return !bad;
 }
 
+int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz);
+static int g_verbose;
+
+// A plain --flat image of 64-bit code from compiler/native/asm.c, the bytes nasm -f bin writes
+// (0.45.50): 0 when it wrote output.bin in the work directory. What the built-in assembler does not
+// take (bits 16 or 32, a section at an address, an address that does not fit its field, an
+// instruction it does not encode) is left to nasm with no message; -v says which one assembled it.
+static int flat_native(void) {
+    char p[WORK_PATH_MAX + 64], err[256] = "";
+    uint8_t* img = NULL;
+    size_t n = 0, got;
+    long len;
+    char* text;
+    FILE* f;
+    work_path(p, sizeof p, WORK_ASM);
+    f = fopen(p, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+    text = grow_or_die(NULL, (size_t)len + 1, 1);
+    got = fread(text, 1, (size_t)len, f);
+    fclose(f);
+    text[got] = 0;
+    if (got != (size_t)len || asm_assemble_flat(text, &img, &n, err, sizeof err) != 0) {
+        if (g_verbose) fprintf(stderr, "  the built-in assembler does not take this image (%s); nasm assembles it\n", err);
+        free(text);
+        return -1;
+    }
+    free(text);
+    work_path(p, sizeof p, "output.bin");
+    f = fopen(p, "wb");
+    if (!f || fwrite(img, 1, n, f) != n) {
+        if (f) fclose(f);
+        free(img);
+        return -1;
+    }
+    free(img);
+    if (fclose(f) != 0) return -1;
+    if (g_verbose) fprintf(stderr, "  assembled by the built-in assembler (%zu bytes)\n", n);
+    return 0;
+}
+
 // nasm -f bin of a plain --flat or --boot image. When bits 16 code named a label in a 16-bit address,
 // the work directory's copy of the assembly (not the -S file) gets `[map symbols]` at its end, and
 // b16_check_map reads that map. Nonzero when nasm failed or a label is above 0xFFFF (g_b16_refused).
+// A --flat image with no such label goes first to the built-in assembler (flat_native), unless --nasm.
 static int flat_assemble_plain(void) {
     char p[WORK_PATH_MAX + 64];
     FILE* f;
+    if (!g_b16_n && !g_boot && !g_nasm && flat_native() == 0) return 0;
     if (!g_b16_n) return run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
     work_path(p, sizeof p, WORK_ASM);
     f = fopen(p, "a");
@@ -33861,6 +33904,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    g_verbose = verbose;
     // --freestanding alone still stops at assembly. -c assembles an object
     // unless the user also passed -S. --flat and --boot assemble a raw image.
     only_asm = want_asm || (g_freestanding && !g_flat_org && !g_reloc);

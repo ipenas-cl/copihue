@@ -10,8 +10,10 @@
 
 static XConstFn g_const_fn;
 static void* g_const_ctx;
+static int g_default_rel;
 
 void x64_set_consts(XConstFn fn, void* ctx) { g_const_fn = fn; g_const_ctx = ctx; }
+void x64_set_default_rel(int on) { g_default_rel = on; }
 
 // ---------------------------------------------------------------- registers
 
@@ -214,11 +216,19 @@ static int parse_operand(char* s, XOp* o, char* err, size_t errsz) {
         if (!close || close[1]) { seterr(err, errsz, "memory operand: %s", s); return 0; }
         *close = 0;
         char* inner = trim(s + 1);
-        if (!strncmp(inner, "abs ", 4)) { seterr(err, errsz, "abs memory: %s", inner); return 0; }
-        if (!strncmp(inner, "rel ", 4)) { o->rip = 1; inner = trim(inner + 4); }
+        int absk = 0, relk = 0;
+        if (!strncmp(inner, "abs ", 4)) { absk = 1; inner = trim(inner + 4); }
+        else if (!strncmp(inner, "rel ", 4)) { relk = o->rip = 1; inner = trim(inner + 4); }
         Expr x;
         if (!parse_expr(inner, &x)) { seterr(err, errsz, "memory expression: %s", inner); return 0; }
         if (x.sym_neg) { seterr(err, errsz, "negated symbol in address: %s", inner); return 0; }
+        // `default rel` (x64_set_default_rel): an address with no register and no `abs` is RIP-relative.
+        // A plain number there is nasm's warning and an absolute address: not covered.
+        if (g_default_rel && !absk && !relk && !x.nreg) {
+            if (!x.has_sym) { seterr(err, errsz, "default rel with a numeric address: %s", inner); return 0; }
+            o->rip = 1;
+        }
+        if (absk && !g_default_rel) { seterr(err, errsz, "abs memory: %s", inner); return 0; }
         o->kind = X_MEM;
         // A symbol nasm does not know yet has no segment, and nasm 2.16 drops `rel` from an
         // address without one (asm/assemble.c process_ea, "absolute address can not be

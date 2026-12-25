@@ -70,6 +70,10 @@ typedef struct {
 typedef int (*XConstFn)(const char* name, int64_t* v, void* ctx);
 void x64_set_consts(XConstFn fn, void* ctx);
 
+// `default rel` (1) or `default abs` (0, the start): with rel, a memory operand with no register
+// and no `abs` keyword is RIP-relative, as `[rel sym]`. `[abs sym]` is read only under rel.
+void x64_set_default_rel(int on);
+
 // 1 when s starts with nasm's escape for a symbol, `$name`: the symbol is s + 1,
 // even when name is a register or a nasm keyword (`$rax`, `$byte`). 0 otherwise.
 int x64_escaped(const char* s);

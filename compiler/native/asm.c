@@ -62,6 +62,11 @@ typedef struct {
     char** glob; int nglob, capglob;
     char** ext; int next, capext;
     int obj;            // assembling a relocatable object
+    int flat;           // assembling a flat binary (asm_assemble_flat)
+    int bits64;         // `bits 64` was read (a flat binary needs it before its first instruction)
+    int has_org; uint64_t org;
+    int has_default, default_rel;   // `default abs|rel`, once
+    int balign[ASM_NSEC];   // the largest `align=` or `align N` of each section, 0 when none (nasm -f bin)
     long* addr;
     FwdRef* p1; long np1;    // .text instructions, to size them as in nasm's first pass
 } Ctx;
@@ -365,6 +370,7 @@ static int data_room(Ctx* c, int line, int sec, size_t n) {
 
 static void note_align(Ctx* c, int sec, int64_t n) {
     if (n > c->salign[sec]) c->salign[sec] = (int)n;
+    if (n > c->balign[sec]) c->balign[sec] = (int)n;
 }
 
 // db dw dd dq resb resw resd resq align times, in any section. `args` is the text after the directive.
@@ -488,6 +494,12 @@ static int read_insn(Ctx* c, int line, const char* parent, const char* text, con
         return 0;
     }
     XEnc e; const char* why = NULL;
+    // A flat image is the bytes of the nasm that would assemble it: two encodings that differ between
+    // nasm versions (movsxd r64, r32: 2.x 48 63 /r, 3.x cdqe for rax, eax; xchg r, r: 2.16.01 and
+    // 2.16.03 swap the operands) are left to it.
+    if (c->flat && in->nops == 2 && in->op[0].kind == X_REG && in->op[1].kind == X_REG &&
+        (!strcmp(in->mnem, "movsxd") || !strcmp(in->mnem, "xchg")))
+        return fail(c, line, "'%s' with two registers: nasm versions encode it differently", in->mnem);
     if (x64_encode(in, &e, &why) <= 0) return fail(c, line, "instruction not covered (%s): '%s'", why ? why : "?", text);
     Item* it = add_item(c, IT_BYTES, line);
     pool_put(c, it, e.b, e.n);
@@ -541,16 +553,49 @@ static int read_lines(Ctx* c, const char* src) {
         if (x.kind == XL_LABEL) goto next;
         if (x.kind == XL_DIRECTIVE) {
             if (!strncmp(x.dir, "section ", 8)) {
-                const char* s = x.dir + 8;
+                // The name, then (a flat binary only) `align=N`.
+                char* s = dir_args(raw, &x);
+                char* attr = s;
+                int64_t an = 0;
+                while (*attr && !isspace((unsigned char)*attr)) attr++;
+                if (*attr) *attr++ = 0;
+                attr = trim(attr);
+                if (*attr && (!c->flat || strncmp(attr, "align=", 6) || !parse_int(attr + 6, &an) || an < 1 ||
+                              an > 4096 || (an & (an - 1)))) {
+                    rc = fail(c, line, "section '%s %s' not supported (only align=N, a power of two up to 4096, in a flat image)", s, attr);
+                    goto next;
+                }
                 if (!strcmp(s, ".text")) sec = ASM_SEC_TEXT;
                 else if (!strcmp(s, ".data")) sec = ASM_SEC_DATA;
                 else if (!strcmp(s, ".bss")) sec = ASM_SEC_BSS;
                 else if (!strcmp(s, ".rodata")) sec = ASM_SEC_RODATA;
-                else { rc = fail(c, line, "section '%s' not supported (only .text, .data, .rodata, .bss, no attributes)", s); goto next; }
+                else { rc = fail(c, line, "section '%s' not supported (only .text, .data, .rodata, .bss)", s); goto next; }
                 c->present[sec] = 1;
+                if (an) note_align(c, sec, an);
                 goto next;
             }
             char* args = dir_args(raw, &x);
+            if (!strcmp(x.dir, "bits")) {
+                if (strcmp(args, "64")) { rc = fail(c, line, "bits %s: only 64-bit code is assembled here", args); goto next; }
+                c->bits64 = 1;
+                goto next;
+            }
+            if (!strcmp(x.dir, "default")) {
+                int rel = !strcmp(args, "rel");
+                if (!rel && strcmp(args, "abs")) { rc = fail(c, line, "default %s not supported", args); goto next; }
+                // One setting for the whole text: pass1_sizes reads the instructions again with it.
+                if (c->has_default && c->default_rel != rel) { rc = fail(c, line, "default changes in the text"); goto next; }
+                c->has_default = 1; c->default_rel = rel;
+                x64_set_default_rel(rel);
+                goto next;
+            }
+            if (!strcmp(x.dir, "org")) {
+                int64_t ov; int big;
+                if (!c->flat) { rc = fail(c, line, "org: only a flat image has a load address"); goto next; }
+                if (c->has_org || !parse_num(args, &ov, &big)) { rc = fail(c, line, "org takes one address, once"); goto next; }
+                c->org = (uint64_t)ov; c->has_org = 1;
+                goto next;
+            }
             if (!strcmp(x.dir, "global") || !strcmp(x.dir, "extern")) args += x64_escaped(args);
             if (!strcmp(x.dir, "global")) {
                 if (!*args || strpbrk(args, " \t,")) { rc = fail(c, line, "global takes one name"); goto next; }
@@ -571,6 +616,7 @@ static int read_lines(Ctx* c, const char* src) {
         }
         // XL_INSN
         if (sec != ASM_SEC_TEXT) { rc = fail(c, line, "instruction outside .text"); goto next; }
+        if (c->flat && !c->bits64) { rc = fail(c, line, "no `bits 64` before the first instruction (nasm's default is 16)"); goto next; }
         {
             XInsn in; char perr[96];
             G = c; x64_set_consts(const_cb, NULL);
@@ -819,11 +865,15 @@ const AsmSym* asm_find_sym(const AsmOut* o, const char* name) {
 }
 
 
-static int assemble_text(const char* src, AsmOut* out, char* err, size_t errsz, int obj) {
+// obj: 1 for a relocatable object; 2 for a flat binary (asm_assemble_flat), an executable's rules
+// (no extern) with `org` and section alignments read. *org and balign: what the flat binary needs.
+static int assemble_text(const char* src, AsmOut* out, char* err, size_t errsz, int obj,
+                         uint64_t* org, int* balign) {
     Ctx c;
     memset(&c, 0, sizeof c);
     memset(out, 0, sizeof *out);
-    c.err = err; c.errsz = errsz; c.obj = obj;
+    c.err = err; c.errsz = errsz; c.obj = obj == 1; c.flat = obj == 2;
+    x64_set_default_rel(0);
     c.ntab = 4099;
     c.tab = calloc(c.ntab, sizeof *c.tab);
     G = &c;
@@ -831,8 +881,14 @@ static int assemble_text(const char* src, AsmOut* out, char* err, size_t errsz, 
     c.present[ASM_SEC_TEXT] = 1;
     int rc = collect_equs(&c, src);
     if (rc == 0) rc = read_lines(&c, src);
+    if (rc == 0 && c.flat && !c.has_org) rc = fail(&c, 0, "a flat image needs `org`");
     if (rc == 0) rc = assemble(&c, out);
+    if (rc == 0 && c.flat) {
+        *org = c.org;
+        memcpy(balign, c.balign, sizeof c.balign);
+    }
     x64_set_consts(NULL, NULL);
+    x64_set_default_rel(0);
     for (size_t h = 0; h < c.ntab; h++)
         for (Sym* s = c.tab[h]; s; ) { Sym* n = s->next; free(s->name); free(s); s = n; }
     free(c.tab);
@@ -857,11 +913,78 @@ static int assemble_text(const char* src, AsmOut* out, char* err, size_t errsz, 
 }
 
 int asm_assemble(const char* src, AsmOut* out, char* err, size_t errsz) {
-    return assemble_text(src, out, err, errsz, 0);
+    return assemble_text(src, out, err, errsz, 0, NULL, NULL);
 }
 
 int asm_assemble_obj(const char* src, AsmOut* out, char* err, size_t errsz) {
-    return assemble_text(src, out, err, errsz, 1);
+    return assemble_text(src, out, err, errsz, 1, NULL, NULL);
+}
+
+static uint64_t align_up64(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
+
+// The value of relocation r with the sections at base[], written into the image at img (where
+// section k starts at file offset base[k] - org). -1 when it does not fit its field.
+static int flat_apply(const AsmReloc* r, const uint64_t* base, uint64_t org, uint8_t* img, char* err, size_t errsz) {
+    uint64_t s = base[r->sec] + (uint64_t)r->addend;
+    uint64_t p = base[r->in] + (uint64_t)r->off;
+    uint8_t* f = img + (base[r->in] - org) + (size_t)r->off;
+    int n = 4;
+    uint64_t v = s;
+    if (r->type == XR_64) n = 8;
+    else if (r->type == XR_32) { if (s > 0xFFFFFFFFULL) goto range; }
+    else if (r->type == XR_32S) { if ((int64_t)s < INT32_MIN || (int64_t)s > INT32_MAX) goto range; }
+    else if (r->type == XR_PC32) {
+        int64_t d = (int64_t)(s - p);
+        if (d < INT32_MIN || d > INT32_MAX) goto range;
+        v = (uint64_t)d;
+    } else {
+        if (err && errsz) snprintf(err, errsz, "relocation type %d in a flat image", r->type);
+        return -1;
+    }
+    for (int k = 0; k < n; k++) f[k] = (uint8_t)(v >> (8 * k));
+    return 0;
+range:
+    if (err && errsz)
+        snprintf(err, errsz, "the address 0x%llX (%s%+lld) does not fit its 32-bit field at %s+0x%X",
+                 (unsigned long long)s, r->sym, (long long)r->addend,
+                 r->in == ASM_SEC_TEXT ? ".text" : ".data", r->off);
+    return -1;
+}
+
+int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz) {
+    AsmOut o;
+    uint64_t org = 0, base[ASM_NSEC] = {0};
+    int balign[ASM_NSEC] = {0};
+    *img = NULL; *len = 0;
+    if (assemble_text(src, &o, err, errsz, 2, &org, balign) != 0) return -1;
+    int rc = 0;
+    if (o.sec[ASM_SEC_RODATA].present || o.next) {
+        if (err && errsz) snprintf(err, errsz, "%s in a flat image", o.next ? "an extern" : ".rodata");
+        rc = -1;
+    }
+    size_t tsz = o.sec[ASM_SEC_TEXT].size, dsz = o.sec[ASM_SEC_DATA].size;
+    base[ASM_SEC_TEXT] = org;
+    uint64_t end = org + tsz;
+    if (o.sec[ASM_SEC_DATA].present) {
+        base[ASM_SEC_DATA] = align_up64(end, (uint64_t)(balign[ASM_SEC_DATA] ? balign[ASM_SEC_DATA] : 4));
+        end = base[ASM_SEC_DATA] + dsz;
+    } else base[ASM_SEC_DATA] = end;
+    base[ASM_SEC_BSS] = align_up64(end, (uint64_t)(balign[ASM_SEC_BSS] ? balign[ASM_SEC_BSS] : 4));
+    base[ASM_SEC_RODATA] = end;
+    size_t n = dsz ? (size_t)(base[ASM_SEC_DATA] - org) + dsz : tsz;
+    uint8_t* out = rc ? NULL : calloc(n ? n : 1, 1);
+    if (!rc && !out) { fprintf(stderr, "asm: out of memory\n"); exit(1); }
+    if (out) {
+        if (tsz) memcpy(out, o.sec[ASM_SEC_TEXT].bytes, tsz);
+        if (dsz) memcpy(out + (base[ASM_SEC_DATA] - org), o.sec[ASM_SEC_DATA].bytes, dsz);
+        for (int k = 0; k < ASM_NSEC && rc == 0; k++)
+            for (size_t i = 0; i < o.sec[k].nrel && rc == 0; i++)
+                rc = flat_apply(&o.sec[k].rel[i], base, org, out, err, errsz);
+    }
+    asm_free(&o);
+    if (rc) { free(out); return -1; }
+    *img = out; *len = n;
+    return 0;
 }
 
 void asm_free(AsmOut* o) {
