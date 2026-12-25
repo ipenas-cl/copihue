@@ -8726,14 +8726,42 @@ static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) 
     return 1;
 }
 
+static int expr_has_hex(AstNode* e);
+
+// While set, expr_text writes the use of a const by its name, as the source does (0.45.48: the range
+// error and the 32-bit error of an operation; before, `K + 1` was written `300 + 1`, or only 301).
+static int g_text_const_names = 0;
+
+// An operation of constants as the source writes it, for those two errors: an operator with two
+// operands, or a unary one of something that is not a plain literal (`-K`, `~(1 + 2)`).
+static int const_op_tree(AstNode* w) {
+    if (!w) return 0;
+    if (w->type == AST_BINOP) return 1;
+    return w->type == AST_UNARY && w->child_count == 1 &&
+           (w->children[0]->type != AST_NUMBER || w->children[0]->const_name);
+}
+
+// expr_text of the constant operation w with its consts by name.
+static char* const_op_text(AstNode* w) {
+    g_text_const_names = 1;
+    char* t = expr_text(w, 0);
+    g_text_const_names = 0;
+    return t;
+}
+
 // The literal or constant value lit (what: "integer literal", "constant value") does not fit the
 // integer type dst: the range dst holds, and the two ways to write it (0.45.40; before, the message
 // did not say what to write). When src is the use of a const, the message names it with its value and
 // the fix casts the name (0.45.47; before, `found integer literal 300 ... or '300 as u8'` for `K`).
+// When src is an operation of constants, it is written as the source has it, consts by name, with its
+// value, and the fix casts it (0.45.48; before, `found constant value 300` in a global and `found
+// integer literal 300` in a local for `200 + 100`, and only the value for `K + 1`).
 static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what, AstNode* src) {
     char spelled[32], lo[24], hi[24], low_bits[32], kept[32];
     long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
     const char* cname = src && src->type == AST_NUMBER ? src->const_name : NULL;
+    AstNode* tree = !cname && const_op_tree(as_written(src)) ? as_written(src) : NULL;
+    char* fix_own = NULL;
     const char* fix;
     char* found;
     lit_source_spelling(lit, spelled, sizeof spelled);   // as written (0.45.46; before, decimal)
@@ -8741,6 +8769,14 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
         found = grow_or_die(NULL, strlen(cname) + strlen(spelled) + 16, 1);
         sprintf(found, "constant %s = %s", cname, spelled);
         fix = cname;
+    } else if (tree) {
+        // The value in hex if one of its literals is (as the 32-bit error writes it, 0.45.46).
+        char* text = const_op_text(tree);
+        unsigned long long mag = lit.litv < 0 ? 0ULL - (unsigned long long)lit.litv : (unsigned long long)lit.litv;
+        if (expr_has_hex(tree)) snprintf(spelled, sizeof spelled, "%s0x%llX", lit.litv < 0 ? "-" : "", mag);
+        found = fmt_alloc("constant value %s = %s", text, spelled);
+        fix = fix_own = fmt_alloc("(%s)", text);
+        free(text);
     } else {
         found = grow_or_die(NULL, strlen(what) + strlen(spelled) + 2, 1);
         sprintf(found, "%s %s", what, spelled);
@@ -8761,6 +8797,7 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
                "'%s as %s' for %s (%s)", ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, found,
                dst.disp, lo, hi, fix, dst.disp, low_bits, kept);
     free(found);
+    free(fix_own);
 }
 
 // The integer at, of type src, is wider than dst: `as` keeps its low bits (0.45.40; before, the
@@ -9396,7 +9433,8 @@ static void append_operand(AstNode* e, int paren, int* to_i64, char** s, int* n,
 
 // e as the source writes it: a number the parser folded (-O1 and up) is the expression it came from.
 static AstNode* as_written(AstNode* e) {
-    while (e && e->type == AST_NUMBER && e->folded_from) e = e->folded_from;
+    while (e && e->type == AST_NUMBER && e->folded_from && !(g_text_const_names && e->const_name))
+        e = e->folded_from;
     return e;
 }
 
@@ -16548,6 +16586,10 @@ static void append_receiver(AstNode* o, char* buf, int len) {
 
 static void append_place(AstNode* n, char* buf, int len) {
     if (!n) { append_text(buf, len, "this expression"); return; }
+    if (g_text_const_names && n->type == AST_NUMBER && n->const_name) {
+        append_text(buf, len, n->const_name);
+        return;
+    }
     if (n->type == AST_NUMBER && n->value && (n->flags & AF_WIDE_LIT)) {
         char lit[32];
         VTy t = ty_lit(atoll(n->value));
@@ -17475,15 +17517,15 @@ static int expr_has_hex(AstNode* e) {
 // (in hex if one of its literals is); a literal written as 2^63 or more is its 64 bits in hex.
 static void diag_wide_const(AstNode* n, long long v, int wide) {
     AstNode* w = as_written(n);
-    int tree = w && (w->type == AST_BINOP ||
-                     (w->type == AST_UNARY && w->child_count == 1 && w->children[0]->type != AST_NUMBER));
+    int tree = !(w && w->type == AST_NUMBER && w->const_name) && const_op_tree(w);
     int hex = wide || expr_has_hex(w);
     unsigned long long mag = (!wide && v < 0) ? 0ULL - (unsigned long long)v : (unsigned long long)v;
     char val[40];
     if (hex) snprintf(val, sizeof val, "%s0x%llX", !wide && v < 0 ? "-" : "", mag);
     else snprintf(val, sizeof val, "%lld", v);
     if (tree) {
-        char* text = expr_text(w, 0);
+        // A const in it by its name (0.45.48; before, `KW + 1` was written `0x100000000 + 1`).
+        char* text = const_op_text(w);
         diag_error(n->line, n->col, "constant %s = %s does not fit in 32 bits (bits %d)", text, val, g_fn_bits);
         free(text);
     } else if (w && w->type == AST_NUMBER && w->const_name) {
@@ -31346,7 +31388,7 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         // -5: the same rule as a literal, so `-1` is refused for u64 as in a local let.
         v = lit.litv;
         if (is_int && !lit_value_fits(bits, sg, lit)) {
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", NULL);
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", e);
             return 1;
         }
     } else {
@@ -31366,7 +31408,7 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
                 // On the operator, as in a local and at -O2, where the parser folded it (0.45.47; before,
                 // -O0 put it on the first literal of the expression).
                 diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, NULL,
-                               ty_from_spelled(NULL, tname), ty_lit(v), "constant value", NULL);
+                               ty_from_spelled(NULL, tname), ty_lit(v), "constant value", e);
                 return 1;
             }
         }

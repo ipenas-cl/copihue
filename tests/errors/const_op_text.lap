@@ -1,0 +1,33 @@
+// An operation of constants in a message is written as the source has it, a const by its name, with its
+// value (0.45.48). The range error is the same in a global and in a local: `found constant value 200 +
+// 100 = 300 ... or '(200 + 100) as u8'` (before, `found constant value 300` in a global and `found integer
+// literal 300` in a local, and `'300 as u8'`), `found constant value K + 1 = 301` (before, only 301), `-K`,
+// a hex const in hex (`KH + 1 = 0x12D`). The 32-bit error names the const too: `constant KW + KW =
+// 0x100000000 does not fit in 32 bits` (before, `0x80000000 + 0x80000000`). A plain literal and a const
+// alone keep their form (`integer literal 300`, `constant K = 300`).
+const K = 300;
+const KH = 0x12C;
+const KW = 0x80000000;
+
+let g1: u8 = 200 + 100;
+let g2: u8 = K + 1;
+let g3: u8 = -K;
+let g4: u8 = K;
+let go: u32;
+
+bits 32 naked fn wide(a: i64) {
+    let t: i64 = a;
+    if (t < KW + KW) { go = 1; }
+    if (t < KW * 2 + 1) { go = 2; }
+}
+
+fn main() -> i64 {
+    let a: u8 = 200 + 100;
+    let b: u8 = K + 1;
+    let c: u8 = (K + 1) * 2;
+    let d: u8 = KH + 1;
+    let e: u8 = -K;
+    let f: u8 = 300;
+    let ok: u8 = (K + 1) as u8;
+    return a + b + c + d + e + f + ok;
+}

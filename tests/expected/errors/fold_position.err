@@ -1,4 +1,4 @@
-tests/errors/fold_position.lap:7:21: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+tests/errors/fold_position.lap:7:21: error: expected u8, found constant value 200 + (50 + 50) = 300; u8 holds 0 to 255: write a value in that range, or '(200 + (50 + 50)) as u8' for its low 8 bits (44)
       7 |     let x: u8 = 200 + (50 + 50);
         |                     ^
 tests/errors/fold_position.lap:8:9: error: index 8 is out of range for a of type [i64; 4]; the valid indices are 0 to 3
