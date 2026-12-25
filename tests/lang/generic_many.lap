@@ -1,0 +1,313 @@
+// More than 64 copies of generics (0.45.51): 70 copies of a generic struct, 70 of a generic function and
+// 70 of a generic enum, next to a type nested 64 deep (64 more struct copies). Up to 0.45.50 the
+// compiler made at most 64 of each kind and refused the next with `too many monomorphized copies`,
+// so a type nested 64 deep (tests/lang/generic_nest64.lap) left no room for a single other copy. Now
+// each kind goes to 4096, a guard for a generic that would not end, and that error says so.
+struct S1 { a: i64 }
+struct S2 { a: i64 }
+struct S3 { a: i64 }
+struct S4 { a: i64 }
+struct S5 { a: i64 }
+struct S6 { a: i64 }
+struct S7 { a: i64 }
+struct S8 { a: i64 }
+struct S9 { a: i64 }
+struct S10 { a: i64 }
+struct S11 { a: i64 }
+struct S12 { a: i64 }
+struct S13 { a: i64 }
+struct S14 { a: i64 }
+struct S15 { a: i64 }
+struct S16 { a: i64 }
+struct S17 { a: i64 }
+struct S18 { a: i64 }
+struct S19 { a: i64 }
+struct S20 { a: i64 }
+struct S21 { a: i64 }
+struct S22 { a: i64 }
+struct S23 { a: i64 }
+struct S24 { a: i64 }
+struct S25 { a: i64 }
+struct S26 { a: i64 }
+struct S27 { a: i64 }
+struct S28 { a: i64 }
+struct S29 { a: i64 }
+struct S30 { a: i64 }
+struct S31 { a: i64 }
+struct S32 { a: i64 }
+struct S33 { a: i64 }
+struct S34 { a: i64 }
+struct S35 { a: i64 }
+struct S36 { a: i64 }
+struct S37 { a: i64 }
+struct S38 { a: i64 }
+struct S39 { a: i64 }
+struct S40 { a: i64 }
+struct S41 { a: i64 }
+struct S42 { a: i64 }
+struct S43 { a: i64 }
+struct S44 { a: i64 }
+struct S45 { a: i64 }
+struct S46 { a: i64 }
+struct S47 { a: i64 }
+struct S48 { a: i64 }
+struct S49 { a: i64 }
+struct S50 { a: i64 }
+struct S51 { a: i64 }
+struct S52 { a: i64 }
+struct S53 { a: i64 }
+struct S54 { a: i64 }
+struct S55 { a: i64 }
+struct S56 { a: i64 }
+struct S57 { a: i64 }
+struct S58 { a: i64 }
+struct S59 { a: i64 }
+struct S60 { a: i64 }
+struct S61 { a: i64 }
+struct S62 { a: i64 }
+struct S63 { a: i64 }
+struct S64 { a: i64 }
+struct S65 { a: i64 }
+struct S66 { a: i64 }
+struct S67 { a: i64 }
+struct S68 { a: i64 }
+struct S69 { a: i64 }
+struct S70 { a: i64 }
+struct Box<T> { pad: u8, v: T }
+enum Opt<T> { None, Some(T) }
+
+fn get<T>(p: *T) -> i64 {
+    return 1;
+}
+
+fn deep() -> i64 {
+    let w: Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<S1>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+    w.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.a = 9;
+    w.pad = 1;
+    return w.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.a + w.pad as i64;
+}
+
+fn main() -> i64 {
+    let s: i64 = 0;
+    let f: i64 = 0;
+    let e: i64 = 0;
+    let b1: Box<S1>; b1.v.a = 1; s = s + b1.v.a;
+    f = f + get(&b1.v) * 1;
+    let o1: Opt<*S1> = Opt<*S1>::None; e = e + match o1 { Some(q) => 0, None => 1 };
+    let b2: Box<S2>; b2.v.a = 2; s = s + b2.v.a;
+    f = f + get(&b2.v) * 2;
+    let o2: Opt<*S2> = Opt<*S2>::None; e = e + match o2 { Some(q) => 0, None => 2 };
+    let b3: Box<S3>; b3.v.a = 3; s = s + b3.v.a;
+    f = f + get(&b3.v) * 3;
+    let o3: Opt<*S3> = Opt<*S3>::None; e = e + match o3 { Some(q) => 0, None => 3 };
+    let b4: Box<S4>; b4.v.a = 4; s = s + b4.v.a;
+    f = f + get(&b4.v) * 4;
+    let o4: Opt<*S4> = Opt<*S4>::None; e = e + match o4 { Some(q) => 0, None => 4 };
+    let b5: Box<S5>; b5.v.a = 5; s = s + b5.v.a;
+    f = f + get(&b5.v) * 5;
+    let o5: Opt<*S5> = Opt<*S5>::None; e = e + match o5 { Some(q) => 0, None => 5 };
+    let b6: Box<S6>; b6.v.a = 6; s = s + b6.v.a;
+    f = f + get(&b6.v) * 6;
+    let o6: Opt<*S6> = Opt<*S6>::None; e = e + match o6 { Some(q) => 0, None => 6 };
+    let b7: Box<S7>; b7.v.a = 7; s = s + b7.v.a;
+    f = f + get(&b7.v) * 7;
+    let o7: Opt<*S7> = Opt<*S7>::None; e = e + match o7 { Some(q) => 0, None => 7 };
+    let b8: Box<S8>; b8.v.a = 8; s = s + b8.v.a;
+    f = f + get(&b8.v) * 8;
+    let o8: Opt<*S8> = Opt<*S8>::None; e = e + match o8 { Some(q) => 0, None => 8 };
+    let b9: Box<S9>; b9.v.a = 9; s = s + b9.v.a;
+    f = f + get(&b9.v) * 9;
+    let o9: Opt<*S9> = Opt<*S9>::None; e = e + match o9 { Some(q) => 0, None => 9 };
+    let b10: Box<S10>; b10.v.a = 10; s = s + b10.v.a;
+    f = f + get(&b10.v) * 10;
+    let o10: Opt<*S10> = Opt<*S10>::None; e = e + match o10 { Some(q) => 0, None => 10 };
+    let b11: Box<S11>; b11.v.a = 11; s = s + b11.v.a;
+    f = f + get(&b11.v) * 11;
+    let o11: Opt<*S11> = Opt<*S11>::None; e = e + match o11 { Some(q) => 0, None => 11 };
+    let b12: Box<S12>; b12.v.a = 12; s = s + b12.v.a;
+    f = f + get(&b12.v) * 12;
+    let o12: Opt<*S12> = Opt<*S12>::None; e = e + match o12 { Some(q) => 0, None => 12 };
+    let b13: Box<S13>; b13.v.a = 13; s = s + b13.v.a;
+    f = f + get(&b13.v) * 13;
+    let o13: Opt<*S13> = Opt<*S13>::None; e = e + match o13 { Some(q) => 0, None => 13 };
+    let b14: Box<S14>; b14.v.a = 14; s = s + b14.v.a;
+    f = f + get(&b14.v) * 14;
+    let o14: Opt<*S14> = Opt<*S14>::None; e = e + match o14 { Some(q) => 0, None => 14 };
+    let b15: Box<S15>; b15.v.a = 15; s = s + b15.v.a;
+    f = f + get(&b15.v) * 15;
+    let o15: Opt<*S15> = Opt<*S15>::None; e = e + match o15 { Some(q) => 0, None => 15 };
+    let b16: Box<S16>; b16.v.a = 16; s = s + b16.v.a;
+    f = f + get(&b16.v) * 16;
+    let o16: Opt<*S16> = Opt<*S16>::None; e = e + match o16 { Some(q) => 0, None => 16 };
+    let b17: Box<S17>; b17.v.a = 17; s = s + b17.v.a;
+    f = f + get(&b17.v) * 17;
+    let o17: Opt<*S17> = Opt<*S17>::None; e = e + match o17 { Some(q) => 0, None => 17 };
+    let b18: Box<S18>; b18.v.a = 18; s = s + b18.v.a;
+    f = f + get(&b18.v) * 18;
+    let o18: Opt<*S18> = Opt<*S18>::None; e = e + match o18 { Some(q) => 0, None => 18 };
+    let b19: Box<S19>; b19.v.a = 19; s = s + b19.v.a;
+    f = f + get(&b19.v) * 19;
+    let o19: Opt<*S19> = Opt<*S19>::None; e = e + match o19 { Some(q) => 0, None => 19 };
+    let b20: Box<S20>; b20.v.a = 20; s = s + b20.v.a;
+    f = f + get(&b20.v) * 20;
+    let o20: Opt<*S20> = Opt<*S20>::None; e = e + match o20 { Some(q) => 0, None => 20 };
+    let b21: Box<S21>; b21.v.a = 21; s = s + b21.v.a;
+    f = f + get(&b21.v) * 21;
+    let o21: Opt<*S21> = Opt<*S21>::None; e = e + match o21 { Some(q) => 0, None => 21 };
+    let b22: Box<S22>; b22.v.a = 22; s = s + b22.v.a;
+    f = f + get(&b22.v) * 22;
+    let o22: Opt<*S22> = Opt<*S22>::None; e = e + match o22 { Some(q) => 0, None => 22 };
+    let b23: Box<S23>; b23.v.a = 23; s = s + b23.v.a;
+    f = f + get(&b23.v) * 23;
+    let o23: Opt<*S23> = Opt<*S23>::None; e = e + match o23 { Some(q) => 0, None => 23 };
+    let b24: Box<S24>; b24.v.a = 24; s = s + b24.v.a;
+    f = f + get(&b24.v) * 24;
+    let o24: Opt<*S24> = Opt<*S24>::None; e = e + match o24 { Some(q) => 0, None => 24 };
+    let b25: Box<S25>; b25.v.a = 25; s = s + b25.v.a;
+    f = f + get(&b25.v) * 25;
+    let o25: Opt<*S25> = Opt<*S25>::None; e = e + match o25 { Some(q) => 0, None => 25 };
+    let b26: Box<S26>; b26.v.a = 26; s = s + b26.v.a;
+    f = f + get(&b26.v) * 26;
+    let o26: Opt<*S26> = Opt<*S26>::None; e = e + match o26 { Some(q) => 0, None => 26 };
+    let b27: Box<S27>; b27.v.a = 27; s = s + b27.v.a;
+    f = f + get(&b27.v) * 27;
+    let o27: Opt<*S27> = Opt<*S27>::None; e = e + match o27 { Some(q) => 0, None => 27 };
+    let b28: Box<S28>; b28.v.a = 28; s = s + b28.v.a;
+    f = f + get(&b28.v) * 28;
+    let o28: Opt<*S28> = Opt<*S28>::None; e = e + match o28 { Some(q) => 0, None => 28 };
+    let b29: Box<S29>; b29.v.a = 29; s = s + b29.v.a;
+    f = f + get(&b29.v) * 29;
+    let o29: Opt<*S29> = Opt<*S29>::None; e = e + match o29 { Some(q) => 0, None => 29 };
+    let b30: Box<S30>; b30.v.a = 30; s = s + b30.v.a;
+    f = f + get(&b30.v) * 30;
+    let o30: Opt<*S30> = Opt<*S30>::None; e = e + match o30 { Some(q) => 0, None => 30 };
+    let b31: Box<S31>; b31.v.a = 31; s = s + b31.v.a;
+    f = f + get(&b31.v) * 31;
+    let o31: Opt<*S31> = Opt<*S31>::None; e = e + match o31 { Some(q) => 0, None => 31 };
+    let b32: Box<S32>; b32.v.a = 32; s = s + b32.v.a;
+    f = f + get(&b32.v) * 32;
+    let o32: Opt<*S32> = Opt<*S32>::None; e = e + match o32 { Some(q) => 0, None => 32 };
+    let b33: Box<S33>; b33.v.a = 33; s = s + b33.v.a;
+    f = f + get(&b33.v) * 33;
+    let o33: Opt<*S33> = Opt<*S33>::None; e = e + match o33 { Some(q) => 0, None => 33 };
+    let b34: Box<S34>; b34.v.a = 34; s = s + b34.v.a;
+    f = f + get(&b34.v) * 34;
+    let o34: Opt<*S34> = Opt<*S34>::None; e = e + match o34 { Some(q) => 0, None => 34 };
+    let b35: Box<S35>; b35.v.a = 35; s = s + b35.v.a;
+    f = f + get(&b35.v) * 35;
+    let o35: Opt<*S35> = Opt<*S35>::None; e = e + match o35 { Some(q) => 0, None => 35 };
+    let b36: Box<S36>; b36.v.a = 36; s = s + b36.v.a;
+    f = f + get(&b36.v) * 36;
+    let o36: Opt<*S36> = Opt<*S36>::None; e = e + match o36 { Some(q) => 0, None => 36 };
+    let b37: Box<S37>; b37.v.a = 37; s = s + b37.v.a;
+    f = f + get(&b37.v) * 37;
+    let o37: Opt<*S37> = Opt<*S37>::None; e = e + match o37 { Some(q) => 0, None => 37 };
+    let b38: Box<S38>; b38.v.a = 38; s = s + b38.v.a;
+    f = f + get(&b38.v) * 38;
+    let o38: Opt<*S38> = Opt<*S38>::None; e = e + match o38 { Some(q) => 0, None => 38 };
+    let b39: Box<S39>; b39.v.a = 39; s = s + b39.v.a;
+    f = f + get(&b39.v) * 39;
+    let o39: Opt<*S39> = Opt<*S39>::None; e = e + match o39 { Some(q) => 0, None => 39 };
+    let b40: Box<S40>; b40.v.a = 40; s = s + b40.v.a;
+    f = f + get(&b40.v) * 40;
+    let o40: Opt<*S40> = Opt<*S40>::None; e = e + match o40 { Some(q) => 0, None => 40 };
+    let b41: Box<S41>; b41.v.a = 41; s = s + b41.v.a;
+    f = f + get(&b41.v) * 41;
+    let o41: Opt<*S41> = Opt<*S41>::None; e = e + match o41 { Some(q) => 0, None => 41 };
+    let b42: Box<S42>; b42.v.a = 42; s = s + b42.v.a;
+    f = f + get(&b42.v) * 42;
+    let o42: Opt<*S42> = Opt<*S42>::None; e = e + match o42 { Some(q) => 0, None => 42 };
+    let b43: Box<S43>; b43.v.a = 43; s = s + b43.v.a;
+    f = f + get(&b43.v) * 43;
+    let o43: Opt<*S43> = Opt<*S43>::None; e = e + match o43 { Some(q) => 0, None => 43 };
+    let b44: Box<S44>; b44.v.a = 44; s = s + b44.v.a;
+    f = f + get(&b44.v) * 44;
+    let o44: Opt<*S44> = Opt<*S44>::None; e = e + match o44 { Some(q) => 0, None => 44 };
+    let b45: Box<S45>; b45.v.a = 45; s = s + b45.v.a;
+    f = f + get(&b45.v) * 45;
+    let o45: Opt<*S45> = Opt<*S45>::None; e = e + match o45 { Some(q) => 0, None => 45 };
+    let b46: Box<S46>; b46.v.a = 46; s = s + b46.v.a;
+    f = f + get(&b46.v) * 46;
+    let o46: Opt<*S46> = Opt<*S46>::None; e = e + match o46 { Some(q) => 0, None => 46 };
+    let b47: Box<S47>; b47.v.a = 47; s = s + b47.v.a;
+    f = f + get(&b47.v) * 47;
+    let o47: Opt<*S47> = Opt<*S47>::None; e = e + match o47 { Some(q) => 0, None => 47 };
+    let b48: Box<S48>; b48.v.a = 48; s = s + b48.v.a;
+    f = f + get(&b48.v) * 48;
+    let o48: Opt<*S48> = Opt<*S48>::None; e = e + match o48 { Some(q) => 0, None => 48 };
+    let b49: Box<S49>; b49.v.a = 49; s = s + b49.v.a;
+    f = f + get(&b49.v) * 49;
+    let o49: Opt<*S49> = Opt<*S49>::None; e = e + match o49 { Some(q) => 0, None => 49 };
+    let b50: Box<S50>; b50.v.a = 50; s = s + b50.v.a;
+    f = f + get(&b50.v) * 50;
+    let o50: Opt<*S50> = Opt<*S50>::None; e = e + match o50 { Some(q) => 0, None => 50 };
+    let b51: Box<S51>; b51.v.a = 51; s = s + b51.v.a;
+    f = f + get(&b51.v) * 51;
+    let o51: Opt<*S51> = Opt<*S51>::None; e = e + match o51 { Some(q) => 0, None => 51 };
+    let b52: Box<S52>; b52.v.a = 52; s = s + b52.v.a;
+    f = f + get(&b52.v) * 52;
+    let o52: Opt<*S52> = Opt<*S52>::None; e = e + match o52 { Some(q) => 0, None => 52 };
+    let b53: Box<S53>; b53.v.a = 53; s = s + b53.v.a;
+    f = f + get(&b53.v) * 53;
+    let o53: Opt<*S53> = Opt<*S53>::None; e = e + match o53 { Some(q) => 0, None => 53 };
+    let b54: Box<S54>; b54.v.a = 54; s = s + b54.v.a;
+    f = f + get(&b54.v) * 54;
+    let o54: Opt<*S54> = Opt<*S54>::None; e = e + match o54 { Some(q) => 0, None => 54 };
+    let b55: Box<S55>; b55.v.a = 55; s = s + b55.v.a;
+    f = f + get(&b55.v) * 55;
+    let o55: Opt<*S55> = Opt<*S55>::None; e = e + match o55 { Some(q) => 0, None => 55 };
+    let b56: Box<S56>; b56.v.a = 56; s = s + b56.v.a;
+    f = f + get(&b56.v) * 56;
+    let o56: Opt<*S56> = Opt<*S56>::None; e = e + match o56 { Some(q) => 0, None => 56 };
+    let b57: Box<S57>; b57.v.a = 57; s = s + b57.v.a;
+    f = f + get(&b57.v) * 57;
+    let o57: Opt<*S57> = Opt<*S57>::None; e = e + match o57 { Some(q) => 0, None => 57 };
+    let b58: Box<S58>; b58.v.a = 58; s = s + b58.v.a;
+    f = f + get(&b58.v) * 58;
+    let o58: Opt<*S58> = Opt<*S58>::None; e = e + match o58 { Some(q) => 0, None => 58 };
+    let b59: Box<S59>; b59.v.a = 59; s = s + b59.v.a;
+    f = f + get(&b59.v) * 59;
+    let o59: Opt<*S59> = Opt<*S59>::None; e = e + match o59 { Some(q) => 0, None => 59 };
+    let b60: Box<S60>; b60.v.a = 60; s = s + b60.v.a;
+    f = f + get(&b60.v) * 60;
+    let o60: Opt<*S60> = Opt<*S60>::None; e = e + match o60 { Some(q) => 0, None => 60 };
+    let b61: Box<S61>; b61.v.a = 61; s = s + b61.v.a;
+    f = f + get(&b61.v) * 61;
+    let o61: Opt<*S61> = Opt<*S61>::None; e = e + match o61 { Some(q) => 0, None => 61 };
+    let b62: Box<S62>; b62.v.a = 62; s = s + b62.v.a;
+    f = f + get(&b62.v) * 62;
+    let o62: Opt<*S62> = Opt<*S62>::None; e = e + match o62 { Some(q) => 0, None => 62 };
+    let b63: Box<S63>; b63.v.a = 63; s = s + b63.v.a;
+    f = f + get(&b63.v) * 63;
+    let o63: Opt<*S63> = Opt<*S63>::None; e = e + match o63 { Some(q) => 0, None => 63 };
+    let b64: Box<S64>; b64.v.a = 64; s = s + b64.v.a;
+    f = f + get(&b64.v) * 64;
+    let o64: Opt<*S64> = Opt<*S64>::None; e = e + match o64 { Some(q) => 0, None => 64 };
+    let b65: Box<S65>; b65.v.a = 65; s = s + b65.v.a;
+    f = f + get(&b65.v) * 65;
+    let o65: Opt<*S65> = Opt<*S65>::None; e = e + match o65 { Some(q) => 0, None => 65 };
+    let b66: Box<S66>; b66.v.a = 66; s = s + b66.v.a;
+    f = f + get(&b66.v) * 66;
+    let o66: Opt<*S66> = Opt<*S66>::None; e = e + match o66 { Some(q) => 0, None => 66 };
+    let b67: Box<S67>; b67.v.a = 67; s = s + b67.v.a;
+    f = f + get(&b67.v) * 67;
+    let o67: Opt<*S67> = Opt<*S67>::None; e = e + match o67 { Some(q) => 0, None => 67 };
+    let b68: Box<S68>; b68.v.a = 68; s = s + b68.v.a;
+    f = f + get(&b68.v) * 68;
+    let o68: Opt<*S68> = Opt<*S68>::None; e = e + match o68 { Some(q) => 0, None => 68 };
+    let b69: Box<S69>; b69.v.a = 69; s = s + b69.v.a;
+    f = f + get(&b69.v) * 69;
+    let o69: Opt<*S69> = Opt<*S69>::None; e = e + match o69 { Some(q) => 0, None => 69 };
+    let b70: Box<S70>; b70.v.a = 70; s = s + b70.v.a;
+    f = f + get(&b70.v) * 70;
+    let o70: Opt<*S70> = Opt<*S70>::None; e = e + match o70 { Some(q) => 0, None => 70 };
+    print_int(s);
+    println("");
+    print_int(f);
+    println("");
+    print_int(e);
+    println("");
+    print_int(deep());
+    println("");
+    return 0;
+}

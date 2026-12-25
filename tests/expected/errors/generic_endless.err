@@ -1,0 +1,4 @@
+tests/errors/generic_endless.lap:9:34: error: too many monomorphized copies: this would be function copy 4097, past the limit of 4096 (a generic that makes a new type at each step, such as f<T> calling f<*T>, does not end)
+      9 |     return f<*T>(x - 1) + f<Box<T>>(x - 1);
+        |                                  ^
+1 error, compilation failed

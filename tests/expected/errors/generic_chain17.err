@@ -1,0 +1,4 @@
+tests/errors/generic_chain17.lap:20:34: error: too many monomorphized copies: this copy needs more than 16 copies of generic structs made one inside another (a field of one is the next)
+     20 | struct A16<T> { pad: u8, v: A17<T> }
+        |                                  ^
+1 error, compilation failed

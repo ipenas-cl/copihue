@@ -182,6 +182,52 @@ section .text
     wrmsr
     rdmsr
     iretq
+;--- map_ties
+bits 64
+org 0x400000
+default abs
+section .text
+f:
+.L9:
+.L10:
+    nop
+b:
+a:
+z:
+    mov rax, q
+y:
+section .data
+q: db 0
+p: dq y
+;--- map_bss_first
+bits 64
+org 0x400000
+default abs
+section .bss
+b: resb 4
+section .text
+_start:
+    mov rax, c
+section .bss
+c: resb 4
+section .data
+d: dd 1
+;--- map_empty
+bits 64
+org 0x1000
+default abs
+section .data
+section .bss
+section .text
+_start:
+    nop
+;--- map_empty_text
+bits 64
+org 0x1000
+default abs
+section .data
+d: db 1
+section .text
 ;--- refuse bits32
 bits 32
 org 0x8000

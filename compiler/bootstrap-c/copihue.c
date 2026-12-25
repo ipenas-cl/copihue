@@ -21,7 +21,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.50"
+#define LANG_VERSION  "0.45.51"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -10536,21 +10536,37 @@ static void gen_sret_call(Codegen* cg, AstNode* n, AstNode* fn) {
 /* One copy per used combination. The template stays in the AST and is not
  * codegen'd. A type parameter is an ident in the mangled form; substitution
  * walks that grammar, it does not search the text. `mut` is not part of the
- * symbol. `*volatile` is. */
-#define MAX_MONO 64
-static AstNode* g_pending[MAX_MONO];
+ * symbol. `*volatile` is.
+ * The copies of each kind (struct, enum, function) go to MAX_MONO, a guard for a generic that makes
+ * a new type at each step and so would not end (f<T> calling f<*T> and f<Box<T>>); the tables grow
+ * with the program (0.45.51; before, 64 of each, so a type nested 64 deep left no room for one more
+ * copy, and the error did not say how many). */
+#define MAX_MONO 4096
+// The copies being made at once, one inside another (a field of a generic struct is a copy of the next).
+#define MAX_ENS 16
+static AstNode** g_pending = NULL;
 static int g_npending = 0;
+static int g_pending_cap = 0;
 static int g_made_struct = 0;
 static int g_made_enum = 0;
 static int g_made_fn = 0;
 static char* g_enum_bad[16];
 static int g_nenum_bad = 0;
 static int g_mono_capped = 0;
-static char* g_ens_name[16];
-static const char* g_ens_mod[16];
+static char* g_ens_name[MAX_ENS];
+static const char* g_ens_mod[MAX_ENS];
 static int g_nens = 0;
-static const char* g_mono_extern[MAX_MONO];
+static const char** g_mono_extern = NULL;
 static int g_nextern = 0;
+static int g_extern_cap = 0;
+
+static void pending_add(AstNode* inst) {
+    if (g_npending == g_pending_cap) {
+        g_pending_cap = g_pending_cap ? g_pending_cap * 2 : 64;
+        g_pending = grow_or_die(g_pending, (size_t)g_pending_cap, sizeof *g_pending);
+    }
+    g_pending[g_npending++] = inst;
+}
 
 static void ast_insert(AstNode* p, int at, AstNode* c);
 static int struct_measure(AstNode* def, AstNode* at, const char* via);
@@ -10731,8 +10747,15 @@ static int subst_instance(AstNode* inst, char** params, char** args, int np,
     g_subst_deep = 0;
     if (!deep) return 1;
     if (file) focus_file(file);
-    diag_error(line, col, "'%s' makes a type with type arguments nested more than %d levels deep",
-               inst->inst_disp ? inst->inst_disp : inst->name, MAX_TYPE_WALK);
+    // A long name by its beginning and its length (0.45.51; before, the whole name, hundreds of bytes).
+    const char* shown = inst->inst_disp ? inst->inst_disp : inst->name;
+    int len = (int)strlen(shown);
+    if (len > 64)
+        diag_error(line, col, "'%.48s...' (a name of %d bytes) makes a type with type arguments nested more than "
+                   "%d levels deep", shown, len, MAX_TYPE_WALK);
+    else
+        diag_error(line, col, "'%s' makes a type with type arguments nested more than %d levels deep",
+                   shown, MAX_TYPE_WALK);
     return 0;
 }
 
@@ -10746,11 +10769,18 @@ static void mono_focus(const char* file) {
     if (file) focus_file(file);
 }
 
-static void mono_cap(const char* file, int line, int col) {
+// what: "struct", "enum", "function"; NULL for the copies made one inside another (g_nens).
+static void mono_cap(const char* file, int line, int col, const char* what) {
     if (g_mono_capped) return;
     g_mono_capped = 1;
     mono_focus(file);
-    diag_error(line, col, "too many monomorphized copies");
+    if (what)
+        diag_error(line, col, "too many monomorphized copies: this would be %s copy %d, past the limit of %d "
+                   "(a generic that makes a new type at each step, such as f<T> calling f<*T>, does not end)",
+                   what, MAX_MONO + 1, MAX_MONO);
+    else
+        diag_error(line, col, "too many monomorphized copies: this copy needs more than %d copies of generic "
+                   "structs made one inside another (a field of one is the next)", MAX_ENS);
 }
 
 static int ens_now(const char* src, const char* mod) {
@@ -11040,13 +11070,13 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
         free(src);
         return 0;
     }
-    if (g_nens >= 16) {
-        mono_cap(file, line, col);
+    if (g_nens >= MAX_ENS) {
+        mono_cap(file, line, col, NULL);
         free(src);
         return 0;
     }
     if (g_made_struct >= MAX_MONO) {
-        mono_cap(file, line, col);
+        mono_cap(file, line, col, "struct");
         free(src);
         return 0;
     }
@@ -11092,10 +11122,8 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
     if (tt) {
         if (prog) ast_add(prog, inst);
         struct_measure(inst, NULL, NULL);
-    } else if (g_npending < MAX_MONO) {
-        g_pending[g_npending++] = inst;
     } else {
-        mono_cap(file, line, col);
+        pending_add(inst);
     }
     g_nens--;
     free(g_ens_name[g_nens]);
@@ -11185,8 +11213,8 @@ static int ensure_enum_app(AstNode* prog, TypeTable* tt, const char* app,
         free(src);
         return 0;
     }
-    if (g_nens >= 16 || g_made_enum >= MAX_MONO) {
-        mono_cap(file, line, col);
+    if (g_nens >= MAX_ENS || g_made_enum >= MAX_MONO) {
+        mono_cap(file, line, col, g_nens >= MAX_ENS ? NULL : "enum");
         free(src);
         return 0;
     }
@@ -11228,10 +11256,8 @@ static int ensure_enum_app(AstNode* prog, TypeTable* tt, const char* app,
     add_one_enum(inst);
     if (tt) {
         if (prog) ast_add(prog, inst);
-    } else if (g_npending < MAX_MONO) {
-        g_pending[g_npending++] = inst;
     } else {
-        mono_cap(file, line, col);
+        pending_add(inst);
     }
     g_nens--;
     free(g_ens_name[g_nens]);
@@ -11580,7 +11606,12 @@ static void emit_extern_sym(Codegen* cg, const char* name) {
     if (!cg || !name || !name[0] || !g_reloc) return;
     for (i = 0; i < g_nextern; i++)
         if (g_mono_extern[i] && !strcmp(g_mono_extern[i], name)) return;
-    if (g_nextern < MAX_MONO) g_mono_extern[g_nextern++] = name;
+    // Every name, so none is declared twice (0.45.51; before, the 65th and later went unrecorded).
+    if (g_nextern == g_extern_cap) {
+        g_extern_cap = g_extern_cap ? g_extern_cap * 2 : 64;
+        g_mono_extern = grow_or_die(g_mono_extern, (size_t)g_extern_cap, sizeof *g_mono_extern);
+    }
+    g_mono_extern[g_nextern++] = name;
     char* line = fmt_alloc("extern %s\n", name);
     n = (int)strlen(line);
     if (!cg->code_buf || cg->code_len == 0) {
@@ -11797,7 +11828,7 @@ static int monomorphize_call(Codegen* cg, AstNode* n) {
     if (!inst) {
         char* disp;
         if (g_made_fn >= MAX_MONO) {
-            mono_cap(n->file, n->line, n->col);
+            mono_cap(n->file, n->line, n->col, "function");
             free(src);
             free_args(args, nargs);
             return mono_fail(n);
@@ -31681,17 +31712,22 @@ static void emit_bound_ends(Codegen* cg) {
 // error on the let; nothing reaches the assembler.
 
 // Folds the value in *slot into a number node. what: "the initializer of global 'x'".
-// tname/ptr_bits: the declared type (the element type for an array). Returns 1 when the
-// slot was rewritten from an expression, 0 when it was a plain number or on an error
-// (reported, so no object is written).
-static int fold_init_value(AstNode** slot, const char* what, const char* tname, int ptr_bits,
-                           AstNode* gvar) {
+// tname/ptr_bits: the declared type (the element type for an array). elem: the index of the
+// element in an array, -1 for a scalar. Returns 1 when the slot was rewritten from an expression,
+// 0 when it was a plain number or on an error (reported, so no object is written).
+static int fold_init_value(Codegen* cg, AstNode** slot, const char* what, const char* tname, int ptr_bits,
+                           AstNode* gvar, int elem) {
     AstNode* e = *slot;
     int bits = 64, sg = 1, is_int, r, line, col;
     long long v;
     VTy lit;
     AstNode* num;
     char nb[32];
+    // `element N`, as a local array says it (0.45.51; before, the error of an element of a global array
+    // did not say which one).
+    char ctx[32];
+    ctx[0] = 0;
+    if (elem >= 0) snprintf(ctx, sizeof ctx, "element %d", elem);
     if (!e) return 0;
     {
         AstNode* s = expr_start(e);
@@ -31704,14 +31740,14 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         // global [u64; N] was `expected u64, found integer literal -1`).
         lit = ty_number(e);
         if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit))
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", e);
+            diag_lit_range(line, col, ctx, ty_from_spelled(NULL, tname), lit, "integer literal", e);
         return 0;
     }
     if (e->type == AST_UNARY && numeral_ty(e, &lit) && !(e->children[0]->flags & AF_FOLDED)) {
         // -5: the same rule as a literal, so `-1` is refused for u64 as in a local let.
         v = lit.litv;
         if (is_int && !lit_value_fits(bits, sg, lit)) {
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", e);
+            diag_lit_range(line, col, ctx, ty_from_spelled(NULL, tname), lit, "integer literal", e);
             return 1;
         }
     } else {
@@ -31730,14 +31766,18 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
             else if (bits < 64 && !lit_fits(bits, sg, v)) {
                 // On the operator, as in a local and at -O2, where the parser folded it (0.45.47; before,
                 // -O0 put it on the first literal of the expression).
-                diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, NULL,
+                diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, ctx,
                                ty_from_spelled(NULL, tname), ty_lit(v), "constant value", e);
                 return 1;
-            } else if (cast && cb > bits) {
-                // A cast to a wider integer is that type, as in a local let, even when its value fits
-                // (0.45.50; before, `let G: u8 = 5 as u16;` compiled and the local was refused).
-                diag_int_wider(e, NULL, ty_from_spelled(NULL, tname), ty_from_spelled(NULL, e->value));
-                return 1;
+            } else if (!cast || cb > bits) {
+                // An expression of a wider integer is that type, as in a local let, even when its value
+                // fits: a cast (0.45.50; before, `let G: u8 = 5 as u16;` compiled and the local was
+                // refused) and an operation on one, `(5 as u16) + 1` (0.45.51).
+                VTy src = expr_ty(cg, e);
+                if (src.kind == VK_INT && !src.lit && src.bits > bits) {
+                    diag_int_wider(e, ctx, ty_from_spelled(NULL, tname), src);
+                    return 1;
+                }
             }
         }
     }
@@ -31752,7 +31792,7 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
 
 // The initializer of one global let. Returns 1 when it was rewritten or refused, so the
 // literal range check of check_types (which does not know a u64 above 2^63) is skipped.
-static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
+static int fold_global_init(Codegen* cg, AstNode* gvar, int is_array, int is_slice) {
     AstNode* init = gvar->children[0];
     char what[200];
     int is_ptr = gvar->is_pointer & 1;
@@ -31769,13 +31809,13 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
             char ew[240];
             snprintf(ew, sizeof ew, "element %d of the initializer of global '%s'", j,
                      gvar->name ? gvar->name : "?");
-            done |= fold_init_value(&init->children[j], ew, tn, gvar->is_pointer, gvar);
+            done |= fold_init_value(cg, &init->children[j], ew, tn, gvar->is_pointer, gvar, j);
         }
         return done;
     }
     if (init->type == AST_STRING) return 0;   // a pointer to the bytes, placed by the caller
     snprintf(what, sizeof what, "the initializer of global '%s'", gvar->name ? gvar->name : "?");
-    return fold_init_value(&gvar->children[0], what, tn, gvar->is_pointer, gvar);
+    return fold_init_value(cg, &gvar->children[0], what, tn, gvar->is_pointer, gvar, -1);
 }
 
 void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* types) {
@@ -31823,7 +31863,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
                 if (gvar->file) focus_file(gvar->file);
                 // const_eval finds a type of the global's module as the parser does.
                 g_cur_mod = g_file_mod = gvar->mod;
-                init_folded = fold_global_init(gvar, is_array, is_slice);
+                init_folded = fold_global_init(&cg, gvar, is_array, is_slice);
                 g_cur_mod = saved_mod;
                 g_file_mod = saved_file_mod;
                 // A string into a non-pointer slot: check_types says so; one error is enough.
@@ -32968,13 +33008,16 @@ static int b16_check_map(const char* map_path) {
 }
 
 int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz);
+static long flat_map_write(const char* src, const char* bin_path, const char* map_path, char* err, size_t errsz);
 static int g_verbose;
 
 // A plain --flat image of 64-bit code from compiler/native/asm.c, the bytes nasm -f bin writes
 // (0.45.50): 0 when it wrote output.bin in the work directory. What the built-in assembler does not
 // take (bits 16 or 32, a section at an address, an address that does not fit its field, an
 // instruction it does not encode) is left to nasm with no message; -v says which one assembled it.
-static int flat_native(void) {
+// mapped: also output.map, what nasm's [map all] says of the sections and labels (0.45.51), for
+// --sizes, --elf, --axe1, --axe2 and --pe-efi.
+static int flat_native(int mapped) {
     char p[WORK_PATH_MAX + 64], err[256] = "";
     uint8_t* img = NULL;
     size_t n = 0, got;
@@ -32989,6 +33032,19 @@ static int flat_native(void) {
     got = fread(text, 1, (size_t)len, f);
     fclose(f);
     text[got] = 0;
+    if (mapped && got == (size_t)len) {
+        char bp[WORK_PATH_MAX + 64], mp[WORK_PATH_MAX + 64];
+        work_path(bp, sizeof bp, "output.bin");
+        work_path(mp, sizeof mp, "output.map");
+        long sz = flat_map_write(text, bp, mp, err, sizeof err);
+        free(text);
+        if (sz < 0) {
+            if (g_verbose) fprintf(stderr, "  the built-in assembler does not take this image (%s); nasm assembles it\n", err);
+            return -1;
+        }
+        if (g_verbose) fprintf(stderr, "  assembled by the built-in assembler (%ld bytes)\n", sz);
+        return 0;
+    }
     if (got != (size_t)len || asm_assemble_flat(text, &img, &n, err, sizeof err) != 0) {
         if (g_verbose) fprintf(stderr, "  the built-in assembler does not take this image (%s); nasm assembles it\n", err);
         free(text);
@@ -33015,7 +33071,7 @@ static int flat_native(void) {
 static int flat_assemble_plain(void) {
     char p[WORK_PATH_MAX + 64];
     FILE* f;
-    if (!g_b16_n && !g_boot && !g_nasm && flat_native() == 0) return 0;
+    if (!g_b16_n && !g_boot && !g_nasm && flat_native(0) == 0) return 0;
     if (!g_b16_n) return run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
     work_path(p, sizeof p, WORK_ASM);
     f = fopen(p, "a");
@@ -33035,9 +33091,15 @@ static int flat_assemble_plain(void) {
 // nasm -f bin of the work directory's output.asm with a map of its sections and symbols. The [map]
 // line goes at the end, so nasm's line numbers are those of the assembly. The image and the map stay
 // in the work directory; their paths go to raw_path and map_path. 0 when nasm failed, or when bits 16
-// code names a label above 0xFFFF (b16_check_map).
+// code names a label above 0xFFFF (b16_check_map). The built-in assembler writes both first when it
+// takes the image (0.45.51), unless --nasm.
 static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
     char asm_path[WORK_PATH_MAX + 64];
+    if (!g_b16_n && !g_nasm && flat_native(1) == 0) {
+        work_path(map_path, n, "output.map");
+        work_path(raw_path, n, "output.bin");
+        return 1;
+    }
     work_path(asm_path, sizeof asm_path, WORK_ASM);
     FILE* f = fopen(asm_path, "a");
     if (!f) {
@@ -33766,6 +33828,58 @@ done:
 #include "../native/elf.c"
 #undef emit
 #undef parse_expr
+
+// flat_native's image and map: the image at bin_path, and at map_path the parts of nasm's [map all]
+// that flat_parse_map reads (the origin, the summary of the sections, the labels of each section), in
+// nasm's layout. The size of the image, or -1 with the reason in err (nothing written).
+static long flat_map_write(const char* src, const char* bin_path, const char* map_path, char* err, size_t errsz) {
+    static const char* names[ASM_NSEC] = { ".text", ".data", ".bss", ".rodata" };
+    static const int order[] = { ASM_SEC_TEXT, ASM_SEC_DATA, ASM_SEC_BSS };
+    AsmFlatMap m;
+    uint8_t* img = NULL;
+    size_t n = 0;
+    FILE* f;
+    if (asm_assemble_flat_map(src, &img, &n, &m, err, errsz) != 0) return -1;
+    int ok = (f = fopen(bin_path, "wb")) != NULL;
+    if (ok) {
+        ok = n == 0 || fwrite(img, 1, n, f) == n;
+        if (fclose(f) != 0) ok = 0;
+    }
+    free(img);
+    if (ok && (f = fopen(map_path, "w")) != NULL) {
+        fprintf(f, "\n- NASM Map file ---------------------------------------------------------------\n\n");
+        fprintf(f, "-- Program origin -------------------------------------------------------------\n\n");
+        fprintf(f, "%08llX\n\n", (unsigned long long)m.org);
+        fprintf(f, "-- Sections (summary) ---------------------------------------------------------\n\n");
+        fprintf(f, "Vstart            Start             Stop              Length    Class     Name\n");
+        for (int i = 0; i < 3; i++) {
+            int k = order[i];
+            if (!m.present[k]) continue;
+            fprintf(f, "%16llX  %16llX  %16llX  %08llX  %-8s  %s\n", (unsigned long long)m.addr[k],
+                    (unsigned long long)m.addr[k], (unsigned long long)(m.addr[k] + m.size[k]),
+                    (unsigned long long)m.size[k], k == ASM_SEC_BSS ? "nobits" : "progbits", names[k]);
+        }
+        fprintf(f, "\n-- Symbols --------------------------------------------------------------------\n\n");
+        for (int i = 0; i < 3; i++) {
+            int k = order[i];
+            if (!m.present[k]) continue;
+            fprintf(f, "---- Section %s ------------------------------------------------------------\n\n", names[k]);
+            fprintf(f, "Real              Virtual           Name\n");
+            for (size_t j = 0; j < m.nsym; j++)
+                if (m.sym[j].sec == k)
+                    fprintf(f, "%16llX  %16llX  %s\n", (unsigned long long)m.sym[j].addr,
+                            (unsigned long long)m.sym[j].addr, m.sym[j].name);
+            fprintf(f, "\n");
+        }
+        if (fclose(f) != 0) ok = 0;
+    } else ok = 0;
+    asm_flat_map_free(&m);
+    if (!ok) {
+        snprintf(err, errsz, "cannot write the image or its map");
+        return -1;
+    }
+    return (long)n;
+}
 
 // Writes `n` bytes of `buf` to `path`. Returns 0 on success.
 static int write_whole_file(const char* path, const char* buf, size_t n) {

@@ -1,0 +1,22 @@
+// The initializer of a global has the type a local let gives it (0.45.51): an operation on a wider
+// integer is that type, as the cast alone is (tests/errors/global_cast_wider.lap), even when its value
+// fits. Up to 0.45.50 `let G: u8 = (5 as u16) + 1;` compiled while the same local let was refused with
+// `expected u8, found u16`, and so did a shift, a mask and sizeof (an i64) into a u32. An element of a
+// global array says which one, as a local array does. The fix each message writes compiles.
+const K = 5;
+struct S { a: u8, b: u32 }
+
+let A: u8 = (5 as u16) + 1;
+let B: u8 = 1 + (K as u16);
+let C: u16 = (5 as u32) >> 1;
+let D: i32 = (5 as i64) & 3;
+let E: u32 = sizeof(S);
+let F: [u8; 3] = [1, (5 as u16) * 2, 300];
+let OK1: u8 = ((5 as u16) + 1) as u8;
+let OK2: u32 = sizeof(S) as u32;
+let OK3: u16 = (5 as u8) + 1;
+let OK4: u8 = K + 1;
+
+fn main() -> i64 {
+    return A as i64;
+}
