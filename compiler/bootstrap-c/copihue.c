@@ -2316,10 +2316,11 @@ static int g_array_refused;
 // The type refusals of the declaration being read (a statement, an item, a field
 // of a struct): the same refused type written twice in it (`let p: *[i64; 3] =
 // &a as *[i64; 3];`) is one error, at the first (0.45.11). Two declarations
-// still give one each.
-#define MAX_REFUSALS 32
-static char* g_refusals[MAX_REFUSALS];
+// still give one each. They grow with the declaration (0.45.53; before, 32: the 33rd refused type of a
+// statement written twice was two errors).
+static char** g_refusals = NULL;
 static int g_nrefusals = 0;
+static int g_refusals_cap = 0;
 static int g_refusal_base = 0;
 
 static int refusal_scope(void) {
@@ -2341,7 +2342,11 @@ static void diag_refusal(int line, int col, const char* fmt, ...) {
     va_end(ap);
     for (int i = g_refusal_base; i < g_nrefusals; i++)
         if (!strcmp(g_refusals[i], msg)) return;
-    if (g_nrefusals < MAX_REFUSALS) g_refusals[g_nrefusals++] = strdup(msg);
+    if (g_nrefusals == g_refusals_cap) {
+        g_refusals_cap = g_refusals_cap ? g_refusals_cap * 2 : 32;
+        g_refusals = grow_or_die(g_refusals, (size_t)g_refusals_cap, sizeof *g_refusals);
+    }
+    g_refusals[g_nrefusals++] = strdup(msg);
     diag_error(line, col, "%s", msg);
 }
 
