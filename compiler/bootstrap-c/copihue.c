@@ -19,7 +19,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.44"
+#define LANG_VERSION  "0.45.45"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -7765,7 +7765,7 @@ typedef struct {
     int lit;          // 1: an integer literal, litv; 2: one written as 2^63 or more (AF_WIDE_LIT)
     int addr_int;
     int own;          // 1: this pointer value is `own *T` (a local, or a call that returns one)
-    int hex;          // the literal was written in hex (AF_HEX_LIT): lit_spelling writes it so
+    int hex;          // the literal was written in hex (AF_HEX_LIT): lit_source_spelling writes it so
     long long litv;
     char disp[160];
 } VTy;
