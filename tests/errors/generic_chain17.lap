@@ -1,0 +1,27 @@
+// Copies of generic structs made one inside another (0.45.51): A1<i64> has a field A2<i64>, which has
+// a field A3<i64>, and so on to A17. A copy is made while the one that holds it is being made; 16 can
+// be under way at once (a chain of 15 compiles), and the error says so. Up to 0.45.50 it was the same
+// `too many monomorphized copies` as the limit on the number of copies, with no word of which one.
+struct A1<T> { pad: u8, v: A2<T> }
+struct A2<T> { pad: u8, v: A3<T> }
+struct A3<T> { pad: u8, v: A4<T> }
+struct A4<T> { pad: u8, v: A5<T> }
+struct A5<T> { pad: u8, v: A6<T> }
+struct A6<T> { pad: u8, v: A7<T> }
+struct A7<T> { pad: u8, v: A8<T> }
+struct A8<T> { pad: u8, v: A9<T> }
+struct A9<T> { pad: u8, v: A10<T> }
+struct A10<T> { pad: u8, v: A11<T> }
+struct A11<T> { pad: u8, v: A12<T> }
+struct A12<T> { pad: u8, v: A13<T> }
+struct A13<T> { pad: u8, v: A14<T> }
+struct A14<T> { pad: u8, v: A15<T> }
+struct A15<T> { pad: u8, v: A16<T> }
+struct A16<T> { pad: u8, v: A17<T> }
+struct A17<T> { pad: u8, v: T }
+
+fn main() -> i64 {
+    let a: A1<i64>;
+    a.pad = 1;
+    return a.pad as i64;
+}

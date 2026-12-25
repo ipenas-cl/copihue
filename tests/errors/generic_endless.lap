@@ -1,0 +1,14 @@
+// A generic that does not end (0.45.51): each copy of f calls two new ones, f<*T> and f<Box<T>>, so the
+// copies double at each level. Each kind of copy (struct, enum, function) goes to 4096; the next one is
+// one error that says it is past that limit and why. Up to 0.45.50 the limit was 64 of each kind, and
+// the error did not say how many (tests/lang/generic_many.lap makes more than 64 of each).
+struct Box<T> { v: T }
+
+fn f<T>(x: i64) -> i64 {
+    if (x == 0) { return 0; }
+    return f<*T>(x - 1) + f<Box<T>>(x - 1);
+}
+
+fn main() -> i64 {
+    return f<i64>(3);
+}

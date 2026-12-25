@@ -10536,21 +10536,37 @@ static void gen_sret_call(Codegen* cg, AstNode* n, AstNode* fn) {
 /* One copy per used combination. The template stays in the AST and is not
  * codegen'd. A type parameter is an ident in the mangled form; substitution
  * walks that grammar, it does not search the text. `mut` is not part of the
- * symbol. `*volatile` is. */
-#define MAX_MONO 64
-static AstNode* g_pending[MAX_MONO];
+ * symbol. `*volatile` is.
+ * The copies of each kind (struct, enum, function) go to MAX_MONO, a guard for a generic that makes
+ * a new type at each step and so would not end (f<T> calling f<*T> and f<Box<T>>); the tables grow
+ * with the program (0.45.51; before, 64 of each, so a type nested 64 deep left no room for one more
+ * copy, and the error did not say how many). */
+#define MAX_MONO 4096
+// The copies being made at once, one inside another (a field of a generic struct is a copy of the next).
+#define MAX_ENS 16
+static AstNode** g_pending = NULL;
 static int g_npending = 0;
+static int g_pending_cap = 0;
 static int g_made_struct = 0;
 static int g_made_enum = 0;
 static int g_made_fn = 0;
 static char* g_enum_bad[16];
 static int g_nenum_bad = 0;
 static int g_mono_capped = 0;
-static char* g_ens_name[16];
-static const char* g_ens_mod[16];
+static char* g_ens_name[MAX_ENS];
+static const char* g_ens_mod[MAX_ENS];
 static int g_nens = 0;
-static const char* g_mono_extern[MAX_MONO];
+static const char** g_mono_extern = NULL;
 static int g_nextern = 0;
+static int g_extern_cap = 0;
+
+static void pending_add(AstNode* inst) {
+    if (g_npending == g_pending_cap) {
+        g_pending_cap = g_pending_cap ? g_pending_cap * 2 : 64;
+        g_pending = grow_or_die(g_pending, (size_t)g_pending_cap, sizeof *g_pending);
+    }
+    g_pending[g_npending++] = inst;
+}
 
 static void ast_insert(AstNode* p, int at, AstNode* c);
 static int struct_measure(AstNode* def, AstNode* at, const char* via);
@@ -10746,11 +10762,18 @@ static void mono_focus(const char* file) {
     if (file) focus_file(file);
 }
 
-static void mono_cap(const char* file, int line, int col) {
+// what: "struct", "enum", "function"; NULL for the copies made one inside another (g_nens).
+static void mono_cap(const char* file, int line, int col, const char* what) {
     if (g_mono_capped) return;
     g_mono_capped = 1;
     mono_focus(file);
-    diag_error(line, col, "too many monomorphized copies");
+    if (what)
+        diag_error(line, col, "too many monomorphized copies: this would be %s copy %d, past the limit of %d "
+                   "(a generic that makes a new type at each step, such as f<T> calling f<*T>, does not end)",
+                   what, MAX_MONO + 1, MAX_MONO);
+    else
+        diag_error(line, col, "too many monomorphized copies: this copy needs more than %d copies of generic "
+                   "structs made one inside another (a field of one is the next)", MAX_ENS);
 }
 
 static int ens_now(const char* src, const char* mod) {
@@ -11040,13 +11063,13 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
         free(src);
         return 0;
     }
-    if (g_nens >= 16) {
-        mono_cap(file, line, col);
+    if (g_nens >= MAX_ENS) {
+        mono_cap(file, line, col, NULL);
         free(src);
         return 0;
     }
     if (g_made_struct >= MAX_MONO) {
-        mono_cap(file, line, col);
+        mono_cap(file, line, col, "struct");
         free(src);
         return 0;
     }
@@ -11092,10 +11115,8 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
     if (tt) {
         if (prog) ast_add(prog, inst);
         struct_measure(inst, NULL, NULL);
-    } else if (g_npending < MAX_MONO) {
-        g_pending[g_npending++] = inst;
     } else {
-        mono_cap(file, line, col);
+        pending_add(inst);
     }
     g_nens--;
     free(g_ens_name[g_nens]);
@@ -11185,8 +11206,8 @@ static int ensure_enum_app(AstNode* prog, TypeTable* tt, const char* app,
         free(src);
         return 0;
     }
-    if (g_nens >= 16 || g_made_enum >= MAX_MONO) {
-        mono_cap(file, line, col);
+    if (g_nens >= MAX_ENS || g_made_enum >= MAX_MONO) {
+        mono_cap(file, line, col, g_nens >= MAX_ENS ? NULL : "enum");
         free(src);
         return 0;
     }
@@ -11228,10 +11249,8 @@ static int ensure_enum_app(AstNode* prog, TypeTable* tt, const char* app,
     add_one_enum(inst);
     if (tt) {
         if (prog) ast_add(prog, inst);
-    } else if (g_npending < MAX_MONO) {
-        g_pending[g_npending++] = inst;
     } else {
-        mono_cap(file, line, col);
+        pending_add(inst);
     }
     g_nens--;
     free(g_ens_name[g_nens]);
@@ -11580,7 +11599,12 @@ static void emit_extern_sym(Codegen* cg, const char* name) {
     if (!cg || !name || !name[0] || !g_reloc) return;
     for (i = 0; i < g_nextern; i++)
         if (g_mono_extern[i] && !strcmp(g_mono_extern[i], name)) return;
-    if (g_nextern < MAX_MONO) g_mono_extern[g_nextern++] = name;
+    // Every name, so none is declared twice (0.45.51; before, the 65th and later went unrecorded).
+    if (g_nextern == g_extern_cap) {
+        g_extern_cap = g_extern_cap ? g_extern_cap * 2 : 64;
+        g_mono_extern = grow_or_die(g_mono_extern, (size_t)g_extern_cap, sizeof *g_mono_extern);
+    }
+    g_mono_extern[g_nextern++] = name;
     char* line = fmt_alloc("extern %s\n", name);
     n = (int)strlen(line);
     if (!cg->code_buf || cg->code_len == 0) {
@@ -11797,7 +11821,7 @@ static int monomorphize_call(Codegen* cg, AstNode* n) {
     if (!inst) {
         char* disp;
         if (g_made_fn >= MAX_MONO) {
-            mono_cap(n->file, n->line, n->col);
+            mono_cap(n->file, n->line, n->col, "function");
             free(src);
             free_args(args, nargs);
             return mono_fail(n);
