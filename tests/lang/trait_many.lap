@@ -1,0 +1,786 @@
+// More traits and impls than the tables once held (0.45.52): they held 32 traits, 8 methods in a
+// trait and 128 entries of impls, where an impl and each of its methods is one entry, so 64 impls of
+// one method (each impl past them was one more `too many impls`). Here: 200 impls of one trait, 40
+// traits for one struct, and a trait of 12 methods; every method is called.
+
+trait Val { fn val(a: Self) -> i64 }
+
+struct S0 { x: i64 }
+impl Val for S0 { fn val(a: Self) -> i64 { return a.x + 0; } }
+struct S1 { x: i64 }
+impl Val for S1 { fn val(a: Self) -> i64 { return a.x + 1; } }
+struct S2 { x: i64 }
+impl Val for S2 { fn val(a: Self) -> i64 { return a.x + 2; } }
+struct S3 { x: i64 }
+impl Val for S3 { fn val(a: Self) -> i64 { return a.x + 3; } }
+struct S4 { x: i64 }
+impl Val for S4 { fn val(a: Self) -> i64 { return a.x + 4; } }
+struct S5 { x: i64 }
+impl Val for S5 { fn val(a: Self) -> i64 { return a.x + 5; } }
+struct S6 { x: i64 }
+impl Val for S6 { fn val(a: Self) -> i64 { return a.x + 6; } }
+struct S7 { x: i64 }
+impl Val for S7 { fn val(a: Self) -> i64 { return a.x + 7; } }
+struct S8 { x: i64 }
+impl Val for S8 { fn val(a: Self) -> i64 { return a.x + 8; } }
+struct S9 { x: i64 }
+impl Val for S9 { fn val(a: Self) -> i64 { return a.x + 9; } }
+struct S10 { x: i64 }
+impl Val for S10 { fn val(a: Self) -> i64 { return a.x + 10; } }
+struct S11 { x: i64 }
+impl Val for S11 { fn val(a: Self) -> i64 { return a.x + 11; } }
+struct S12 { x: i64 }
+impl Val for S12 { fn val(a: Self) -> i64 { return a.x + 12; } }
+struct S13 { x: i64 }
+impl Val for S13 { fn val(a: Self) -> i64 { return a.x + 13; } }
+struct S14 { x: i64 }
+impl Val for S14 { fn val(a: Self) -> i64 { return a.x + 14; } }
+struct S15 { x: i64 }
+impl Val for S15 { fn val(a: Self) -> i64 { return a.x + 15; } }
+struct S16 { x: i64 }
+impl Val for S16 { fn val(a: Self) -> i64 { return a.x + 16; } }
+struct S17 { x: i64 }
+impl Val for S17 { fn val(a: Self) -> i64 { return a.x + 17; } }
+struct S18 { x: i64 }
+impl Val for S18 { fn val(a: Self) -> i64 { return a.x + 18; } }
+struct S19 { x: i64 }
+impl Val for S19 { fn val(a: Self) -> i64 { return a.x + 19; } }
+struct S20 { x: i64 }
+impl Val for S20 { fn val(a: Self) -> i64 { return a.x + 20; } }
+struct S21 { x: i64 }
+impl Val for S21 { fn val(a: Self) -> i64 { return a.x + 21; } }
+struct S22 { x: i64 }
+impl Val for S22 { fn val(a: Self) -> i64 { return a.x + 22; } }
+struct S23 { x: i64 }
+impl Val for S23 { fn val(a: Self) -> i64 { return a.x + 23; } }
+struct S24 { x: i64 }
+impl Val for S24 { fn val(a: Self) -> i64 { return a.x + 24; } }
+struct S25 { x: i64 }
+impl Val for S25 { fn val(a: Self) -> i64 { return a.x + 25; } }
+struct S26 { x: i64 }
+impl Val for S26 { fn val(a: Self) -> i64 { return a.x + 26; } }
+struct S27 { x: i64 }
+impl Val for S27 { fn val(a: Self) -> i64 { return a.x + 27; } }
+struct S28 { x: i64 }
+impl Val for S28 { fn val(a: Self) -> i64 { return a.x + 28; } }
+struct S29 { x: i64 }
+impl Val for S29 { fn val(a: Self) -> i64 { return a.x + 29; } }
+struct S30 { x: i64 }
+impl Val for S30 { fn val(a: Self) -> i64 { return a.x + 30; } }
+struct S31 { x: i64 }
+impl Val for S31 { fn val(a: Self) -> i64 { return a.x + 31; } }
+struct S32 { x: i64 }
+impl Val for S32 { fn val(a: Self) -> i64 { return a.x + 32; } }
+struct S33 { x: i64 }
+impl Val for S33 { fn val(a: Self) -> i64 { return a.x + 33; } }
+struct S34 { x: i64 }
+impl Val for S34 { fn val(a: Self) -> i64 { return a.x + 34; } }
+struct S35 { x: i64 }
+impl Val for S35 { fn val(a: Self) -> i64 { return a.x + 35; } }
+struct S36 { x: i64 }
+impl Val for S36 { fn val(a: Self) -> i64 { return a.x + 36; } }
+struct S37 { x: i64 }
+impl Val for S37 { fn val(a: Self) -> i64 { return a.x + 37; } }
+struct S38 { x: i64 }
+impl Val for S38 { fn val(a: Self) -> i64 { return a.x + 38; } }
+struct S39 { x: i64 }
+impl Val for S39 { fn val(a: Self) -> i64 { return a.x + 39; } }
+struct S40 { x: i64 }
+impl Val for S40 { fn val(a: Self) -> i64 { return a.x + 40; } }
+struct S41 { x: i64 }
+impl Val for S41 { fn val(a: Self) -> i64 { return a.x + 41; } }
+struct S42 { x: i64 }
+impl Val for S42 { fn val(a: Self) -> i64 { return a.x + 42; } }
+struct S43 { x: i64 }
+impl Val for S43 { fn val(a: Self) -> i64 { return a.x + 43; } }
+struct S44 { x: i64 }
+impl Val for S44 { fn val(a: Self) -> i64 { return a.x + 44; } }
+struct S45 { x: i64 }
+impl Val for S45 { fn val(a: Self) -> i64 { return a.x + 45; } }
+struct S46 { x: i64 }
+impl Val for S46 { fn val(a: Self) -> i64 { return a.x + 46; } }
+struct S47 { x: i64 }
+impl Val for S47 { fn val(a: Self) -> i64 { return a.x + 47; } }
+struct S48 { x: i64 }
+impl Val for S48 { fn val(a: Self) -> i64 { return a.x + 48; } }
+struct S49 { x: i64 }
+impl Val for S49 { fn val(a: Self) -> i64 { return a.x + 49; } }
+struct S50 { x: i64 }
+impl Val for S50 { fn val(a: Self) -> i64 { return a.x + 50; } }
+struct S51 { x: i64 }
+impl Val for S51 { fn val(a: Self) -> i64 { return a.x + 51; } }
+struct S52 { x: i64 }
+impl Val for S52 { fn val(a: Self) -> i64 { return a.x + 52; } }
+struct S53 { x: i64 }
+impl Val for S53 { fn val(a: Self) -> i64 { return a.x + 53; } }
+struct S54 { x: i64 }
+impl Val for S54 { fn val(a: Self) -> i64 { return a.x + 54; } }
+struct S55 { x: i64 }
+impl Val for S55 { fn val(a: Self) -> i64 { return a.x + 55; } }
+struct S56 { x: i64 }
+impl Val for S56 { fn val(a: Self) -> i64 { return a.x + 56; } }
+struct S57 { x: i64 }
+impl Val for S57 { fn val(a: Self) -> i64 { return a.x + 57; } }
+struct S58 { x: i64 }
+impl Val for S58 { fn val(a: Self) -> i64 { return a.x + 58; } }
+struct S59 { x: i64 }
+impl Val for S59 { fn val(a: Self) -> i64 { return a.x + 59; } }
+struct S60 { x: i64 }
+impl Val for S60 { fn val(a: Self) -> i64 { return a.x + 60; } }
+struct S61 { x: i64 }
+impl Val for S61 { fn val(a: Self) -> i64 { return a.x + 61; } }
+struct S62 { x: i64 }
+impl Val for S62 { fn val(a: Self) -> i64 { return a.x + 62; } }
+struct S63 { x: i64 }
+impl Val for S63 { fn val(a: Self) -> i64 { return a.x + 63; } }
+struct S64 { x: i64 }
+impl Val for S64 { fn val(a: Self) -> i64 { return a.x + 64; } }
+struct S65 { x: i64 }
+impl Val for S65 { fn val(a: Self) -> i64 { return a.x + 65; } }
+struct S66 { x: i64 }
+impl Val for S66 { fn val(a: Self) -> i64 { return a.x + 66; } }
+struct S67 { x: i64 }
+impl Val for S67 { fn val(a: Self) -> i64 { return a.x + 67; } }
+struct S68 { x: i64 }
+impl Val for S68 { fn val(a: Self) -> i64 { return a.x + 68; } }
+struct S69 { x: i64 }
+impl Val for S69 { fn val(a: Self) -> i64 { return a.x + 69; } }
+struct S70 { x: i64 }
+impl Val for S70 { fn val(a: Self) -> i64 { return a.x + 70; } }
+struct S71 { x: i64 }
+impl Val for S71 { fn val(a: Self) -> i64 { return a.x + 71; } }
+struct S72 { x: i64 }
+impl Val for S72 { fn val(a: Self) -> i64 { return a.x + 72; } }
+struct S73 { x: i64 }
+impl Val for S73 { fn val(a: Self) -> i64 { return a.x + 73; } }
+struct S74 { x: i64 }
+impl Val for S74 { fn val(a: Self) -> i64 { return a.x + 74; } }
+struct S75 { x: i64 }
+impl Val for S75 { fn val(a: Self) -> i64 { return a.x + 75; } }
+struct S76 { x: i64 }
+impl Val for S76 { fn val(a: Self) -> i64 { return a.x + 76; } }
+struct S77 { x: i64 }
+impl Val for S77 { fn val(a: Self) -> i64 { return a.x + 77; } }
+struct S78 { x: i64 }
+impl Val for S78 { fn val(a: Self) -> i64 { return a.x + 78; } }
+struct S79 { x: i64 }
+impl Val for S79 { fn val(a: Self) -> i64 { return a.x + 79; } }
+struct S80 { x: i64 }
+impl Val for S80 { fn val(a: Self) -> i64 { return a.x + 80; } }
+struct S81 { x: i64 }
+impl Val for S81 { fn val(a: Self) -> i64 { return a.x + 81; } }
+struct S82 { x: i64 }
+impl Val for S82 { fn val(a: Self) -> i64 { return a.x + 82; } }
+struct S83 { x: i64 }
+impl Val for S83 { fn val(a: Self) -> i64 { return a.x + 83; } }
+struct S84 { x: i64 }
+impl Val for S84 { fn val(a: Self) -> i64 { return a.x + 84; } }
+struct S85 { x: i64 }
+impl Val for S85 { fn val(a: Self) -> i64 { return a.x + 85; } }
+struct S86 { x: i64 }
+impl Val for S86 { fn val(a: Self) -> i64 { return a.x + 86; } }
+struct S87 { x: i64 }
+impl Val for S87 { fn val(a: Self) -> i64 { return a.x + 87; } }
+struct S88 { x: i64 }
+impl Val for S88 { fn val(a: Self) -> i64 { return a.x + 88; } }
+struct S89 { x: i64 }
+impl Val for S89 { fn val(a: Self) -> i64 { return a.x + 89; } }
+struct S90 { x: i64 }
+impl Val for S90 { fn val(a: Self) -> i64 { return a.x + 90; } }
+struct S91 { x: i64 }
+impl Val for S91 { fn val(a: Self) -> i64 { return a.x + 91; } }
+struct S92 { x: i64 }
+impl Val for S92 { fn val(a: Self) -> i64 { return a.x + 92; } }
+struct S93 { x: i64 }
+impl Val for S93 { fn val(a: Self) -> i64 { return a.x + 93; } }
+struct S94 { x: i64 }
+impl Val for S94 { fn val(a: Self) -> i64 { return a.x + 94; } }
+struct S95 { x: i64 }
+impl Val for S95 { fn val(a: Self) -> i64 { return a.x + 95; } }
+struct S96 { x: i64 }
+impl Val for S96 { fn val(a: Self) -> i64 { return a.x + 96; } }
+struct S97 { x: i64 }
+impl Val for S97 { fn val(a: Self) -> i64 { return a.x + 97; } }
+struct S98 { x: i64 }
+impl Val for S98 { fn val(a: Self) -> i64 { return a.x + 98; } }
+struct S99 { x: i64 }
+impl Val for S99 { fn val(a: Self) -> i64 { return a.x + 99; } }
+struct S100 { x: i64 }
+impl Val for S100 { fn val(a: Self) -> i64 { return a.x + 100; } }
+struct S101 { x: i64 }
+impl Val for S101 { fn val(a: Self) -> i64 { return a.x + 101; } }
+struct S102 { x: i64 }
+impl Val for S102 { fn val(a: Self) -> i64 { return a.x + 102; } }
+struct S103 { x: i64 }
+impl Val for S103 { fn val(a: Self) -> i64 { return a.x + 103; } }
+struct S104 { x: i64 }
+impl Val for S104 { fn val(a: Self) -> i64 { return a.x + 104; } }
+struct S105 { x: i64 }
+impl Val for S105 { fn val(a: Self) -> i64 { return a.x + 105; } }
+struct S106 { x: i64 }
+impl Val for S106 { fn val(a: Self) -> i64 { return a.x + 106; } }
+struct S107 { x: i64 }
+impl Val for S107 { fn val(a: Self) -> i64 { return a.x + 107; } }
+struct S108 { x: i64 }
+impl Val for S108 { fn val(a: Self) -> i64 { return a.x + 108; } }
+struct S109 { x: i64 }
+impl Val for S109 { fn val(a: Self) -> i64 { return a.x + 109; } }
+struct S110 { x: i64 }
+impl Val for S110 { fn val(a: Self) -> i64 { return a.x + 110; } }
+struct S111 { x: i64 }
+impl Val for S111 { fn val(a: Self) -> i64 { return a.x + 111; } }
+struct S112 { x: i64 }
+impl Val for S112 { fn val(a: Self) -> i64 { return a.x + 112; } }
+struct S113 { x: i64 }
+impl Val for S113 { fn val(a: Self) -> i64 { return a.x + 113; } }
+struct S114 { x: i64 }
+impl Val for S114 { fn val(a: Self) -> i64 { return a.x + 114; } }
+struct S115 { x: i64 }
+impl Val for S115 { fn val(a: Self) -> i64 { return a.x + 115; } }
+struct S116 { x: i64 }
+impl Val for S116 { fn val(a: Self) -> i64 { return a.x + 116; } }
+struct S117 { x: i64 }
+impl Val for S117 { fn val(a: Self) -> i64 { return a.x + 117; } }
+struct S118 { x: i64 }
+impl Val for S118 { fn val(a: Self) -> i64 { return a.x + 118; } }
+struct S119 { x: i64 }
+impl Val for S119 { fn val(a: Self) -> i64 { return a.x + 119; } }
+struct S120 { x: i64 }
+impl Val for S120 { fn val(a: Self) -> i64 { return a.x + 120; } }
+struct S121 { x: i64 }
+impl Val for S121 { fn val(a: Self) -> i64 { return a.x + 121; } }
+struct S122 { x: i64 }
+impl Val for S122 { fn val(a: Self) -> i64 { return a.x + 122; } }
+struct S123 { x: i64 }
+impl Val for S123 { fn val(a: Self) -> i64 { return a.x + 123; } }
+struct S124 { x: i64 }
+impl Val for S124 { fn val(a: Self) -> i64 { return a.x + 124; } }
+struct S125 { x: i64 }
+impl Val for S125 { fn val(a: Self) -> i64 { return a.x + 125; } }
+struct S126 { x: i64 }
+impl Val for S126 { fn val(a: Self) -> i64 { return a.x + 126; } }
+struct S127 { x: i64 }
+impl Val for S127 { fn val(a: Self) -> i64 { return a.x + 127; } }
+struct S128 { x: i64 }
+impl Val for S128 { fn val(a: Self) -> i64 { return a.x + 128; } }
+struct S129 { x: i64 }
+impl Val for S129 { fn val(a: Self) -> i64 { return a.x + 129; } }
+struct S130 { x: i64 }
+impl Val for S130 { fn val(a: Self) -> i64 { return a.x + 130; } }
+struct S131 { x: i64 }
+impl Val for S131 { fn val(a: Self) -> i64 { return a.x + 131; } }
+struct S132 { x: i64 }
+impl Val for S132 { fn val(a: Self) -> i64 { return a.x + 132; } }
+struct S133 { x: i64 }
+impl Val for S133 { fn val(a: Self) -> i64 { return a.x + 133; } }
+struct S134 { x: i64 }
+impl Val for S134 { fn val(a: Self) -> i64 { return a.x + 134; } }
+struct S135 { x: i64 }
+impl Val for S135 { fn val(a: Self) -> i64 { return a.x + 135; } }
+struct S136 { x: i64 }
+impl Val for S136 { fn val(a: Self) -> i64 { return a.x + 136; } }
+struct S137 { x: i64 }
+impl Val for S137 { fn val(a: Self) -> i64 { return a.x + 137; } }
+struct S138 { x: i64 }
+impl Val for S138 { fn val(a: Self) -> i64 { return a.x + 138; } }
+struct S139 { x: i64 }
+impl Val for S139 { fn val(a: Self) -> i64 { return a.x + 139; } }
+struct S140 { x: i64 }
+impl Val for S140 { fn val(a: Self) -> i64 { return a.x + 140; } }
+struct S141 { x: i64 }
+impl Val for S141 { fn val(a: Self) -> i64 { return a.x + 141; } }
+struct S142 { x: i64 }
+impl Val for S142 { fn val(a: Self) -> i64 { return a.x + 142; } }
+struct S143 { x: i64 }
+impl Val for S143 { fn val(a: Self) -> i64 { return a.x + 143; } }
+struct S144 { x: i64 }
+impl Val for S144 { fn val(a: Self) -> i64 { return a.x + 144; } }
+struct S145 { x: i64 }
+impl Val for S145 { fn val(a: Self) -> i64 { return a.x + 145; } }
+struct S146 { x: i64 }
+impl Val for S146 { fn val(a: Self) -> i64 { return a.x + 146; } }
+struct S147 { x: i64 }
+impl Val for S147 { fn val(a: Self) -> i64 { return a.x + 147; } }
+struct S148 { x: i64 }
+impl Val for S148 { fn val(a: Self) -> i64 { return a.x + 148; } }
+struct S149 { x: i64 }
+impl Val for S149 { fn val(a: Self) -> i64 { return a.x + 149; } }
+struct S150 { x: i64 }
+impl Val for S150 { fn val(a: Self) -> i64 { return a.x + 150; } }
+struct S151 { x: i64 }
+impl Val for S151 { fn val(a: Self) -> i64 { return a.x + 151; } }
+struct S152 { x: i64 }
+impl Val for S152 { fn val(a: Self) -> i64 { return a.x + 152; } }
+struct S153 { x: i64 }
+impl Val for S153 { fn val(a: Self) -> i64 { return a.x + 153; } }
+struct S154 { x: i64 }
+impl Val for S154 { fn val(a: Self) -> i64 { return a.x + 154; } }
+struct S155 { x: i64 }
+impl Val for S155 { fn val(a: Self) -> i64 { return a.x + 155; } }
+struct S156 { x: i64 }
+impl Val for S156 { fn val(a: Self) -> i64 { return a.x + 156; } }
+struct S157 { x: i64 }
+impl Val for S157 { fn val(a: Self) -> i64 { return a.x + 157; } }
+struct S158 { x: i64 }
+impl Val for S158 { fn val(a: Self) -> i64 { return a.x + 158; } }
+struct S159 { x: i64 }
+impl Val for S159 { fn val(a: Self) -> i64 { return a.x + 159; } }
+struct S160 { x: i64 }
+impl Val for S160 { fn val(a: Self) -> i64 { return a.x + 160; } }
+struct S161 { x: i64 }
+impl Val for S161 { fn val(a: Self) -> i64 { return a.x + 161; } }
+struct S162 { x: i64 }
+impl Val for S162 { fn val(a: Self) -> i64 { return a.x + 162; } }
+struct S163 { x: i64 }
+impl Val for S163 { fn val(a: Self) -> i64 { return a.x + 163; } }
+struct S164 { x: i64 }
+impl Val for S164 { fn val(a: Self) -> i64 { return a.x + 164; } }
+struct S165 { x: i64 }
+impl Val for S165 { fn val(a: Self) -> i64 { return a.x + 165; } }
+struct S166 { x: i64 }
+impl Val for S166 { fn val(a: Self) -> i64 { return a.x + 166; } }
+struct S167 { x: i64 }
+impl Val for S167 { fn val(a: Self) -> i64 { return a.x + 167; } }
+struct S168 { x: i64 }
+impl Val for S168 { fn val(a: Self) -> i64 { return a.x + 168; } }
+struct S169 { x: i64 }
+impl Val for S169 { fn val(a: Self) -> i64 { return a.x + 169; } }
+struct S170 { x: i64 }
+impl Val for S170 { fn val(a: Self) -> i64 { return a.x + 170; } }
+struct S171 { x: i64 }
+impl Val for S171 { fn val(a: Self) -> i64 { return a.x + 171; } }
+struct S172 { x: i64 }
+impl Val for S172 { fn val(a: Self) -> i64 { return a.x + 172; } }
+struct S173 { x: i64 }
+impl Val for S173 { fn val(a: Self) -> i64 { return a.x + 173; } }
+struct S174 { x: i64 }
+impl Val for S174 { fn val(a: Self) -> i64 { return a.x + 174; } }
+struct S175 { x: i64 }
+impl Val for S175 { fn val(a: Self) -> i64 { return a.x + 175; } }
+struct S176 { x: i64 }
+impl Val for S176 { fn val(a: Self) -> i64 { return a.x + 176; } }
+struct S177 { x: i64 }
+impl Val for S177 { fn val(a: Self) -> i64 { return a.x + 177; } }
+struct S178 { x: i64 }
+impl Val for S178 { fn val(a: Self) -> i64 { return a.x + 178; } }
+struct S179 { x: i64 }
+impl Val for S179 { fn val(a: Self) -> i64 { return a.x + 179; } }
+struct S180 { x: i64 }
+impl Val for S180 { fn val(a: Self) -> i64 { return a.x + 180; } }
+struct S181 { x: i64 }
+impl Val for S181 { fn val(a: Self) -> i64 { return a.x + 181; } }
+struct S182 { x: i64 }
+impl Val for S182 { fn val(a: Self) -> i64 { return a.x + 182; } }
+struct S183 { x: i64 }
+impl Val for S183 { fn val(a: Self) -> i64 { return a.x + 183; } }
+struct S184 { x: i64 }
+impl Val for S184 { fn val(a: Self) -> i64 { return a.x + 184; } }
+struct S185 { x: i64 }
+impl Val for S185 { fn val(a: Self) -> i64 { return a.x + 185; } }
+struct S186 { x: i64 }
+impl Val for S186 { fn val(a: Self) -> i64 { return a.x + 186; } }
+struct S187 { x: i64 }
+impl Val for S187 { fn val(a: Self) -> i64 { return a.x + 187; } }
+struct S188 { x: i64 }
+impl Val for S188 { fn val(a: Self) -> i64 { return a.x + 188; } }
+struct S189 { x: i64 }
+impl Val for S189 { fn val(a: Self) -> i64 { return a.x + 189; } }
+struct S190 { x: i64 }
+impl Val for S190 { fn val(a: Self) -> i64 { return a.x + 190; } }
+struct S191 { x: i64 }
+impl Val for S191 { fn val(a: Self) -> i64 { return a.x + 191; } }
+struct S192 { x: i64 }
+impl Val for S192 { fn val(a: Self) -> i64 { return a.x + 192; } }
+struct S193 { x: i64 }
+impl Val for S193 { fn val(a: Self) -> i64 { return a.x + 193; } }
+struct S194 { x: i64 }
+impl Val for S194 { fn val(a: Self) -> i64 { return a.x + 194; } }
+struct S195 { x: i64 }
+impl Val for S195 { fn val(a: Self) -> i64 { return a.x + 195; } }
+struct S196 { x: i64 }
+impl Val for S196 { fn val(a: Self) -> i64 { return a.x + 196; } }
+struct S197 { x: i64 }
+impl Val for S197 { fn val(a: Self) -> i64 { return a.x + 197; } }
+struct S198 { x: i64 }
+impl Val for S198 { fn val(a: Self) -> i64 { return a.x + 198; } }
+struct S199 { x: i64 }
+impl Val for S199 { fn val(a: Self) -> i64 { return a.x + 199; } }
+
+struct P { x: i64 }
+trait T0 { fn m0(a: Self) -> i64 }
+impl T0 for P { fn m0(a: Self) -> i64 { return a.x * 1; } }
+trait T1 { fn m1(a: Self) -> i64 }
+impl T1 for P { fn m1(a: Self) -> i64 { return a.x * 2; } }
+trait T2 { fn m2(a: Self) -> i64 }
+impl T2 for P { fn m2(a: Self) -> i64 { return a.x * 3; } }
+trait T3 { fn m3(a: Self) -> i64 }
+impl T3 for P { fn m3(a: Self) -> i64 { return a.x * 4; } }
+trait T4 { fn m4(a: Self) -> i64 }
+impl T4 for P { fn m4(a: Self) -> i64 { return a.x * 5; } }
+trait T5 { fn m5(a: Self) -> i64 }
+impl T5 for P { fn m5(a: Self) -> i64 { return a.x * 6; } }
+trait T6 { fn m6(a: Self) -> i64 }
+impl T6 for P { fn m6(a: Self) -> i64 { return a.x * 7; } }
+trait T7 { fn m7(a: Self) -> i64 }
+impl T7 for P { fn m7(a: Self) -> i64 { return a.x * 8; } }
+trait T8 { fn m8(a: Self) -> i64 }
+impl T8 for P { fn m8(a: Self) -> i64 { return a.x * 9; } }
+trait T9 { fn m9(a: Self) -> i64 }
+impl T9 for P { fn m9(a: Self) -> i64 { return a.x * 10; } }
+trait T10 { fn m10(a: Self) -> i64 }
+impl T10 for P { fn m10(a: Self) -> i64 { return a.x * 11; } }
+trait T11 { fn m11(a: Self) -> i64 }
+impl T11 for P { fn m11(a: Self) -> i64 { return a.x * 12; } }
+trait T12 { fn m12(a: Self) -> i64 }
+impl T12 for P { fn m12(a: Self) -> i64 { return a.x * 13; } }
+trait T13 { fn m13(a: Self) -> i64 }
+impl T13 for P { fn m13(a: Self) -> i64 { return a.x * 14; } }
+trait T14 { fn m14(a: Self) -> i64 }
+impl T14 for P { fn m14(a: Self) -> i64 { return a.x * 15; } }
+trait T15 { fn m15(a: Self) -> i64 }
+impl T15 for P { fn m15(a: Self) -> i64 { return a.x * 16; } }
+trait T16 { fn m16(a: Self) -> i64 }
+impl T16 for P { fn m16(a: Self) -> i64 { return a.x * 17; } }
+trait T17 { fn m17(a: Self) -> i64 }
+impl T17 for P { fn m17(a: Self) -> i64 { return a.x * 18; } }
+trait T18 { fn m18(a: Self) -> i64 }
+impl T18 for P { fn m18(a: Self) -> i64 { return a.x * 19; } }
+trait T19 { fn m19(a: Self) -> i64 }
+impl T19 for P { fn m19(a: Self) -> i64 { return a.x * 20; } }
+trait T20 { fn m20(a: Self) -> i64 }
+impl T20 for P { fn m20(a: Self) -> i64 { return a.x * 21; } }
+trait T21 { fn m21(a: Self) -> i64 }
+impl T21 for P { fn m21(a: Self) -> i64 { return a.x * 22; } }
+trait T22 { fn m22(a: Self) -> i64 }
+impl T22 for P { fn m22(a: Self) -> i64 { return a.x * 23; } }
+trait T23 { fn m23(a: Self) -> i64 }
+impl T23 for P { fn m23(a: Self) -> i64 { return a.x * 24; } }
+trait T24 { fn m24(a: Self) -> i64 }
+impl T24 for P { fn m24(a: Self) -> i64 { return a.x * 25; } }
+trait T25 { fn m25(a: Self) -> i64 }
+impl T25 for P { fn m25(a: Self) -> i64 { return a.x * 26; } }
+trait T26 { fn m26(a: Self) -> i64 }
+impl T26 for P { fn m26(a: Self) -> i64 { return a.x * 27; } }
+trait T27 { fn m27(a: Self) -> i64 }
+impl T27 for P { fn m27(a: Self) -> i64 { return a.x * 28; } }
+trait T28 { fn m28(a: Self) -> i64 }
+impl T28 for P { fn m28(a: Self) -> i64 { return a.x * 29; } }
+trait T29 { fn m29(a: Self) -> i64 }
+impl T29 for P { fn m29(a: Self) -> i64 { return a.x * 30; } }
+trait T30 { fn m30(a: Self) -> i64 }
+impl T30 for P { fn m30(a: Self) -> i64 { return a.x * 31; } }
+trait T31 { fn m31(a: Self) -> i64 }
+impl T31 for P { fn m31(a: Self) -> i64 { return a.x * 32; } }
+trait T32 { fn m32(a: Self) -> i64 }
+impl T32 for P { fn m32(a: Self) -> i64 { return a.x * 33; } }
+trait T33 { fn m33(a: Self) -> i64 }
+impl T33 for P { fn m33(a: Self) -> i64 { return a.x * 34; } }
+trait T34 { fn m34(a: Self) -> i64 }
+impl T34 for P { fn m34(a: Self) -> i64 { return a.x * 35; } }
+trait T35 { fn m35(a: Self) -> i64 }
+impl T35 for P { fn m35(a: Self) -> i64 { return a.x * 36; } }
+trait T36 { fn m36(a: Self) -> i64 }
+impl T36 for P { fn m36(a: Self) -> i64 { return a.x * 37; } }
+trait T37 { fn m37(a: Self) -> i64 }
+impl T37 for P { fn m37(a: Self) -> i64 { return a.x * 38; } }
+trait T38 { fn m38(a: Self) -> i64 }
+impl T38 for P { fn m38(a: Self) -> i64 { return a.x * 39; } }
+trait T39 { fn m39(a: Self) -> i64 }
+impl T39 for P { fn m39(a: Self) -> i64 { return a.x * 40; } }
+
+trait Wide {
+    fn w0(a: Self) -> i64
+    fn w1(a: Self) -> i64
+    fn w2(a: Self) -> i64
+    fn w3(a: Self) -> i64
+    fn w4(a: Self) -> i64
+    fn w5(a: Self) -> i64
+    fn w6(a: Self) -> i64
+    fn w7(a: Self) -> i64
+    fn w8(a: Self) -> i64
+    fn w9(a: Self) -> i64
+    fn w10(a: Self) -> i64
+    fn w11(a: Self) -> i64
+}
+struct Q { x: i64 }
+impl Wide for Q {
+    fn w0(a: Self) -> i64 { return a.x + 0; }
+    fn w1(a: Self) -> i64 { return a.x + 1; }
+    fn w2(a: Self) -> i64 { return a.x + 2; }
+    fn w3(a: Self) -> i64 { return a.x + 3; }
+    fn w4(a: Self) -> i64 { return a.x + 4; }
+    fn w5(a: Self) -> i64 { return a.x + 5; }
+    fn w6(a: Self) -> i64 { return a.x + 6; }
+    fn w7(a: Self) -> i64 { return a.x + 7; }
+    fn w8(a: Self) -> i64 { return a.x + 8; }
+    fn w9(a: Self) -> i64 { return a.x + 9; }
+    fn w10(a: Self) -> i64 { return a.x + 10; }
+    fn w11(a: Self) -> i64 { return a.x + 11; }
+}
+
+fn main() -> i64 {
+    let s: i64 = 0;
+    let s0 = S0 { x: 0 }; s = s + s0.val();
+    let s1 = S1 { x: 1 }; s = s + s1.val();
+    let s2 = S2 { x: 2 }; s = s + s2.val();
+    let s3 = S3 { x: 3 }; s = s + s3.val();
+    let s4 = S4 { x: 4 }; s = s + s4.val();
+    let s5 = S5 { x: 5 }; s = s + s5.val();
+    let s6 = S6 { x: 6 }; s = s + s6.val();
+    let s7 = S7 { x: 7 }; s = s + s7.val();
+    let s8 = S8 { x: 8 }; s = s + s8.val();
+    let s9 = S9 { x: 9 }; s = s + s9.val();
+    let s10 = S10 { x: 10 }; s = s + s10.val();
+    let s11 = S11 { x: 11 }; s = s + s11.val();
+    let s12 = S12 { x: 12 }; s = s + s12.val();
+    let s13 = S13 { x: 13 }; s = s + s13.val();
+    let s14 = S14 { x: 14 }; s = s + s14.val();
+    let s15 = S15 { x: 15 }; s = s + s15.val();
+    let s16 = S16 { x: 16 }; s = s + s16.val();
+    let s17 = S17 { x: 17 }; s = s + s17.val();
+    let s18 = S18 { x: 18 }; s = s + s18.val();
+    let s19 = S19 { x: 19 }; s = s + s19.val();
+    let s20 = S20 { x: 20 }; s = s + s20.val();
+    let s21 = S21 { x: 21 }; s = s + s21.val();
+    let s22 = S22 { x: 22 }; s = s + s22.val();
+    let s23 = S23 { x: 23 }; s = s + s23.val();
+    let s24 = S24 { x: 24 }; s = s + s24.val();
+    let s25 = S25 { x: 25 }; s = s + s25.val();
+    let s26 = S26 { x: 26 }; s = s + s26.val();
+    let s27 = S27 { x: 27 }; s = s + s27.val();
+    let s28 = S28 { x: 28 }; s = s + s28.val();
+    let s29 = S29 { x: 29 }; s = s + s29.val();
+    let s30 = S30 { x: 30 }; s = s + s30.val();
+    let s31 = S31 { x: 31 }; s = s + s31.val();
+    let s32 = S32 { x: 32 }; s = s + s32.val();
+    let s33 = S33 { x: 33 }; s = s + s33.val();
+    let s34 = S34 { x: 34 }; s = s + s34.val();
+    let s35 = S35 { x: 35 }; s = s + s35.val();
+    let s36 = S36 { x: 36 }; s = s + s36.val();
+    let s37 = S37 { x: 37 }; s = s + s37.val();
+    let s38 = S38 { x: 38 }; s = s + s38.val();
+    let s39 = S39 { x: 39 }; s = s + s39.val();
+    let s40 = S40 { x: 40 }; s = s + s40.val();
+    let s41 = S41 { x: 41 }; s = s + s41.val();
+    let s42 = S42 { x: 42 }; s = s + s42.val();
+    let s43 = S43 { x: 43 }; s = s + s43.val();
+    let s44 = S44 { x: 44 }; s = s + s44.val();
+    let s45 = S45 { x: 45 }; s = s + s45.val();
+    let s46 = S46 { x: 46 }; s = s + s46.val();
+    let s47 = S47 { x: 47 }; s = s + s47.val();
+    let s48 = S48 { x: 48 }; s = s + s48.val();
+    let s49 = S49 { x: 49 }; s = s + s49.val();
+    let s50 = S50 { x: 50 }; s = s + s50.val();
+    let s51 = S51 { x: 51 }; s = s + s51.val();
+    let s52 = S52 { x: 52 }; s = s + s52.val();
+    let s53 = S53 { x: 53 }; s = s + s53.val();
+    let s54 = S54 { x: 54 }; s = s + s54.val();
+    let s55 = S55 { x: 55 }; s = s + s55.val();
+    let s56 = S56 { x: 56 }; s = s + s56.val();
+    let s57 = S57 { x: 57 }; s = s + s57.val();
+    let s58 = S58 { x: 58 }; s = s + s58.val();
+    let s59 = S59 { x: 59 }; s = s + s59.val();
+    let s60 = S60 { x: 60 }; s = s + s60.val();
+    let s61 = S61 { x: 61 }; s = s + s61.val();
+    let s62 = S62 { x: 62 }; s = s + s62.val();
+    let s63 = S63 { x: 63 }; s = s + s63.val();
+    let s64 = S64 { x: 64 }; s = s + s64.val();
+    let s65 = S65 { x: 65 }; s = s + s65.val();
+    let s66 = S66 { x: 66 }; s = s + s66.val();
+    let s67 = S67 { x: 67 }; s = s + s67.val();
+    let s68 = S68 { x: 68 }; s = s + s68.val();
+    let s69 = S69 { x: 69 }; s = s + s69.val();
+    let s70 = S70 { x: 70 }; s = s + s70.val();
+    let s71 = S71 { x: 71 }; s = s + s71.val();
+    let s72 = S72 { x: 72 }; s = s + s72.val();
+    let s73 = S73 { x: 73 }; s = s + s73.val();
+    let s74 = S74 { x: 74 }; s = s + s74.val();
+    let s75 = S75 { x: 75 }; s = s + s75.val();
+    let s76 = S76 { x: 76 }; s = s + s76.val();
+    let s77 = S77 { x: 77 }; s = s + s77.val();
+    let s78 = S78 { x: 78 }; s = s + s78.val();
+    let s79 = S79 { x: 79 }; s = s + s79.val();
+    let s80 = S80 { x: 80 }; s = s + s80.val();
+    let s81 = S81 { x: 81 }; s = s + s81.val();
+    let s82 = S82 { x: 82 }; s = s + s82.val();
+    let s83 = S83 { x: 83 }; s = s + s83.val();
+    let s84 = S84 { x: 84 }; s = s + s84.val();
+    let s85 = S85 { x: 85 }; s = s + s85.val();
+    let s86 = S86 { x: 86 }; s = s + s86.val();
+    let s87 = S87 { x: 87 }; s = s + s87.val();
+    let s88 = S88 { x: 88 }; s = s + s88.val();
+    let s89 = S89 { x: 89 }; s = s + s89.val();
+    let s90 = S90 { x: 90 }; s = s + s90.val();
+    let s91 = S91 { x: 91 }; s = s + s91.val();
+    let s92 = S92 { x: 92 }; s = s + s92.val();
+    let s93 = S93 { x: 93 }; s = s + s93.val();
+    let s94 = S94 { x: 94 }; s = s + s94.val();
+    let s95 = S95 { x: 95 }; s = s + s95.val();
+    let s96 = S96 { x: 96 }; s = s + s96.val();
+    let s97 = S97 { x: 97 }; s = s + s97.val();
+    let s98 = S98 { x: 98 }; s = s + s98.val();
+    let s99 = S99 { x: 99 }; s = s + s99.val();
+    let s100 = S100 { x: 100 }; s = s + s100.val();
+    let s101 = S101 { x: 101 }; s = s + s101.val();
+    let s102 = S102 { x: 102 }; s = s + s102.val();
+    let s103 = S103 { x: 103 }; s = s + s103.val();
+    let s104 = S104 { x: 104 }; s = s + s104.val();
+    let s105 = S105 { x: 105 }; s = s + s105.val();
+    let s106 = S106 { x: 106 }; s = s + s106.val();
+    let s107 = S107 { x: 107 }; s = s + s107.val();
+    let s108 = S108 { x: 108 }; s = s + s108.val();
+    let s109 = S109 { x: 109 }; s = s + s109.val();
+    let s110 = S110 { x: 110 }; s = s + s110.val();
+    let s111 = S111 { x: 111 }; s = s + s111.val();
+    let s112 = S112 { x: 112 }; s = s + s112.val();
+    let s113 = S113 { x: 113 }; s = s + s113.val();
+    let s114 = S114 { x: 114 }; s = s + s114.val();
+    let s115 = S115 { x: 115 }; s = s + s115.val();
+    let s116 = S116 { x: 116 }; s = s + s116.val();
+    let s117 = S117 { x: 117 }; s = s + s117.val();
+    let s118 = S118 { x: 118 }; s = s + s118.val();
+    let s119 = S119 { x: 119 }; s = s + s119.val();
+    let s120 = S120 { x: 120 }; s = s + s120.val();
+    let s121 = S121 { x: 121 }; s = s + s121.val();
+    let s122 = S122 { x: 122 }; s = s + s122.val();
+    let s123 = S123 { x: 123 }; s = s + s123.val();
+    let s124 = S124 { x: 124 }; s = s + s124.val();
+    let s125 = S125 { x: 125 }; s = s + s125.val();
+    let s126 = S126 { x: 126 }; s = s + s126.val();
+    let s127 = S127 { x: 127 }; s = s + s127.val();
+    let s128 = S128 { x: 128 }; s = s + s128.val();
+    let s129 = S129 { x: 129 }; s = s + s129.val();
+    let s130 = S130 { x: 130 }; s = s + s130.val();
+    let s131 = S131 { x: 131 }; s = s + s131.val();
+    let s132 = S132 { x: 132 }; s = s + s132.val();
+    let s133 = S133 { x: 133 }; s = s + s133.val();
+    let s134 = S134 { x: 134 }; s = s + s134.val();
+    let s135 = S135 { x: 135 }; s = s + s135.val();
+    let s136 = S136 { x: 136 }; s = s + s136.val();
+    let s137 = S137 { x: 137 }; s = s + s137.val();
+    let s138 = S138 { x: 138 }; s = s + s138.val();
+    let s139 = S139 { x: 139 }; s = s + s139.val();
+    let s140 = S140 { x: 140 }; s = s + s140.val();
+    let s141 = S141 { x: 141 }; s = s + s141.val();
+    let s142 = S142 { x: 142 }; s = s + s142.val();
+    let s143 = S143 { x: 143 }; s = s + s143.val();
+    let s144 = S144 { x: 144 }; s = s + s144.val();
+    let s145 = S145 { x: 145 }; s = s + s145.val();
+    let s146 = S146 { x: 146 }; s = s + s146.val();
+    let s147 = S147 { x: 147 }; s = s + s147.val();
+    let s148 = S148 { x: 148 }; s = s + s148.val();
+    let s149 = S149 { x: 149 }; s = s + s149.val();
+    let s150 = S150 { x: 150 }; s = s + s150.val();
+    let s151 = S151 { x: 151 }; s = s + s151.val();
+    let s152 = S152 { x: 152 }; s = s + s152.val();
+    let s153 = S153 { x: 153 }; s = s + s153.val();
+    let s154 = S154 { x: 154 }; s = s + s154.val();
+    let s155 = S155 { x: 155 }; s = s + s155.val();
+    let s156 = S156 { x: 156 }; s = s + s156.val();
+    let s157 = S157 { x: 157 }; s = s + s157.val();
+    let s158 = S158 { x: 158 }; s = s + s158.val();
+    let s159 = S159 { x: 159 }; s = s + s159.val();
+    let s160 = S160 { x: 160 }; s = s + s160.val();
+    let s161 = S161 { x: 161 }; s = s + s161.val();
+    let s162 = S162 { x: 162 }; s = s + s162.val();
+    let s163 = S163 { x: 163 }; s = s + s163.val();
+    let s164 = S164 { x: 164 }; s = s + s164.val();
+    let s165 = S165 { x: 165 }; s = s + s165.val();
+    let s166 = S166 { x: 166 }; s = s + s166.val();
+    let s167 = S167 { x: 167 }; s = s + s167.val();
+    let s168 = S168 { x: 168 }; s = s + s168.val();
+    let s169 = S169 { x: 169 }; s = s + s169.val();
+    let s170 = S170 { x: 170 }; s = s + s170.val();
+    let s171 = S171 { x: 171 }; s = s + s171.val();
+    let s172 = S172 { x: 172 }; s = s + s172.val();
+    let s173 = S173 { x: 173 }; s = s + s173.val();
+    let s174 = S174 { x: 174 }; s = s + s174.val();
+    let s175 = S175 { x: 175 }; s = s + s175.val();
+    let s176 = S176 { x: 176 }; s = s + s176.val();
+    let s177 = S177 { x: 177 }; s = s + s177.val();
+    let s178 = S178 { x: 178 }; s = s + s178.val();
+    let s179 = S179 { x: 179 }; s = s + s179.val();
+    let s180 = S180 { x: 180 }; s = s + s180.val();
+    let s181 = S181 { x: 181 }; s = s + s181.val();
+    let s182 = S182 { x: 182 }; s = s + s182.val();
+    let s183 = S183 { x: 183 }; s = s + s183.val();
+    let s184 = S184 { x: 184 }; s = s + s184.val();
+    let s185 = S185 { x: 185 }; s = s + s185.val();
+    let s186 = S186 { x: 186 }; s = s + s186.val();
+    let s187 = S187 { x: 187 }; s = s + s187.val();
+    let s188 = S188 { x: 188 }; s = s + s188.val();
+    let s189 = S189 { x: 189 }; s = s + s189.val();
+    let s190 = S190 { x: 190 }; s = s + s190.val();
+    let s191 = S191 { x: 191 }; s = s + s191.val();
+    let s192 = S192 { x: 192 }; s = s + s192.val();
+    let s193 = S193 { x: 193 }; s = s + s193.val();
+    let s194 = S194 { x: 194 }; s = s + s194.val();
+    let s195 = S195 { x: 195 }; s = s + s195.val();
+    let s196 = S196 { x: 196 }; s = s + s196.val();
+    let s197 = S197 { x: 197 }; s = s + s197.val();
+    let s198 = S198 { x: 198 }; s = s + s198.val();
+    let s199 = S199 { x: 199 }; s = s + s199.val();
+    let p = P { x: 1 };
+    let t: i64 = 0;
+    t = t + p.m0();
+    t = t + p.m1();
+    t = t + p.m2();
+    t = t + p.m3();
+    t = t + p.m4();
+    t = t + p.m5();
+    t = t + p.m6();
+    t = t + p.m7();
+    t = t + p.m8();
+    t = t + p.m9();
+    t = t + p.m10();
+    t = t + p.m11();
+    t = t + p.m12();
+    t = t + p.m13();
+    t = t + p.m14();
+    t = t + p.m15();
+    t = t + p.m16();
+    t = t + p.m17();
+    t = t + p.m18();
+    t = t + p.m19();
+    t = t + p.m20();
+    t = t + p.m21();
+    t = t + p.m22();
+    t = t + p.m23();
+    t = t + p.m24();
+    t = t + p.m25();
+    t = t + p.m26();
+    t = t + p.m27();
+    t = t + p.m28();
+    t = t + p.m29();
+    t = t + p.m30();
+    t = t + p.m31();
+    t = t + p.m32();
+    t = t + p.m33();
+    t = t + p.m34();
+    t = t + p.m35();
+    t = t + p.m36();
+    t = t + p.m37();
+    t = t + p.m38();
+    t = t + p.m39();
+    let q = Q { x: 10 };
+    let w: i64 = 0;
+    w = w + q.w0();
+    w = w + q.w1();
+    w = w + q.w2();
+    w = w + q.w3();
+    w = w + q.w4();
+    w = w + q.w5();
+    w = w + q.w6();
+    w = w + q.w7();
+    w = w + q.w8();
+    w = w + q.w9();
+    w = w + q.w10();
+    w = w + q.w11();
+    print_int(s);
+    println("");
+    print_int(t);
+    println("");
+    print_int(w);
+    println("");
+    return 0;
+}

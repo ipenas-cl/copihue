@@ -6803,11 +6803,11 @@ static void parse_module_decl(Parser* p) {
 
 /* A trait is a list of signatures. An impl is ordinary functions whose
  * names are `method$Trait$Type`. A call resolves to one of those and is a
- * direct `call`. There is no vtable. */
-#define MAX_TRAITS 32
-#define MAX_TRAIT_METH 8
+ * direct `call`. There is no vtable.
+ * The traits, the methods of a trait and the impls grow with the program (0.45.52; before, 32
+ * traits, 8 methods and 128 entries of impls, where an impl and each of its methods is one: 64
+ * impls of one method, and each impl past them was one more `too many impls`). */
 #define MAX_METH_PARAMS 16
-#define MAX_IMPLS 128
 
 typedef struct {
     char* name;
@@ -6824,8 +6824,9 @@ typedef struct {
     const char* file;
 } TraitDef;
 
-static TraitDef g_traits[MAX_TRAITS];
+static TraitDef* g_traits = NULL;
 static int g_ntraits = 0;
+static int g_traits_cap = 0;
 
 typedef struct {
     int group;
@@ -6839,8 +6840,19 @@ typedef struct {
     const char* file;
 } ImplEnt;
 
-static ImplEnt g_impls[MAX_IMPLS];
+static ImplEnt* g_impls = NULL;
 static int g_nimpls = 0;
+static int g_impls_cap = 0;
+
+// A new entry at the end of g_impls, zeroed. The table moves when it grows: no entry is kept by address.
+static ImplEnt* impl_push(void) {
+    if (g_nimpls == g_impls_cap) {
+        g_impls_cap = g_impls_cap ? g_impls_cap * 2 : 32;
+        g_impls = grow_or_die(g_impls, (size_t)g_impls_cap, sizeof *g_impls);
+    }
+    memset(&g_impls[g_nimpls], 0, sizeof g_impls[g_nimpls]);
+    return &g_impls[g_nimpls++];
+}
 static int g_impl_seq = 0;
 
 // Impl i is a method by that name, with a type and a function.
@@ -6981,10 +6993,6 @@ static void parse_trait_method(Parser* p, TraitDef* tr) {
     int i;
     expect(p, T_FN);
     name = advance_tok(p);
-    if (tr->nmeths >= MAX_TRAIT_METH) {
-        diag_error(name.line, name.col, "too many methods");
-        return;
-    }
     if (name.t != T_IDENT) {
         diag_error(name.line, name.col, "expected a method name");
         return;
@@ -7066,10 +7074,6 @@ static void parse_trait(Parser* p, AstNode* prog) {
             diag_error(name.line, name.col, "trait '%s' is already defined", nm);
             keep = 0;
         }
-        if (keep && g_ntraits >= MAX_TRAITS) {
-            diag_error(name.line, name.col, "too many traits");
-            keep = 0;
-        }
         if (!keep) {
             free(nm);
             expect(p, T_LBRACE);
@@ -7085,6 +7089,10 @@ static void parse_trait(Parser* p, AstNode* prog) {
             }
             expect(p, T_RBRACE);
             return;
+        }
+        if (g_ntraits == g_traits_cap) {
+            g_traits_cap = g_traits_cap ? g_traits_cap * 2 : 16;
+            g_traits = grow_or_die(g_traits, (size_t)g_traits_cap, sizeof *g_traits);
         }
         tr = &g_traits[g_ntraits];
         memset(tr, 0, sizeof *tr);
@@ -7187,18 +7195,13 @@ static void parse_impl(Parser* p, AstNode* prog) {
         diag_error(kw.line, kw.col, "type '%s' already implements '%s'", disp, tshow);
         keep = 0;
     }
-    if (keep && g_nimpls >= MAX_IMPLS) {
-        diag_error(kw.line, kw.col, "too many impls");
-        keep = 0;
-    }
     group = ++g_impl_seq;
     saved_self = g_self_on;
     if (!bad_ty) set_self_spec(spec);
     else g_self_on = 0;
     free(spec.base_type);
     if (keep) {
-        ImplEnt* h = &g_impls[g_nimpls++];
-        memset(h, 0, sizeof *h);
+        ImplEnt* h = impl_push();
         h->group = group;
         h->trait = strdup(tshow);
         h->ty = strdup(tym);
@@ -7241,15 +7244,9 @@ static void parse_impl(Parser* p, AstNode* prog) {
             free(sym);
             continue;
         }
-        if (g_nimpls >= MAX_IMPLS) {
-            diag_error(fn->line, fn->col, "too many impls");
-            free(sym);
-            continue;
-        }
         {
-            ImplEnt* e = &g_impls[g_nimpls++];
+            ImplEnt* e = impl_push();
             char* src = fn->name;
-            memset(e, 0, sizeof *e);
             e->group = group;
             e->trait = strdup(tshow);
             e->ty = strdup(tym);
