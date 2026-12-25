@@ -10747,8 +10747,15 @@ static int subst_instance(AstNode* inst, char** params, char** args, int np,
     g_subst_deep = 0;
     if (!deep) return 1;
     if (file) focus_file(file);
-    diag_error(line, col, "'%s' makes a type with type arguments nested more than %d levels deep",
-               inst->inst_disp ? inst->inst_disp : inst->name, MAX_TYPE_WALK);
+    // A long name by its beginning and its length (0.45.51; before, the whole name, hundreds of bytes).
+    const char* shown = inst->inst_disp ? inst->inst_disp : inst->name;
+    int len = (int)strlen(shown);
+    if (len > 64)
+        diag_error(line, col, "'%.48s...' (a name of %d bytes) makes a type with type arguments nested more than "
+                   "%d levels deep", shown, len, MAX_TYPE_WALK);
+    else
+        diag_error(line, col, "'%s' makes a type with type arguments nested more than %d levels deep",
+                   shown, MAX_TYPE_WALK);
     return 0;
 }
 
