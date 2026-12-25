@@ -464,6 +464,19 @@ void diag_error(int line, int col, const char* fmt, ...) {
     g_error_count++;
 }
 
+// A warning at line:col of the current file, with the source line; the compilation goes on.
+static void diag_warning(int line, int col, const char* fmt, ...) {
+    va_list ap;
+    const char* mod = module_file(g_src_file);
+    if (mod) fprintf(stderr, "%s:%s:%d:%d: warning: ", mod, g_src_file, line, col);
+    else fprintf(stderr, "%s:%d:%d: warning: ", g_src_file, line, col);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    print_source_line(stderr, line, col);
+}
+
 // Optimization level (0 = none, 1 = basic, 2 = aggressive)
 int optimization_level = 0;
 
@@ -7588,12 +7601,15 @@ static void parse_into(Parser* p, AstNode* prog) {
 // another place than a read of G through a pointer (a 32-bit address). emit notes each label the
 // generated bits 16 code names in a 16-bit address or a 16-bit immediate, with the statement that
 // wrote it; once nasm has assembled the image, b16_check_map looks them up in its map. The text of
-// asm("...") is the program's, as written, and is not noted. A jump or a call is relative.
+// asm("...") is the program's, as written: its labels are noted too (0.45.50), but one above 0xFFFF
+// is a warning, not an error (the program may mean the low 16 bits, with a segment), and an operand
+// that subtracts another label (`msg - base`) is not noted. A jump or a call is relative.
 typedef struct {
     char* name;
     long long off;           // [G+4]: 4
     const char* file;
     int line, col;
+    int user;                // named by the text of asm("...")
 } B16Ref;
 static B16Ref* g_b16_refs;
 static int g_b16_n, g_b16_cap;
@@ -7622,8 +7638,17 @@ static const char* const B16_NOT_LABEL[] = {
 };
 
 // The labels of [s, e) that a 16-bit address or immediate names: every word that is not a
-// register, a size, a number, a local label (`.L3`) or `$`.
+// register, a size, a number, a local label (`.L3`) or `$`. In asm("...") text, none when a
+// label is subtracted in it (`msg - base`, `$ - start`): that is a distance, not an address.
 static void b16_note_words(const char* s, const char* e) {
+    if (g_b16_user) {
+        for (const char* q = s; q < e; q++) {
+            if (*q != '-') continue;
+            const char* w = q + 1;
+            while (w < e && (*w == ' ' || *w == '\t' || *w == '(')) w++;
+            if (w < e && !isdigit((unsigned char)*w) && b16_idch(*w)) return;
+        }
+    }
     while (s < e) {
         if (isdigit((unsigned char)*s)) {
             while (s < e && b16_idch(*s)) s++;
@@ -7651,6 +7676,7 @@ static void b16_note_words(const char* s, const char* e) {
         g_b16_refs[g_b16_n].file = g_b16_file;
         g_b16_refs[g_b16_n].line = g_b16_line;
         g_b16_refs[g_b16_n].col = g_b16_col;
+        g_b16_refs[g_b16_n].user = g_b16_user;
         g_b16_n++;
     }
 }
@@ -13713,6 +13739,16 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             else emit(cg, "%c", *c);
         }
         emit(cg, "\n");
+        if (g_fn_bits == 16) {
+            const char* st = src;
+            for (const char* c = src;; c++) {
+                if (*c == ';' || !*c) {
+                    b16_scan_line(st, c);
+                    st = c + 1;
+                }
+                if (!*c) break;
+            }
+        }
         g_b16_user = 0;
         return 1;
     }
@@ -32896,14 +32932,22 @@ static int b16_check_map(const char* map_path) {
         B16Ref* r = &g_b16_refs[i];
         B16Sym key = { r->name, 0, 0 };
         B16Sym* s = bsearch(&key, syms, (size_t)nsym, sizeof *syms, b16_sym_cmp);
-        if (!s || s->told) continue;
+        if (!s || (s->told & (r->user ? 3 : 1))) continue;
         unsigned long long at = s->virt + (unsigned long long)r->off;
         if (at <= 0xFFFFULL) continue;
         char shown[32] = "";
         if (r->off) snprintf(shown, sizeof shown, "%+lld", r->off);
-        s->told = 1;
-        bad = 1;
         focus_file(r->file);
+        if (r->user) {
+            s->told |= 2;
+            diag_warning(r->line, r->col, "this asm text names '%s%s' in a 16-bit address or immediate, and it is "
+                         "at 0x%llX, above 0xFFFF: the 16 bits keep 0x%04llX. Unless a segment register makes up "
+                         "the rest, keep it below 0x10000 (a lower --flat address, a smaller image)",
+                         r->name, shown, at, at & 0xFFFFULL);
+            continue;
+        }
+        s->told |= 1;
+        bad = 1;
         diag_error(r->line, r->col, "bits 16 code addresses '%s%s' at 0x%llX, above 0xFFFF; a 16-bit address "
                    "keeps its low 16 bits (0x%04llX), another place. Keep what bits 16 code names below 0x10000: "
                    "a lower --flat address, a smaller image, or a section at an address below 0x10000",

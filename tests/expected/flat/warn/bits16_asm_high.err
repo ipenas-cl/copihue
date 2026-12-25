@@ -1,0 +1,6 @@
+tests/flat/warn/bits16_asm_high.lap:9:5: warning: this asm text names 'M' in a 16-bit address or immediate, and it is at 0x10120, above 0xFFFF: the 16 bits keep 0x0120. Unless a segment register makes up the rest, keep it below 0x10000 (a lower --flat address, a smaller image)
+      9 |     asm("mov si, M");
+        |     ^
+tests/flat/warn/bits16_asm_high.lap:12:5: warning: this asm text names 'N' in a 16-bit address or immediate, and it is at 0x10128, above 0xFFFF: the 16 bits keep 0x0128. Unless a segment register makes up the rest, keep it below 0x10000 (a lower --flat address, a smaller image)
+     12 |     asm("mov word [N], 1");
+        |     ^
