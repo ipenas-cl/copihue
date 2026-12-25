@@ -433,6 +433,17 @@ static void hold_diag(const char* file, int line, int col, char* text) {
     g_nheld++;
 }
 
+// After the error of a limit on generic copies (mono_cap), the errors that follow are not printed
+// (0.45.52): most are its consequences (a field of the copy that was not made is `untyped`, one for each
+// use: 4096 of them for generic_struct_endless), and one that is not (no _start) shows once the generic
+// ends. They still count, so every check that stops on an error stops; the summary leaves them out.
+static int g_diag_quiet = 0;
+static int g_quiet_errors = 0;
+
+static int errors_shown(void) {
+    return g_error_count - g_quiet_errors;
+}
+
 // Report an error at line:col. A file that declared `module` prints
 // "module:file:line:col: error:". A flat file stays "file:line:col: error:".
 void diag_error(int line, int col, const char* fmt, ...) {
@@ -441,8 +452,14 @@ void diag_error(int line, int col, const char* fmt, ...) {
     char* msg;
     char* held = NULL;
     size_t held_len = 0;
-    FILE* out = g_holding ? open_memstream(&held, &held_len) : stderr;
+    FILE* out;
     int n;
+    if (g_diag_quiet) {
+        g_error_count++;
+        g_quiet_errors++;
+        return;
+    }
+    out = g_holding ? open_memstream(&held, &held_len) : stderr;
     if (!out) out = stderr;
     if (mod) fprintf(out, "%s:%s:%d:%d: error: ", mod, g_src_file, line, col);
     else fprintf(out, "%s:%d:%d: error: ", g_src_file, line, col);
@@ -10781,6 +10798,8 @@ static void mono_cap(const char* file, int line, int col, const char* what) {
     else
         diag_error(line, col, "too many monomorphized copies: this copy needs more than %d copies of generic "
                    "structs made one inside another (a field of one is the next)", MAX_ENS);
+    // What follows is about the copy that was not made (0.45.52): this error is the one shown.
+    g_diag_quiet = 1;
 }
 
 static int ens_now(const char* src, const char* mod) {
@@ -33037,7 +33056,7 @@ static int b16_check_map(const char* map_path) {
     for (int k = 0; k < nsym; k++) free(syms[k].name);
     free(syms);
     if (bad) {
-        fprintf(stderr, "%d error%s, compilation failed\n", g_error_count, g_error_count == 1 ? "" : "s");
+        fprintf(stderr, "%d error%s, compilation failed\n", errors_shown(), errors_shown() == 1 ? "" : "s");
         g_b16_refused = 1;
     }
     return !bad;
@@ -34119,7 +34138,7 @@ int main(int argc, char** argv) {
                                : parse_file_into(ast, inputs[i], 0, 1, 1);
             if (!ok) {
                 if (g_error_count > 0)
-                    fprintf(stderr, "%d error%s, compilation failed\n", g_error_count, g_error_count == 1 ? "" : "s");
+                    fprintf(stderr, "%d error%s, compilation failed\n", errors_shown(), errors_shown() == 1 ? "" : "s");
                 return 1;
             }
         }
@@ -34169,7 +34188,7 @@ int main(int argc, char** argv) {
     if (g_pic && g_error_count == 0) pic_audit(asm_out);
 
     if (g_error_count > 0) {
-        fprintf(stderr, "%d error%s, compilation failed\n", g_error_count, g_error_count == 1 ? "" : "s");
+        fprintf(stderr, "%d error%s, compilation failed\n", errors_shown(), errors_shown() == 1 ? "" : "s");
         if (via_mem) free(g_asm_mem); else remove(asm_out);
         return 1;
     }

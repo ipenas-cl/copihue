@@ -1,0 +1,4 @@
+tests/errors/generic_struct_endless.lap:10:9: error: too many monomorphized copies: this would be struct copy 4097, past the limit of 4096 (a generic that makes a new type at each step, such as f<T> calling f<*T>, does not end)
+     10 |     let c: Cell<T>;
+        |         ^
+1 error, compilation failed
