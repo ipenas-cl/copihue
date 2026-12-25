@@ -148,9 +148,10 @@ static int link_mod_len(const char* p, int len) {
     return best;
 }
 
-#define MAX_LINK_SYMS 1024
-static char* g_link_syms[MAX_LINK_SYMS];
-static int g_nlink_syms = 0;
+// The link names mod__item made so far. Before 0.45.47 there were 1024, and
+// an item of a module after them was linked by its bare name.
+static char** g_link_syms = NULL;
+static int g_nlink_syms = 0, g_link_syms_cap = 0;
 
 static int same_mod(const char* a, const char* b) {
     if (!a && !b) return 1;
@@ -181,17 +182,30 @@ static int module_known(const char* name) {
 }
 
 // NASM spelling. Flat items keep their source name. A module item is mod__item.
-// The two compiler quads are never renamed.
+// The two compiler quads are never renamed. Before 0.45.47 the name was cut
+// at 191 bytes, so two long items of a module could get the same one.
 static const char* link_sym(const char* mod, const char* name) {
-    char buf[192];
+    size_t nm, nn;
+    char* buf;
     if (!name) return NULL;
     if (!mod || !strcmp(name, "__syscall_rsp") || !strcmp(name, "__syscall_user_rsp"))
         return name;
-    snprintf(buf, sizeof buf, "%s__%s", mod, name);
+    nm = strlen(mod);
+    nn = strlen(name);
+    buf = grow_or_die(NULL, nm + nn + 3, 1);
+    memcpy(buf, mod, nm);
+    memcpy(buf + nm, "__", 2);
+    memcpy(buf + nm + 2, name, nn + 1);
     for (int i = 0; i < g_nlink_syms; i++)
-        if (!strcmp(g_link_syms[i], buf)) return g_link_syms[i];
-    if (g_nlink_syms >= MAX_LINK_SYMS) return name;
-    return g_link_syms[g_nlink_syms++] = strdup(buf);
+        if (!strcmp(g_link_syms[i], buf)) {
+            free(buf);
+            return g_link_syms[i];
+        }
+    if (g_nlink_syms == g_link_syms_cap) {
+        g_link_syms_cap = g_link_syms_cap ? g_link_syms_cap * 2 : 1024;
+        g_link_syms = grow_or_die(g_link_syms, (size_t)g_link_syms_cap, sizeof *g_link_syms);
+    }
+    return g_link_syms[g_nlink_syms++] = buf;
 }
 
 // A register name as nasm 3.02 reads it (lowercase): the legacy names, the

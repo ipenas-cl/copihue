@@ -19,6 +19,8 @@
 #    module as the source writes them (m0298::v, not m0298__v); a cycle closed by the last file of the
 #    chain (150 files deep) is the cycle message; 71 files given on the command line build (and run on
 #    Linux).
+# 4. More than 1024 link names mod__item (a module of 1100 functions, and the tree of N = 600) build and,
+#    on Linux, run; and two link names of 203 bytes that differ in the last one are two functions.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 1
@@ -179,6 +181,75 @@ for opt in -O0 -O2; do
     got=$( ( cd "$WORK/c" && ./wprog </dev/null; echo "exit=$?" ) )
     [ "$got" = "2415
 exit=0" ] || bad "71 files on the command line $opt: printed '$got'"
+  fi
+  ok
+done
+
+# 4. More than 1024 link names mod__item: a module of 1100 functions g0 .. g1099, and a function of main
+# with the name of one of them. Up to 0.45.46 the names after the 1024th were linked bare: a::g1050 was
+# g1050, "link symbol 'g1050' is already used", and without the function of main "module 'a' has no item
+# '50'". Then the 600-file tree (1200 names).
+mkdir -p "$WORK/l"
+awk 'BEGIN { print "module a;"; for (k = 0; k < 1100; k++) print "pub fn g" k "() -> i64 { return " k "; }" }' > "$WORK/l/a.lap"
+cat > "$WORK/l/main.lap" <<'EOF'
+import "a.lap";
+fn g1050() -> i64 { return 999; }
+fn main() -> i64 {
+    print_int(a::g1050());
+    println("");
+    print_int(g1050());
+    println("");
+    print_int(a::g1099() + a::g3());
+    println("");
+    return 0;
+}
+EOF
+for opt in -O0 -O2; do
+  if ! ( cd "$WORK/l" && "$CC" $opt -o prog main.lap >/dev/null 2>err.txt ); then
+    bad "1100 link names $opt: $(head -3 "$WORK/l/err.txt")"; continue
+  fi
+  if [ $CAN_RUN = 1 ]; then
+    got=$( ( cd "$WORK/l" && ./prog </dev/null; echo "exit=$?" ) )
+    [ "$got" = "1050
+999
+1102
+exit=0" ] || bad "1100 link names $opt: printed '$got'"
+  fi
+  ok
+done
+gen_tree "$WORK/h600" 600 hosted
+for opt in -O0 -O2; do
+  if ! ( cd "$WORK/h600" && "$CC" $opt -o prog main.lap >/dev/null 2>err.txt ); then
+    bad "600 files hosted $opt: $(head -3 "$WORK/h600/err.txt")"; continue
+  fi
+  if [ $CAN_RUN = 1 ]; then
+    got=$( ( cd "$WORK/h600" && ./prog </dev/null; echo "exit=$?" ) )
+    [ "$got" = "360000
+180300
+exit=0" ] || bad "600 files hosted $opt: printed '$got'"
+  fi
+  ok
+done
+
+# A link name of more than 191 bytes: up to 0.45.46 it was cut there, and two functions whose names
+# differ after that were "link symbol ... is already used". The built-in assembler takes symbols of up to
+# 95 bytes, so this program is built with nasm and ld (with a warning); off Linux only its assembly.
+mkdir -p "$WORK/n"
+M=$(printf 'm%.0s' $(seq 1 100)); F=$(printf 'f%.0s' $(seq 1 99))
+printf 'module %s;\npub fn %sa() -> i64 { return 1; }\npub fn %sb() -> i64 { return 2; }\n' "$M" "$F" "$F" > "$WORK/n/a.lap"
+printf 'import "a.lap";\nfn main() -> i64 {\n    print_int(%s::%sa() * 10 + %s::%sb());\n    println("");\n    return 0;\n}\n' "$M" "$F" "$M" "$F" > "$WORK/n/main.lap"
+for opt in -O0 -O2; do
+  if ! ( cd "$WORK/n" && "$CC" $opt -S -o p.asm main.lap >/dev/null 2>err.txt ); then
+    bad "long link names $opt: $(head -c 300 "$WORK/n/err.txt")"; continue
+  fi
+  grep -q "^${M}__${F}a:" "$WORK/n/p.asm" && grep -q "^${M}__${F}b:" "$WORK/n/p.asm" ||
+    bad "long link names $opt: the two functions are not both in the assembly"
+  if [ $CAN_RUN = 1 ]; then
+    if ( cd "$WORK/n" && "$CC" $opt -o prog main.lap >/dev/null 2>err.txt ); then
+      got=$( ( cd "$WORK/n" && ./prog </dev/null; echo "exit=$?" ) )
+      [ "$got" = "12
+exit=0" ] || bad "long link names $opt: printed '$got'"
+    else bad "long link names $opt: $(head -c 300 "$WORK/n/err.txt")"; fi
   fi
   ok
 done
