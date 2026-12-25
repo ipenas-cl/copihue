@@ -10564,8 +10564,11 @@ static int g_pending_cap = 0;
 static int g_made_struct = 0;
 static int g_made_enum = 0;
 static int g_made_fn = 0;
-static char* g_enum_bad[16];
+/* The generic enum copies already refused, so the next use of one says nothing more. They grow with
+ * the program (0.45.53; before, 16, and each use of a 17th refused copy was one more error). */
+static char** g_enum_bad = NULL;
 static int g_nenum_bad = 0;
+static int g_enum_bad_cap = 0;
 static int g_mono_capped = 0;
 static char* g_ens_name[MAX_ENS];
 static const char* g_ens_mod[MAX_ENS];
@@ -11156,7 +11159,11 @@ static int enum_bad_seen(const char* src) {
 }
 
 static void enum_bad_note(const char* src) {
-    if (!src || enum_bad_seen(src) || g_nenum_bad >= 16) return;
+    if (!src || enum_bad_seen(src)) return;
+    if (g_nenum_bad == g_enum_bad_cap) {
+        g_enum_bad_cap = g_enum_bad_cap ? g_enum_bad_cap * 2 : 16;
+        g_enum_bad = grow_or_die(g_enum_bad, (size_t)g_enum_bad_cap, sizeof *g_enum_bad);
+    }
     g_enum_bad[g_nenum_bad++] = strdup(src);
 }
 
