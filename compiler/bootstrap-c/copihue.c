@@ -3306,6 +3306,12 @@ static void const_settle(void) {
 }
 
 #define MAX_TPARAMS 8
+// Levels of type arguments and pointers that a type written in the source can nest (in Wrap<*Wrap<i64>>,
+// i64 is at level 3). Every walk of a mangled type goes to twice that, so that what an instance makes of
+// one (a *T, a Wrap<Wrap<T>>) is walked whole; a deeper type is refused where it is written or made
+// (0.45.50; before, the walks stopped at 32 with no word and the type was untyped).
+#define MAX_TYPE_NEST 64
+#define MAX_TYPE_WALK (2 * MAX_TYPE_NEST)
 static char* g_tparse_names[MAX_TPARAMS];
 static int g_ntparse = 0;
 static int g_self_on = 0;
@@ -3448,7 +3454,7 @@ static int mangled_ident_end(const char* s, int i, int end) {
 // End index of one mangled type starting at i. Malformed input stops at i.
 static int mangled_ty_end(const char* s, int i, int end, int depth) {
     int pre = 0, j, count, a, n;
-    if (!s || i >= end || depth > 32) return i;
+    if (!s || i >= end || depth > MAX_TYPE_WALK) return i;
     if (mangled_ptr_prefix(s + i, &pre))
         return mangled_ty_end(s, i + pre, end, depth + 1);
     j = mangled_ident_end(s, i, end);
@@ -3474,6 +3480,34 @@ static int mangled_ty_end(const char* s, int i, int end, int depth) {
         return n;
     }
     return j;
+}
+
+// The deepest level that mangled type s[i..end) reaches, from depth (the type itself), and no more
+// than MAX_TYPE_WALK + 1: each type argument and each pointer is one more (Wrap$1$p$i64 from 0 is 2).
+static int mangled_nest(const char* s, int i, int end, int depth) {
+    int pre = 0, j, count, a, n, deep = depth;
+    if (!s || i >= end || depth > MAX_TYPE_WALK) return depth;
+    if (mangled_ptr_prefix(s + i, &pre))
+        return mangled_nest(s, i + pre, end, depth + 1);
+    j = mangled_ident_end(s, i, end);
+    if (j == i || j + 1 >= end || s[j] != '$' || !isdigit((unsigned char)s[j + 1])) return depth;
+    count = 0;
+    n = j + 1;
+    while (n < end && isdigit((unsigned char)s[n])) {
+        count = count * 10 + (s[n] - '0');
+        n++;
+    }
+    if (n >= end || s[n] != '$' || count > MAX_TPARAMS) return depth;
+    n++;
+    for (a = 0; a < count && deep <= MAX_TYPE_WALK; a++) {
+        int d = mangled_nest(s, n, end, depth + 1);
+        int n2 = mangled_ty_end(s, n, end, depth + 1);
+        if (d > deep) deep = d;
+        if (n2 <= n) break;
+        n = n2;
+        if (n < end && s[n] == '$') n++;
+    }
+    return deep;
 }
 
 static char* mangle_spelled(const char* s) {
@@ -3623,7 +3657,7 @@ static void buf_add_name(char** s, int* n, int* cap, const char* p, int len) {
 
 static void demangle_into(const char* m, int i, int end, char** s, int* n, int* cap, int depth) {
     int pre = 0, j, count, a, pos;
-    if (!m || i >= end || depth > 32) return;
+    if (!m || i >= end || depth > MAX_TYPE_WALK) return;
     if (mangled_ptr_prefix(m + i, &pre)) {
         buf_add(s, n, cap, !strncmp(m + i, "pv$", 3) ? "*volatile " : "*");
         demangle_into(m, i + pre, end, s, n, cap, depth + 1);
@@ -3665,11 +3699,12 @@ static char* demangle_disp(const char* m) {
 }
 
 static char* subst_mangled(const char* in, char** params, char** args, int np);
+static int g_subst_deep;   // a substitution made a type deeper than MAX_TYPE_WALK
 
 static void subst_into(const char* m, int i, int end, char** params, char** args, int np,
                        char** s, int* n, int* cap, int depth) {
     int pre = 0, j, count, a, pos, p;
-    if (!m || i >= end || depth > 32) return;
+    if (!m || i >= end || depth > MAX_TYPE_WALK) return;
     if (mangled_ptr_prefix(m + i, &pre)) {
         buf_add_span(s, n, cap, m + i, pre);
         subst_into(m, i + pre, end, params, args, np, s, n, cap, depth + 1);
@@ -3716,10 +3751,24 @@ static char* subst_mangled(const char* in, char** params, char** args, int np) {
     if (in[0] == '[') return strdup(in);
     buf_add(&s, &n, &cap, "");
     subst_into(in, 0, (int)strlen(in), params, args, np, &s, &n, &cap, 0);
+    if (mangled_nest(s, 0, n, 0) > MAX_TYPE_WALK) g_subst_deep = 1;
     return s;
 }
 
+static int g_targ_level;   // the type-argument lists being read, one inside the other
+static int g_nest_said;    // the outermost one already said it nests too deep
+
+static int parse_mangled_args_in(Parser* p, char** out, int* nout);
+
 static int parse_mangled_args(Parser* p, char** out, int* nout) {
+    int r;
+    if (g_targ_level++ == 0) g_nest_said = 0;
+    r = parse_mangled_args_in(p, out, nout);
+    g_targ_level--;
+    return r;
+}
+
+static int parse_mangled_args_in(Parser* p, char** out, int* nout) {
     Tok lt;
     *nout = 0;
     if (!match_tok(p, T_LT)) return 0;
@@ -3749,6 +3798,13 @@ static int parse_mangled_args(Parser* p, char** out, int* nout) {
         } else {
             out[*nout] = mangle_spec(spec);
             free(spec.base_type);
+            if (mangled_nest(out[*nout], 0, (int)strlen(out[*nout]), 1) > MAX_TYPE_NEST) {
+                if (!spec.bad && !g_nest_said++)
+                    diag_error(got.line, got.col, "type arguments nested more than %d levels deep (each "
+                               "'<...>' and each '*' inside one is a level)", MAX_TYPE_NEST);
+                free(out[*nout]);
+                out[*nout] = strdup("i64");
+            }
         }
         (*nout)++;
         if (match_gt(p)) return 1;
@@ -10637,6 +10693,23 @@ static void subst_node(AstNode* n, char** params, char** args, int np) {
         subst_node(n->children[i], params, args, np);
 }
 
+// subst_node for the instance inst of a generic, used at file:line:col. A type of it nested more than
+// MAX_TYPE_WALK levels deep (one instance inside another, each adding its own levels) is an error
+// there (0.45.50), and the instance is not made: 0.
+static int subst_instance(AstNode* inst, char** params, char** args, int np,
+                          const char* file, int line, int col) {
+    int deep;
+    g_subst_deep = 0;
+    subst_node(inst, params, args, np);
+    deep = g_subst_deep;
+    g_subst_deep = 0;
+    if (!deep) return 1;
+    if (file) focus_file(file);
+    diag_error(line, col, "'%s' makes a type with type arguments nested more than %d levels deep",
+               inst->inst_disp ? inst->inst_disp : inst->name, MAX_TYPE_WALK);
+    return 0;
+}
+
 static const char* struct_link_of(AstNode* s) {
     if (!s || !s->name) return "";
     if (s->mod) return link_sym(s->mod, s->name);
@@ -10980,8 +11053,14 @@ static int ensure_struct_app(AstNode* prog, TypeTable* tt, const char* app,
     inst->name = src;
     inst->ntparams = 0;
     inst->inst_disp = demangle_disp(src);
-    subst_node(inst, tmpl->tparams, args, count);
+    ok = subst_instance(inst, tmpl->tparams, args, count, file, line, col);
     free_args(args, count);
+    if (!ok) {
+        g_nens--;
+        free(g_ens_name[g_nens]);
+        g_ens_name[g_nens] = NULL;
+        return 0;
+    }
     walk_type_uses(prog, tt, inst);
     g_made_struct++;
     if (tt) {
@@ -11109,9 +11188,9 @@ static int ensure_enum_app(AstNode* prog, TypeTable* tt, const char* app,
     inst->name = src;
     inst->ntparams = 0;
     inst->inst_disp = demangle_disp(src);
-    subst_node(inst, tmpl->tparams, args, count);
+    ok = subst_instance(inst, tmpl->tparams, args, count, file, line, col);
     free_args(args, count);
-    if (!enum_fields_prim(inst, file, line, col)) {
+    if (!ok || !enum_fields_prim(inst, file, line, col)) {
         enum_bad_note(src);
         g_nens--;
         free(g_ens_name[g_nens]);
@@ -11269,7 +11348,7 @@ static int parse_app_count(const char* s, int j, int end, int* count, int* args)
 
 static int mentions_span(const char* m, int i, int end, const char* param, int depth) {
     int pre = 0, j, count, args, a, pl;
-    if (!m || !param || i >= end || depth > 32) return 0;
+    if (!m || !param || i >= end || depth > MAX_TYPE_WALK) return 0;
     if (mangled_ptr_prefix(m + i, &pre))
         return mentions_span(m, i + pre, end, param, depth + 1);
     j = mangled_ident_end(m, i, end);
@@ -11703,7 +11782,11 @@ static int monomorphize_call(Codegen* cg, AstNode* n) {
         inst->ntparams = 0;
         disp = demangle_disp(src);
         inst->inst_disp = disp;
-        subst_node(inst, fn->tparams, args, nargs);
+        if (!subst_instance(inst, fn->tparams, args, nargs, n->file, n->line, n->col)) {
+            free(src);
+            free_args(args, nargs);
+            return mono_fail(n);
+        }
         if (cg->program) ast_add(cg->program, inst);
         g_made_fn++;
         walk_type_uses(cg->program, cg->types, inst);
@@ -31105,7 +31188,7 @@ static AstNode* type_def(const char* key, const char* via) {
 static void mangled_read(const char* m, int i, int end, int depth) {
     int pre = 0, j, count, args;
     char* name;
-    if (i >= end || depth > 32) return;
+    if (i >= end || depth > MAX_TYPE_WALK) return;
     if (mangled_ptr_prefix(m + i, &pre)) {
         mangled_read(m, i + pre, end, depth + 1);
         return;

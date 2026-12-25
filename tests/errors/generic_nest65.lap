@@ -1,0 +1,23 @@
+// Types nested too deep (0.45.50). A type written in the source nests at most 64 levels of type
+// arguments and pointers: Wrap<...65...<Cell>> and Wrap<64 stars i64> are refused where they are
+// written. What instances make goes to 128: h<T> makes g<63 stars T>, and g of that makes a Wrap of
+// 63 more stars, 190 levels; that call is refused. Each is one error that says so; up to 0.45.49 a type
+// past 32 levels was "untyped" or "unknown", with no word of why.
+struct Wrap<T> { pad: u8, v: T }
+struct Cell { a: i32, b: i64 }
+
+fn g<T>(x: i64) -> i64 {
+    let q: Wrap<***************************************************************T>;
+    q.pad = 1;
+    return q.pad + x;
+}
+
+fn h<T>(x: i64) -> i64 {
+    return g<***************************************************************T>(x);
+}
+
+fn main() -> i64 {
+    let w: Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Cell>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+    let p: Wrap<****************************************************************i64>;
+    return h<***************************************************************i64>(1);
+}
