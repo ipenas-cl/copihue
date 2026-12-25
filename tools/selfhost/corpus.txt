@@ -130,6 +130,7 @@ tests/lang/frame_receiver_ok.lap
 tests/lang/frame_store_ok.lap
 tests/lang/frame_targets_ok.lap
 tests/lang/frame_written_ok.lap
+tests/lang/generic_deep.lap
 tests/lang/generic.lap
 tests/lang/global_arr_bound_ok.lap
 tests/lang/global_arr_oob_addr.lap

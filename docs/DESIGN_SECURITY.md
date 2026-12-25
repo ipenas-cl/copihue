@@ -452,6 +452,16 @@ Mensajes (182): una operación de constantes en el error de rango y en el de 32 
 
 Abiertos: 183; el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; SEC-2 no se tocó.
 
+### 2.48 `bits 16` sobre 0xFFFF; tipos escritos sin tope; la malla con casts por puntero y `--checked` en el núcleo (0.45.49)
+
+Medido antes con 0.45.48 (`ead9f4f`). Dos fallos silenciosos corregidos. 183: una dirección de 16 bits guarda los 16 bits bajos de una etiqueta y nasm `-f bin` escribía sin aviso una etiqueta sobre 0xFFFF en una, así que en una imagen de `bits 16` de más de 32 KB en 0x8000 un guardado y una lectura por puntero iban a dos lugares (en QEMU, 0 por 7). Ahora el compilador anota las etiquetas que su código de `bits 16` nombra con 16 bits, lee el mapa de la imagen y una sobre 0xFFFF es un error en la sentencia, sin imagen; el texto de `asm("...")` no se revisa (es del programa). 184: la ortografía de un tipo se guardaba en 160 bytes, y `let p = &s;` de un struct de nombre de 200 bytes tomaba la disposición del struct cuyo nombre son sus primeros 158 (en QEMU, `0 20` por `20 77`); ahora se guarda entera.
+
+La malla de §2.47 sumó 132 celdas: los casts a `u16`/`i8` de las formas de los tipos viejos y las de tres operadores con la entrada por un puntero, a `-O0` y `-O2`, hospedado y núcleo de 64 bits, y `u16`/`i8` con `--checked` en el núcleo de 64 bits: 5428164 corridas, 0 valores equivocados con 0.45.48 y con 0.45.49. La celda de `bits 16` con puntero y la llamada en medio (trozos de 200 sondas), que daba 625 malas por nivel, da 0 (los núcleos sobre 0xFFFF se rechazan).
+
+Mensajes (185): un cast de una constante en el error de rango como el fuente, y en `bits 16`/`32` un solo error para una constante que no cabe en 32 bits.
+
+Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; SEC-2 no se tocó.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
