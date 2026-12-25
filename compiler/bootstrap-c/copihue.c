@@ -32851,6 +32851,11 @@ static unsigned long long flat_sh_flags(const FlatSec* s) {
     return 7;                  // a named section may hold code and data
 }
 
+// Where the bytes of a section are in the flat image; 0 for one below the origin, which has none.
+static size_t flat_file_off(const FlatSec* s, unsigned long long origin) {
+    return s->start < origin ? 0 : (size_t)(s->start - origin);
+}
+
 static unsigned flat_ph_flags(const FlatSec* s) {
     if (!strcmp(s->name, ".text")) return 5;                 // PF_R | PF_X
     if (s->nobits || !strcmp(s->name, ".data") || !strcmp(s->name, ".bss"))
@@ -33198,11 +33203,14 @@ static int emit_flat_elf(const char* elf_path) {
     }
     fclose(rf);
 
+    // Only a section with bytes in the file must be inside the image (0.45.52, finding 190). nasm puts an
+    // empty .data after the text's alignment, past the end of an image whose text is not a multiple of 4
+    // bytes, and .bss after a section at another address (vstart) can be below the origin; both were
+    // `does not fit`. The file offset of one below the origin (it has no bytes) is that of the origin.
     for (int i = 0; i < nsec; i++) {
-        if (!secs[i].nobits && secs[i].length > 0) nph++;
-        else if (secs[i].nobits && secs[i].length > 0) nph++;
-        if (secs[i].start < origin ||
-            (!secs[i].nobits && secs[i].start - origin + secs[i].length > raw_len)) {
+        if (secs[i].length > 0) nph++;
+        if (!secs[i].nobits && secs[i].length > 0 &&
+            (secs[i].start < origin || secs[i].start - origin + secs[i].length > raw_len)) {
             fprintf(stderr, COMPILER_BIN ": error: section '%s' does not fit the flat image\n",
                     secs[i].name);
             goto done;
@@ -33262,7 +33270,7 @@ static int emit_flat_elf(const char* elf_path) {
             size_t file_off;
             unsigned long long filesz, memsz;
             if (secs[i].length == 0) continue;
-            file_off = (size_t)(secs[i].start - origin);
+            file_off = flat_file_off(&secs[i], origin);
             filesz = secs[i].nobits ? 0 : secs[i].length;
             memsz = secs[i].length;
             ph = elf + 64 + pi * 56;
@@ -33324,7 +33332,7 @@ static int emit_flat_elf(const char* elf_path) {
         unsigned char* sh = elf + shoff + 64;
         int link = 1 + nsec + 2; // .strtab
         for (int i = 0; i < nsec; i++) {
-            size_t file_off = (size_t)(secs[i].start - origin);
+            size_t file_off = flat_file_off(&secs[i], origin);
             wr_u32(sh, (unsigned)shstr_names[i]);
             wr_u32(sh + 4, secs[i].nobits ? 8 : 1);
             wr_u64(sh + 8, flat_sh_flags(&secs[i]));
