@@ -28,9 +28,10 @@ typedef struct {
     int64_t disp;
     int rip;            // [rel sym]: RIP-relative, needs has_sym
     // X_IMM and X_MEM: an unresolved symbol, plus the constant added to it.
-    // For X_IMM without a symbol the value is in imm.
+    // For X_IMM without a symbol the value is in imm. sym is allocated by
+    // x64_parse, of any length, and freed by x64_insn_free.
     int has_sym;
-    char sym[96];
+    char* sym;
     int64_t imm;
     int sym_neg;        // symbol was subtracted (cannot be relocated)
     int shortk, neark;  // "short" / "near" keyword on a jump target
@@ -50,7 +51,7 @@ enum { XR_NONE = 0, XR_64 = 1, XR_PC32 = 2, XR_PLT32 = 4, XR_32 = 10, XR_32S = 1
 typedef struct {
     int off;            // byte offset of the field inside the instruction
     int type;           // XR_*
-    char sym[96];
+    char* sym;          // allocated by x64_encode (any length); freed by x64_enc_free
     int64_t addend;
 } XReloc;
 
@@ -74,17 +75,20 @@ int x64_escaped(const char* s);
 
 // Parse one line of NASM text holding one instruction (no label, no comment
 // needed but a trailing `; comment` is skipped). Returns 0 on success; on
-// failure writes a short reason into err.
+// failure writes a short reason into err. A line and its symbols may be of
+// any length. On success the symbols are allocated: free them with
+// x64_insn_free (on failure nothing is left to free).
 int x64_parse(const char* line, XInsn* in, char* err, size_t errsz);
+void x64_insn_free(XInsn* in);
 
 // One line of generated assembly, classified.
 enum { XL_BLANK, XL_COMMENT, XL_DIRECTIVE, XL_EQU, XL_INSN, XL_LABEL };
 typedef struct {
     int kind;           // XL_*
     int has_label;      // a `name:` came first on the line (XL_LABEL: only that)
-    char label[128];
+    const char* label;  // the label ("" when none), inside the caller's buffer
     char dir[32];       // XL_DIRECTIVE: the directive; for `section` "section .text"
-    char name[128];     // XL_EQU: the constant
+    const char* name;   // XL_EQU: the constant ("" otherwise), inside the caller's buffer
     int64_t val;        // XL_EQU: its value
     char* text;         // XL_INSN: the instruction text (inside the caller's buffer)
 } XLine;
@@ -94,7 +98,9 @@ void x64_classify(char* line, XLine* out);
 
 // Encode. Returns the byte count, or 0 when this encoder does not cover the
 // instruction yet (reason in *why, a static string, when why is not NULL).
+// When out->has_rel, out->rel.sym is a copy of the symbol: x64_enc_free.
 int x64_encode(const XInsn* in, XEnc* out, const char** why);
+void x64_enc_free(XEnc* e);
 
 // Branch with a known displacement. `rel` is measured from the end of the
 // instruction. `short_form` picks rel8 (jmp, jcc) over rel32. Returns the

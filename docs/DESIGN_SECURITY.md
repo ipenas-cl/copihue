@@ -440,6 +440,18 @@ Mensajes (180): un `const` por su nombre con su valor, y la cuenta de un desplaz
 
 Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63 (no medible aquí); SEC-2 no se tocó.
 
+### 2.47 Nombres de más de 95 bytes; la malla con punteros en `bits 16`/`32`, `u16`, `i8` y `--checked` fuera de rango (0.45.48)
+
+Medido antes con 0.45.47 (`35e0717`). Un nombre largo escribía en otra memoria sin aviso (181): el operando de un global se armaba en un búfer de 96 a 160 bytes, así que un guardado en un global de más de 95 bytes iba al global cuyo nombre son esos primeros bytes (en `bits 32` y en 64 bits, hospedado y núcleo), y en el ensamblador propio una llamada a una función de 100 bytes llamaba a la de 95 que es su comienzo. El `@nombre` con el que un `for` omite el chequeo de un arreglo también se cortaba (160 y 80 bytes): un arreglo cuyo nombre fuera ese comienzo podía quedar sin su chequeo. Ahora los nombres no se cortan (o, en una forma rápida con un campo fijo, el nombre que no cabe toma el camino general), y el ensamblador propio toma nombres de cualquier largo.
+
+La malla de §2.46 se llevó a punteros en núcleos de `bits 32` y `bits 16`, a `u16` e `i8` (hospedado y núcleo de 64 bits, con `--checked` y `--pic`), a la familia de la llamada en `bits 16` (sin parámetros, 127: la llamada lee un global que el cuerpo escribe antes) y a los casts a `u16`/`i8` de las celdas de 0.45.47: 8465921 corridas en 388 celdas con 0.45.47, 0 valores equivocados salvo 1875, todos de una causa (183): en `bits 16`, con el núcleo de más de 32 KB desde 0x8000, sus globales quedan sobre 0xFFFF y el desplazamiento de 16 bits los corta. Abierto.
+
+`--checked` con índices fuera de rango, en QEMU: un núcleo de 64 bits con un manejador del vector 6 que mira los bytes en el `rip` guardado; diez contenedores (arreglo local, global, campo de un global y de un local, slice, arreglo global de structs, guardado, `a[i] = a[i] + 1`, `&a[i]`, el campo arreglo de un elemento) × elementos `u8`, `i16`, `i32`, `i64` × largos 1, 3, 8, 200, 256 × índices `i64` `i32` `i16` `i8` `u64` `u32` `u16` `u8` con valores en los bordes (-2^63, -2^32, -1, N - 1, N, 2^32, 2^32 + N - 1, 2^64 - N...), a `-O0`, `-O1` y `-O2`: 68400 sondas, cada fuera de rango es un `ud2` (0F 0B en el `rip`) y cada una dentro de rango sigue; en hospedado, a `-O0` y `-O2`, las 528 sondas dentro de rango de cada contenedor siguen y una muestra de 81 programas fuera de rango por contenedor (1620 corridas) termina con el texto de la trampa y `exit=1`. Ninguna falla con 0.45.47. En `bits 16`/`32` los arreglos no se chequean (diseño, REFERENCE).
+
+Mensajes (182): una operación de constantes en el error de rango y en el de 32 bits se escribe como el fuente, con un `const` por su nombre, igual en un global y en un local.
+
+Abiertos: 183; el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; SEC-2 no se tocó.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.

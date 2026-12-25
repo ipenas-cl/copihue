@@ -10,7 +10,7 @@ tests/errors/const_name_text.lap:25:19: error: shift count 16 + 48 = 64 is outsi
 tests/errors/const_name_text.lap:12:14: error: expected u8, found constant K = 300; u8 holds 0 to 255: write a value in that range, or 'K as u8' for its low 8 bits (44)
      12 | let g1: u8 = K;
         |              ^
-tests/errors/const_name_text.lap:13:18: error: expected u8, found constant value 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+tests/errors/const_name_text.lap:13:18: error: expected u8, found constant value 200 + 100 = 300; u8 holds 0 to 255: write a value in that range, or '(200 + 100) as u8' for its low 8 bits (44)
      13 | let g2: u8 = 200 + 100;
         |                  ^
 tests/errors/const_name_text.lap:18:13: error: constant KW = 0x100000000 does not fit in 32 bits (bits 32)

@@ -1,0 +1,37 @@
+tests/errors/const_op_text.lap:12:18: error: expected u8, found constant value 200 + 100 = 300; u8 holds 0 to 255: write a value in that range, or '(200 + 100) as u8' for its low 8 bits (44)
+     12 | let g1: u8 = 200 + 100;
+        |                  ^
+tests/errors/const_op_text.lap:13:16: error: expected u8, found constant value K + 1 = 301; u8 holds 0 to 255: write a value in that range, or '(K + 1) as u8' for its low 8 bits (45)
+     13 | let g2: u8 = K + 1;
+        |                ^
+tests/errors/const_op_text.lap:14:14: error: expected u8, found constant value -K = -300; u8 holds 0 to 255: write a value in that range, or '(-K) as u8' for its low 8 bits (212)
+     14 | let g3: u8 = -K;
+        |              ^
+tests/errors/const_op_text.lap:15:14: error: expected u8, found constant K = 300; u8 holds 0 to 255: write a value in that range, or 'K as u8' for its low 8 bits (44)
+     15 | let g4: u8 = K;
+        |              ^
+tests/errors/const_op_text.lap:20:16: error: constant KW + KW = 0x100000000 does not fit in 32 bits (bits 32)
+     20 |     if (t < KW + KW) { go = 1; }
+        |                ^
+tests/errors/const_op_text.lap:21:20: error: constant (KW * 2) + 1 = 0x100000001 does not fit in 32 bits (bits 32)
+     21 |     if (t < KW * 2 + 1) { go = 2; }
+        |                    ^
+tests/errors/const_op_text.lap:25:21: error: expected u8, found constant value 200 + 100 = 300; u8 holds 0 to 255: write a value in that range, or '(200 + 100) as u8' for its low 8 bits (44)
+     25 |     let a: u8 = 200 + 100;
+        |                     ^
+tests/errors/const_op_text.lap:26:19: error: expected u8, found constant value K + 1 = 301; u8 holds 0 to 255: write a value in that range, or '(K + 1) as u8' for its low 8 bits (45)
+     26 |     let b: u8 = K + 1;
+        |                   ^
+tests/errors/const_op_text.lap:27:25: error: expected u8, found constant value (K + 1) * 2 = 602; u8 holds 0 to 255: write a value in that range, or '((K + 1) * 2) as u8' for its low 8 bits (90)
+     27 |     let c: u8 = (K + 1) * 2;
+        |                         ^
+tests/errors/const_op_text.lap:28:20: error: expected u8, found constant value KH + 1 = 0x12D; u8 holds 0 to 255: write a value in that range, or '(KH + 1) as u8' for its low 8 bits (45)
+     28 |     let d: u8 = KH + 1;
+        |                    ^
+tests/errors/const_op_text.lap:29:17: error: expected u8, found constant value -K = -300; u8 holds 0 to 255: write a value in that range, or '(-K) as u8' for its low 8 bits (212)
+     29 |     let e: u8 = -K;
+        |                 ^
+tests/errors/const_op_text.lap:30:17: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+     30 |     let f: u8 = 300;
+        |                 ^
+12 errors, compilation failed

@@ -46,7 +46,7 @@ typedef struct {
     long it;
     int line, mem, fwd_const, nsym;
     char* text;
-    char sym[3][256];
+    char* sym[3];       // the symbols it names, qualified
 } FwdRef;
 
 typedef struct {
@@ -229,13 +229,17 @@ static int parse_int(const char* s, int64_t* v) {
     return parse_num(s, v, &big) && !big;
 }
 
-// Full name of a label reference: `.x` belongs to the last non-local label.
-static int qualify(Ctx* c, int line, const char* parent, const char* name, char* out, size_t n) {
-    if (name[0] == '.') {
-        if (!parent[0]) return fail(c, line, "local label '%s' with no label before it", name);
-        if (snprintf(out, n, "%s%s", parent, name) >= (int)n) return fail(c, line, "label name too long");
-    } else if (snprintf(out, n, "%s", name) >= (int)n) return fail(c, line, "label name too long");
-    return 0;
+// Full name of a label reference, allocated (any length): `.x` belongs to the
+// last non-local label. NULL (and the error) for a local label before any.
+static char* qualify(Ctx* c, int line, const char* parent, const char* name) {
+    if (name[0] != '.') return asm_strdup(name);
+    if (!parent[0]) { fail(c, line, "local label '%s' with no label before it", name); return NULL; }
+    size_t a = strlen(parent), b = strlen(name);
+    char* full = malloc(a + b + 1);
+    if (!full) { fprintf(stderr, "asm: out of memory\n"); exit(1); }
+    memcpy(full, parent, a);
+    memcpy(full + a, name, b + 1);
+    return full;
 }
 
 static int define_label(Ctx* c, int line, const char* full, int sec) {
@@ -270,22 +274,23 @@ static int collect_equs(Ctx* c, const char* src) {
         if (nl) *nl = 0;
         line++;
         char* raw = asm_strdup(p);
+        char* work = asm_strdup(p);     // x64_classify ends the name in its buffer
         XLine x;
-        x64_classify(raw, &x);
+        x64_classify(work, &x);
         if (x.kind == XL_EQU) {
             char* q = strstr(raw, x.name);
             int64_t v, old;
             q = q ? q + strlen(x.name) : NULL;
             while (q && isspace((unsigned char)*q)) q++;
             if (!q || strncmp(q, "equ", 3) || !parse_int(trim(q + 3), &v)) {
-                free(raw); free(copy);
+                free(raw); free(work); free(copy);
                 return fail(c, line, "equ '%s' needs a plain integer value", x.name);
             }
-            if (equ_find(c, x.name, &old)) { free(raw); free(copy); return fail(c, line, "equ '%s' defined twice", x.name); }
+            if (equ_find(c, x.name, &old)) { free(raw); free(work); free(copy); return fail(c, line, "equ '%s' defined twice", x.name); }
             if (c->nequ == c->capequ) { c->capequ = c->capequ ? c->capequ * 2 : 64; c->equ = realloc(c->equ, (size_t)c->capequ * sizeof *c->equ); }
             c->equ[c->nequ].name = asm_strdup(x.name); c->equ[c->nequ].v = v; c->equ[c->nequ].line = line; c->nequ++;
         }
-        free(raw);
+        free(raw); free(work);
         p = nl ? nl + 1 : NULL;
     }
     free(copy);
@@ -294,7 +299,7 @@ static int collect_equs(Ctx* c, const char* src) {
 
 // ---- data directives (M3) ----------------------------------------------------
 
-typedef struct { int64_t v; char sym[256]; int has_sym; } DVal;
+typedef struct { int64_t v; char* sym; int has_sym; } DVal;     // sym: allocated, qualified
 
 static int ident_start(int ch) { return isalpha(ch) || ch == '_' || ch == '.'; }
 static int ident_part(int ch) { return isalnum(ch) || ch == '_' || ch == '.' || ch == '$' || ch == '@' || ch == '#' || ch == '~'; }
@@ -308,23 +313,22 @@ static int parse_dval(Ctx* c, int line, const char* parent, const char* dir, int
     if (ident_start((unsigned char)*s)) {
         char* e = s;
         while (ident_part((unsigned char)*e)) e++;
-        char save = *e;
-        *e = 0;
-        char name[256];
-        snprintf(name, sizeof name, "%s", s);
-        *e = save;
+        char* name = asm_strdup(s);
+        name[e - s] = 0;
         char* rest = trim(e);
         int64_t off = 0;
         if (*rest) {
             int sign = *rest == '-' ? -1 : *rest == '+' ? 1 : 0;
-            if (!sign || !parse_int(trim(rest + 1), &off)) return fail(c, line, "%s takes a label with at most one +/- integer: '%s'", dir, s);
+            if (!sign || !parse_int(trim(rest + 1), &off)) { free(name); return fail(c, line, "%s takes a label with at most one +/- integer: '%s'", dir, s); }
             off *= sign;
         }
         int64_t cv;
-        if (equ_find(c, name, &cv)) v = cv + off;
+        if (equ_find(c, name, &cv)) { v = cv + off; free(name); }
         else {
-            if (w != 4 && w != 8) return fail(c, line, "%s cannot hold the address of a label (only dd and dq)", dir);
-            if (qualify(c, line, parent, name, out->sym, sizeof out->sym)) return -1;
+            if (w != 4 && w != 8) { free(name); return fail(c, line, "%s cannot hold the address of a label (only dd and dq)", dir); }
+            out->sym = qualify(c, line, parent, name);
+            free(name);
+            if (!out->sym) return -1;
             out->has_sym = 1;
             out->v = off;
             return 0;
@@ -448,7 +452,7 @@ static int data_directive(Ctx* c, int sec, int line, const char* dir, char* args
                 Item* it = add_item(c, IT_BYTES, line);
                 pool_put(c, it, buf, w);
                 if (d->has_sym) {
-                    it->rel = (XReloc){0, type, "", d->v};
+                    it->rel = (XReloc){0, type, NULL, d->v};
                     it->rsym = asm_strdup(d->sym);
                 }
             } else {
@@ -460,13 +464,60 @@ static int data_directive(Ctx* c, int sec, int line, const char* dir, char* args
             }
         }
     }
+    for (size_t i = 0; i < nv; i++) free(vals[i].sym);
     free(vals);
+    return rc;
+}
+
+// One instruction of .text (text, parsed into in) at line, after the label parent.
+static int read_insn(Ctx* c, int line, const char* parent, const char* text, const XInsn* in) {
+    if (is_branch_mnem(in->mnem) && in->nops == 1 && in->op[0].kind == X_IMM && in->op[0].has_sym) {
+        const XOp* o = &in->op[0];
+        if (in->lock || in->rep || o->imm != 0 || o->sym_neg) return fail(c, line, "branch to a label with prefix or offset not supported: '%s'", text);
+        char* full = qualify(c, line, parent, o->sym);
+        if (!full) return -1;
+        if (!strcmp(in->mnem, "call") && (o->shortk || o->neark)) { free(full); return fail(c, line, "call takes no short/near"); }
+        Item* it = add_item(c, IT_BRANCH, line);
+        snprintf(it->mnem, sizeof it->mnem, "%s", in->mnem);
+        it->is_call = !strcmp(in->mnem, "call");
+        it->is_jmp = !strcmp(in->mnem, "jmp");
+        it->shortk = o->shortk;
+        it->forcelong = o->neark;
+        it->islong = it->is_call || o->neark;
+        it->target = full;
+        return 0;
+    }
+    XEnc e; const char* why = NULL;
+    if (x64_encode(in, &e, &why) <= 0) return fail(c, line, "instruction not covered (%s): '%s'", why ? why : "?", text);
+    Item* it = add_item(c, IT_BYTES, line);
+    pool_put(c, it, e.b, e.n);
+    c->p1 = realloc(c->p1, (size_t)(c->np1 + 1) * sizeof *c->p1);
+    FwdRef* fr = &c->p1[c->np1++];
+    memset(fr, 0, sizeof *fr);
+    fr->it = (long)(it - c->it); fr->line = line; fr->fwd_const = saw_fwd;
+    fr->text = asm_strdup(text);
+    for (int k = 0; k < in->nops; k++) {
+        if (in->op[k].kind == X_MEM) fr->mem = 1;
+        if (in->op[k].has_sym && fr->nsym < 3 && (in->op[k].sym[0] != '.' || parent[0]))
+            fr->sym[fr->nsym++] = qualify(c, line, parent, in->op[k].sym);
+    }
+    int rc = 0;
+    if (e.has_rel) {
+        char* full = qualify(c, line, parent, e.rel.sym);
+        if (!full) rc = -1;
+        else {
+            it->rel = e.rel;
+            it->rel.sym = NULL;      // the name is rsym
+            it->rsym = full;
+        }
+    }
+    x64_enc_free(&e);
     return rc;
 }
 
 static int read_lines(Ctx* c, const char* src) {
     char* copy = asm_strdup(src);
-    char parent[128] = "";
+    char* parent = asm_strdup("");     // the last non-local label
     int sec = ASM_SEC_TEXT, line = 0, rc = 0;
     for (char* p = copy; p && rc == 0; ) {
         char* nl = strchr(p, '\n');
@@ -480,10 +531,12 @@ static int read_lines(Ctx* c, const char* src) {
         if (x.kind == XL_BLANK || x.kind == XL_COMMENT) goto next;
         if (x.kind == XL_EQU) goto next;
         if (x.has_label) {
-            char full[256];
-            if (qualify(c, line, parent, x.label, full, sizeof full)) { rc = -1; goto next; }
-            if (x.label[0] != '.') snprintf(parent, sizeof parent, "%s", x.label);
-            if (define_label(c, line, full, sec)) { rc = -1; goto next; }
+            char* full = qualify(c, line, parent, x.label);
+            if (!full) { rc = -1; goto next; }
+            if (x.label[0] != '.') { free(parent); parent = asm_strdup(x.label); }
+            rc = define_label(c, line, full, sec);
+            free(full);
+            if (rc) goto next;
         }
         if (x.kind == XL_LABEL) goto next;
         if (x.kind == XL_DIRECTIVE) {
@@ -523,50 +576,13 @@ static int read_lines(Ctx* c, const char* src) {
             G = c; x64_set_consts(const_cb, NULL);
             cur_line = line; saw_fwd = 0; p1_mode = 0;
             if (x64_parse(x.text, &in, perr, sizeof perr)) { rc = fail(c, line, "%s: '%s'", perr, x.text); goto next; }
-            if (is_branch_mnem(in.mnem) && in.nops == 1 && in.op[0].kind == X_IMM && in.op[0].has_sym) {
-                const XOp* o = &in.op[0];
-                if (in.lock || in.rep || o->imm != 0 || o->sym_neg) { rc = fail(c, line, "branch to a label with prefix or offset not supported: '%s'", x.text); goto next; }
-                char full[256];
-                if (qualify(c, line, parent, o->sym, full, sizeof full)) { rc = -1; goto next; }
-                Item* it = add_item(c, IT_BRANCH, line);
-                snprintf(it->mnem, sizeof it->mnem, "%s", in.mnem);
-                it->is_call = !strcmp(in.mnem, "call");
-                it->is_jmp = !strcmp(in.mnem, "jmp");
-                it->shortk = o->shortk;
-                it->forcelong = o->neark;
-                it->islong = it->is_call || o->neark;
-                if (it->is_call && (o->shortk || o->neark)) { rc = fail(c, line, "call takes no short/near"); goto next; }
-                it->target = asm_strdup(full);
-                goto next;
-            }
-            XEnc e; const char* why = NULL;
-            if (x64_encode(&in, &e, &why) <= 0) { rc = fail(c, line, "instruction not covered (%s): '%s'", why ? why : "?", x.text); goto next; }
-            Item* it = add_item(c, IT_BYTES, line);
-            pool_put(c, it, e.b, e.n);
-            {
-                c->p1 = realloc(c->p1, (size_t)(c->np1 + 1) * sizeof *c->p1);
-                FwdRef* fr = &c->p1[c->np1++];
-                memset(fr, 0, sizeof *fr);
-                fr->it = (long)(it - c->it); fr->line = line; fr->fwd_const = saw_fwd;
-                fr->text = asm_strdup(x.text);
-                for (int k = 0; k < in.nops; k++) {
-                    if (in.op[k].kind == X_MEM) fr->mem = 1;
-                    if (in.op[k].has_sym && fr->nsym < 3) {
-                        char full[256];
-                        if (!qualify(c, line, parent, in.op[k].sym, full, sizeof full)) snprintf(fr->sym[fr->nsym++], 256, "%s", full);
-                    }
-                }
-            }
-            if (e.has_rel) {
-                char full[256];
-                if (qualify(c, line, parent, e.rel.sym, full, sizeof full)) { rc = -1; goto next; }
-                it->rel = e.rel;
-                it->rsym = asm_strdup(full);
-            }
+            rc = read_insn(c, line, parent, x.text, &in);
+            x64_insn_free(&in);
         }
     next:
         free(raw); free(work);
     }
+    free(parent);
     free(copy);
     return rc;
 }
@@ -627,7 +643,7 @@ static void reloc_push(Ctx* c, AsmOut* o, size_t* caps, int in, long off, int ty
     AsmReloc* r = &sc->rel[sc->nrel++];
     memset(r, 0, sizeof *r);
     r->in = in; r->off = (int)off; r->type = type; r->sec = s->sec;
-    snprintf(r->sym, sizeof r->sym, "%s", SEC_NAME[s->sec]);
+    r->sym = asm_strdup(SEC_NAME[s->sec]);
     r->addend = addend + (s->sec == ASM_SEC_TEXT ? sym_addr(c, s) : s->off);
 }
 
@@ -638,7 +654,7 @@ static void reloc_push_ext(AsmOut* o, size_t* caps, int in, long off, int type, 
     AsmReloc* r = &sc->rel[sc->nrel++];
     memset(r, 0, sizeof *r);
     r->in = in; r->off = (int)off; r->type = type; r->sec = ASM_SEC_UNDEF;
-    snprintf(r->sym, sizeof r->sym, "%s", name);
+    r->sym = asm_strdup(name);
     r->addend = addend;
 }
 
@@ -667,7 +683,12 @@ static int pass1_sizes(Ctx* c) {
         XInsn in1; XEnc e1; char perr1[96]; const char* why1 = NULL;
         cur_line = fr->line;
         p1_mode = fr->mem ? 2 : 1;
-        int ok = x64_parse(fr->text, &in1, perr1, sizeof perr1) == 0 && x64_encode(&in1, &e1, &why1) > 0;
+        int ok = 0;
+        if (x64_parse(fr->text, &in1, perr1, sizeof perr1) == 0) {
+            ok = x64_encode(&in1, &e1, &why1) > 0;
+            if (ok) x64_enc_free(&e1);
+            x64_insn_free(&in1);
+        }
         p1_mode = 0;
         if (!ok) return fail(c, fr->line, "no size for nasm's first pass, where a symbol defined further down is unknown: '%s'", fr->text);
         it->n1 = e1.n;
@@ -817,7 +838,10 @@ static int assemble_text(const char* src, AsmOut* out, char* err, size_t errsz, 
     free(c.tab);
     for (long i = 0; i < c.nit; i++) { free(c.it[i].rsym); free(c.it[i].target); }
     free(c.it); free(c.pool); free(c.addr);
-    for (long i = 0; i < c.np1; i++) free(c.p1[i].text);
+    for (long i = 0; i < c.np1; i++) {
+        free(c.p1[i].text);
+        for (int k = 0; k < c.p1[i].nsym; k++) free(c.p1[i].sym[k]);
+    }
     free(c.p1);
     for (int k = 0; k < ASM_NSEC; k++) free(c.dbuf[k]);
     for (size_t i = 0; i < c.ndr; i++) free(c.dr[i].sym);
@@ -841,7 +865,10 @@ int asm_assemble_obj(const char* src, AsmOut* out, char* err, size_t errsz) {
 }
 
 void asm_free(AsmOut* o) {
-    for (int k = 0; k < ASM_NSEC; k++) { free(o->sec[k].bytes); free(o->sec[k].rel); }
+    for (int k = 0; k < ASM_NSEC; k++) {
+        for (size_t i = 0; i < o->sec[k].nrel; i++) free(o->sec[k].rel[i].sym);
+        free(o->sec[k].bytes); free(o->sec[k].rel);
+    }
     free(o->br);
     for (size_t i = 0; i < o->nsym; i++) free(o->sym[i].name);
     free(o->sym);

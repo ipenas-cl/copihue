@@ -1,10 +1,10 @@
-tests/errors/memfix_lit_arith_over.lap:7:21: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+tests/errors/memfix_lit_arith_over.lap:7:21: error: expected u8, found constant value 200 + 100 = 300; u8 holds 0 to 255: write a value in that range, or '(200 + 100) as u8' for its low 8 bits (44)
       7 |     let a: u8 = 200 + 100;
         |                     ^
-tests/errors/memfix_lit_arith_over.lap:8:13: error: argument 1 of 'take8': expected u8, found integer literal 512; u8 holds 0 to 255: write a value in that range, or '512 as u8' for its low 8 bits (0)
+tests/errors/memfix_lit_arith_over.lap:8:13: error: argument 1 of 'take8': expected u8, found constant value 1 << 9 = 512; u8 holds 0 to 255: write a value in that range, or '(1 << 9) as u8' for its low 8 bits (0)
       8 |     take8(1 << 9);
         |             ^
-tests/errors/memfix_lit_arith_over.lap:14:18: error: return value: expected i16, found integer literal 60000; i16 holds -32768 to 32767: write a value in that range, or '60000 as i16' for its low 16 bits (-5536)
+tests/errors/memfix_lit_arith_over.lap:14:18: error: return value: expected i16, found constant value 30000 + 30000 = 60000; i16 holds -32768 to 32767: write a value in that range, or '(30000 + 30000) as i16' for its low 16 bits (-5536)
      14 |     return 30000 + 30000;
         |                  ^
 3 errors, compilation failed
