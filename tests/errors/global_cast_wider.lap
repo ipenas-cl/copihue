@@ -1,0 +1,14 @@
+// A global whose initializer is a cast to a wider integer type (0.45.50): the same error as a local
+// let, also when the value fits. Up to 0.45.49 `let G: u8 = 5 as u16;` compiled while the local was
+// refused with `expected u8, found u16`. A value that does not fit keeps its range error
+// (tests/errors/const_cast_text.lap), and the fix each message writes compiles.
+const K = 7;
+let G: u8 = 5 as u16;
+let H: u16 = K as u32;
+let I: i8 = (2 + 3) as i64;
+let A: [u8; 2] = [5 as u16, 1];
+let OK: u8 = 5 as u16 as u8;
+
+fn main() -> i64 {
+    return G as i64;
+}

@@ -31724,14 +31724,19 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         if (is_int) {
             // `x as u32` where the slot is 32 bits wide is a reinterpretation, as in a local let.
             int cb, cs;
-            if (e->type == AST_CAST && !(e->is_pointer & 1) && e->value &&
-                int_name(e->value, &cb, &cs) && cb == bits)
+            int cast = e->type == AST_CAST && !(e->is_pointer & 1) && e->value && int_name(e->value, &cb, &cs);
+            if (cast && cb == bits)
                 v = wrap_to_int(bits, sg, v);
             else if (bits < 64 && !lit_fits(bits, sg, v)) {
                 // On the operator, as in a local and at -O2, where the parser folded it (0.45.47; before,
                 // -O0 put it on the first literal of the expression).
                 diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, NULL,
                                ty_from_spelled(NULL, tname), ty_lit(v), "constant value", e);
+                return 1;
+            } else if (cast && cb > bits) {
+                // A cast to a wider integer is that type, as in a local let, even when its value fits
+                // (0.45.50; before, `let G: u8 = 5 as u16;` compiled and the local was refused).
+                diag_int_wider(e, NULL, ty_from_spelled(NULL, tname), ty_from_spelled(NULL, e->value));
                 return 1;
             }
         }
