@@ -8023,8 +8023,70 @@ typedef struct {
     int own;          // 1: this pointer value is `own *T` (a local, or a call that returns one)
     int hex;          // the literal was written in hex (AF_HEX_LIT): lit_source_spelling writes it so
     long long litv;
-    char disp[160];
+    const char* disp; // the type as written, interned (ty_intern): never NULL, no limit (finding 184)
 } VTy;
+
+// The spellings of the types the checker writes, each kept once for the whole compilation: a VTy is
+// copied by value, and its disp points here. Before 0.45.49 it was a char[160], and a type of more
+// than 159 bytes was cut: `let p = &s;` of a struct of a 200-byte name whose first 158 bytes were
+// the name of another struct read and stored p.b at that other struct's offset (finding 184).
+static char** g_ty_names;
+static size_t g_ty_names_cap, g_ty_names_n;
+
+static size_t ty_name_hash(const char* s) {
+    size_t h = 5381;
+    while (*s) h = h * 33 + (unsigned char)*s++;
+    return h;
+}
+
+static const char* ty_intern(const char* s) {
+    size_t i;
+    if (!s) s = "";
+    if (2 * (g_ty_names_n + 1) > g_ty_names_cap) {
+        size_t cap = g_ty_names_cap ? 2 * g_ty_names_cap : 256;
+        char** t = calloc(cap, sizeof *t);
+        if (!t) { fprintf(stderr, "Out of memory\n"); exit(1); }
+        for (size_t k = 0; k < g_ty_names_cap; k++) {
+            if (!g_ty_names[k]) continue;
+            for (i = ty_name_hash(g_ty_names[k]) & (cap - 1); t[i]; i = (i + 1) & (cap - 1)) {}
+            t[i] = g_ty_names[k];
+        }
+        free(g_ty_names);
+        g_ty_names = t;
+        g_ty_names_cap = cap;
+    }
+    for (i = ty_name_hash(s) & (g_ty_names_cap - 1); g_ty_names[i]; i = (i + 1) & (g_ty_names_cap - 1))
+        if (!strcmp(g_ty_names[i], s)) return g_ty_names[i];
+    g_ty_names[i] = strdup(s);
+    if (!g_ty_names[i]) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    g_ty_names_n++;
+    return g_ty_names[i];
+}
+
+static const char* ty_internf(const char* fmt, ...) {
+    va_list ap;
+    char small[128];
+    va_start(ap, fmt);
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    va_end(ap);
+    if (n < (int)sizeof small) return ty_intern(n < 0 ? "" : small);
+    char* big = malloc((size_t)n + 1);
+    if (!big) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    va_start(ap, fmt);
+    vsnprintf(big, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    const char* r = ty_intern(big);
+    free(big);
+    return r;
+}
+
+// A VTy with no kind and an empty spelling: what memset to 0 gave while disp was an array.
+static VTy ty_blank(void) {
+    VTy t;
+    memset(&t, 0, sizeof t);
+    t.disp = "";
+    return t;
+}
 
 // The literal value v fits an integer of bits bits, signed or not. A literal written as 2^63 or
 // more (AF_WIDE_LIT, VTy.lit == 2) is those 64 bits: lit_value_fits takes it for a u64 too.
@@ -8110,16 +8172,16 @@ static const char* after_star(const char* disp) {
 }
 
 static VTy ty_unk(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_UNK;
-    snprintf(t.disp, sizeof t.disp, "untyped");
+    t.disp = "untyped";
     return t;
 }
 
 static VTy ty_i64(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_INT; t.bits = 64; t.sg = 1;
-    snprintf(t.disp, sizeof t.disp, "i64");
+    t.disp = "i64";
     return t;
 }
 
@@ -8154,58 +8216,61 @@ static VTy ty_negated_lit(VTy c) {
 }
 
 static VTy ty_addr(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_ADDR; t.addr_int = 1;
-    snprintf(t.disp, sizeof t.disp, "address");
+    t.disp = "address";
     return t;
 }
 
 static VTy ty_mem(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_MEM;
-    snprintf(t.disp, sizeof t.disp, "address");
+    t.disp = "address";
     return t;
 }
 
 static VTy ty_from_spelled(Codegen* cg, const char* spelled) {
-    VTy t; memset(&t, 0, sizeof t);
-    char canon[160];
-    canon_type(spelled ? spelled : "", canon, (int)sizeof canon);
-    if (!canon[0]) return ty_unk();
-    if (canon[0] == '*') {
-        t.kind = VK_PTR;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    if (canon[0] == '[') return ty_unk();
+    VTy t = ty_blank();
+    if (!spelled) spelled = "";
+    // canon_type writes no more than it reads: `*mut volatile T` is `*volatile T`.
+    size_t cap = strlen(spelled) + 1;
+    char small[160];
+    char* canon = cap <= sizeof small ? small : malloc(cap);
+    if (!canon) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    canon_type(spelled, canon, (int)cap);
     int bits = 64, sg = 1;
-    if (int_name(canon, &bits, &sg)) {
-        t.kind = VK_INT; t.bits = bits; t.sg = sg;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    if (cg && cg->types && typetab_lookup(cg->types, canon)) {
-        t.kind = VK_STRUCT;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    if (enum_lookup(canon)) {
-        t.kind = VK_ENUM;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    t.kind = VK_UNK;
-    snprintf(t.disp, sizeof t.disp, "%s", canon);
+    if (!canon[0] || canon[0] == '[') t = ty_unk();
+    else if (canon[0] == '*') t.kind = VK_PTR;
+    else if (int_name(canon, &bits, &sg)) { t.kind = VK_INT; t.bits = bits; t.sg = sg; }
+    else if (cg && cg->types && typetab_lookup(cg->types, canon)) t.kind = VK_STRUCT;
+    else if (enum_lookup(canon)) t.kind = VK_ENUM;
+    else t.kind = VK_UNK;
+    if (canon[0] && canon[0] != '[') t.disp = ty_intern(canon);
+    if (canon != small) free(canon);
+    return t;
+}
+
+// The type spelled by fmt: ty_from_spelled of a text of any length.
+static VTy ty_from_spelledf(Codegen* cg, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    char* s = malloc((size_t)(n > 0 ? n : 0) + 1);
+    if (!s) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    va_start(ap, fmt);
+    vsnprintf(s, (size_t)(n > 0 ? n : 0) + 1, fmt, ap);
+    va_end(ap);
+    VTy t = ty_from_spelled(cg, s);
+    free(s);
     return t;
 }
 
 static VTy with_volatile_ptr(VTy p) {
-    char raw[220];
     VTy n;
     if (p.kind != VK_PTR || p.disp[0] != '*' || !strncmp(p.disp + 1, "volatile ", 9))
         return p;
-    snprintf(raw, sizeof raw, "*volatile %s", p.disp + 1);
-    n = ty_from_spelled(NULL, raw);
+    n = ty_from_spelledf(NULL, "*volatile %s", p.disp + 1);
     n.addr_int = p.addr_int;
     return n;
 }
@@ -8222,39 +8287,28 @@ static VTy field_vty(Codegen* cg, const StructField* f) {
 // so `**u8` is base `*u8` with the pointer bit set.
 static VTy ty_decl(Codegen* cg, int full, int ptr_bits, const char* base) {
     if (full) return ty_from_spelled(cg, base);
-    if (ptr_bits & 1) {
-        char raw[220];
-        snprintf(raw, sizeof raw, "*%s%s%s",
-                 (ptr_bits & 4) ? "volatile " : "",
-                 (ptr_bits & 2) ? "mut " : "",
-                 base ? base : "");
-        return ty_from_spelled(cg, raw);
-    }
+    if (ptr_bits & 1)
+        return ty_from_spelledf(cg, "*%s%s%s",
+                                (ptr_bits & 4) ? "volatile " : "",
+                                (ptr_bits & 2) ? "mut " : "",
+                                base ? base : "");
     return ty_from_spelled(cg, base);
 }
 
 static VTy sym_vty(Codegen* cg, Symbol* s) {
     if (!s) return ty_unk();
     if (s->is_slice) {
-        VTy t; memset(&t, 0, sizeof t);
+        VTy t = ty_blank();
         t.kind = VK_SLICE;
-        snprintf(t.disp, sizeof t.disp, "[]%s", s->type_name ? s->type_name : "i64");
+        t.disp = ty_internf("[]%s", s->type_name ? s->type_name : "i64");
         return t;
     }
     if (s->type_name && !strcmp(s->type_name, "__addr__")) return ty_addr();
-    if (s->is_array && s->type_name) {
-        char raw[200];
-        snprintf(raw, sizeof raw, "*%s", s->type_name);
-        return ty_from_spelled(cg, raw);
-    }
+    if (s->is_array && s->type_name) return ty_from_spelledf(cg, "*%s", s->type_name);
     if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) {
         VTy p;
         if (s->type_name && s->type_name[0] == '*') p = ty_from_spelled(cg, s->type_name);
-        else {
-            char raw[200];
-            snprintf(raw, sizeof raw, "*%s", s->type_name ? s->type_name : "u8");
-            p = ty_from_spelled(cg, raw);
-        }
+        else p = ty_from_spelledf(cg, "*%s", s->type_name ? s->type_name : "u8");
         p.addr_int = s->as_int;
         if (s->volatile_pointee) p = with_volatile_ptr(p);
         if (s->drop_kind == 1) p.own = 1;
@@ -8267,26 +8321,17 @@ static VTy sym_vty(Codegen* cg, Symbol* s) {
 static VTy global_vty(Codegen* cg, GlobalVar* g) {
     if (!g) return ty_unk();
     if (g->is_slice) {
-        VTy t; memset(&t, 0, sizeof t);
+        VTy t = ty_blank();
         t.kind = VK_SLICE;
-        snprintf(t.disp, sizeof t.disp, "[]%s",
-                 g->elem_type ? g->elem_type : (g->type_name ? g->type_name : "i64"));
+        t.disp = ty_internf("[]%s", g->elem_type ? g->elem_type : (g->type_name ? g->type_name : "i64"));
         return t;
     }
-    if (g->is_array && g->elem_type) {
-        char raw[200];
-        snprintf(raw, sizeof raw, "*%s", g->elem_type);
-        return ty_from_spelled(cg, raw);
-    }
+    if (g->is_array && g->elem_type) return ty_from_spelledf(cg, "*%s", g->elem_type);
     if (g->is_pointer) {
-        char raw[200];
         const char* base = g->pointee_type ? g->pointee_type : g->type_name;
-        snprintf(raw, sizeof raw, "*%s", base ? base : "");
-        {
-            VTy p = ty_from_spelled(cg, raw);
-            if (g->volatile_pointee) p = with_volatile_ptr(p);
-            return p;
-        }
+        VTy p = ty_from_spelledf(cg, "*%s", base ? base : "");
+        if (g->volatile_pointee) p = with_volatile_ptr(p);
+        return p;
     }
     if (g->type_name) return ty_from_spelled(cg, g->type_name);
     return ty_unk();
@@ -8321,9 +8366,7 @@ static void bind_vty(Symbol* s, VTy t) {
 
 static VTy ty_pointer_to(VTy elem) {
     if (elem.kind == VK_UNK || elem.kind == VK_ADDR || !elem.disp[0]) return ty_addr();
-    char raw[200];
-    snprintf(raw, sizeof raw, "*%s", elem.disp);
-    return ty_from_spelled(NULL, raw);
+    return ty_from_spelledf(NULL, "*%s", elem.disp);
 }
 
 static VTy expr_ty(Codegen* cg, AstNode* n);
@@ -8356,37 +8399,24 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
         if (!s && !g && find_func(cg, c->name)) return ty_i64();
         if (s) {
             if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return ty_pointer_to(sym_vty(cg, s));
-            if (s->type_name) {
-                char raw[200];
-                snprintf(raw, sizeof raw, "*%s%s", s->is_volatile ? "volatile " : "", s->type_name);
-                return ty_from_spelled(cg, raw);
-            }
+            if (s->type_name)
+                return ty_from_spelledf(cg, "*%s%s", s->is_volatile ? "volatile " : "", s->type_name);
             return ty_addr();
         }
         if (g) {
             if (g->is_pointer) return ty_pointer_to(global_vty(cg, g));
-            if (g->is_array && g->elem_type) {
-                char raw[200];
-                snprintf(raw, sizeof raw, "*%s", g->elem_type);
-                return ty_from_spelled(cg, raw);
-            }
-            if (g->type_name) {
-                char raw[200];
-                snprintf(raw, sizeof raw, "*%s%s",
-                         (g->is_volatile && !g->is_array) ? "volatile " : "", g->type_name);
-                return ty_from_spelled(cg, raw);
-            }
+            if (g->is_array && g->elem_type) return ty_from_spelledf(cg, "*%s", g->elem_type);
+            if (g->type_name)
+                return ty_from_spelledf(cg, "*%s%s", (g->is_volatile && !g->is_array) ? "volatile " : "",
+                                        g->type_name);
         }
     }
     if (c->type == AST_FIELD_ACCESS) {
         StructField* f = access_field(cg, c);
         StructField* af = array_field(cg, c);
         VTy inner = af ? ty_from_spelled(cg, af->type_name) : ty_field(cg, c);
-        if (f && f->is_volatile && inner.disp[0] && inner.disp[0] != '*') {
-            char raw[220];
-            snprintf(raw, sizeof raw, "*volatile %s", inner.disp);
-            return ty_from_spelled(cg, raw);
-        }
+        if (f && f->is_volatile && inner.disp[0] && inner.disp[0] != '*')
+            return ty_from_spelledf(cg, "*volatile %s", inner.disp);
         return ty_pointer_to(inner);
     }
     return ty_pointer_to(expr_ty(cg, c));
@@ -8410,19 +8440,15 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
             if (!strcmp(n->name, "len")) return ty_i64();
             if (!strcmp(n->name, "cap") && s && s->is_vec) return ty_i64();
             if (!strcmp(n->name, "cap")) return ty_unk();
-            char raw[200];
-            snprintf(raw, sizeof raw, "*%s", elem);
-            return ty_from_spelled(cg, raw);
+            return ty_from_spelledf(cg, "*%s", elem);
         }
     }
     if (n->children[0] && n->children[0]->type != AST_IDENT &&
         (!strcmp(n->name, "ptr") || !strcmp(n->name, "len"))) {
         VTy b = expr_ty(cg, n->children[0]);
         if (b.kind == VK_SLICE && b.disp[0] == '[' && b.disp[1] == ']') {
-            char raw[200];
             if (!strcmp(n->name, "len")) return ty_i64();
-            snprintf(raw, sizeof raw, "*%s", b.disp + 2);
-            return ty_from_spelled(cg, raw);
+            return ty_from_spelledf(cg, "*%s", b.disp + 2);
         }
     }
     if (array_field(cg, n)) return ty_unk();     // not a value: whole_array_field says so
@@ -8431,9 +8457,9 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
     StructField* f = typetab_field(cg->types, rec, n->name);
     if (!f || !f->type_name) return ty_unk();
     if (f->is_slice) {
-        VTy t; memset(&t, 0, sizeof t);
+        VTy t = ty_blank();
         t.kind = VK_SLICE;
-        snprintf(t.disp, sizeof t.disp, "%s", f->type_name);
+        t.disp = ty_intern(f->type_name);
         return t;
     }
     return field_vty(cg, f);
@@ -8766,9 +8792,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
             }
         }
         if (n->qual && enum_lookup(n->qual)) {
-            VTy t; memset(&t, 0, sizeof t);
+            VTy t = ty_blank();
             t.kind = VK_ENUM;
-            snprintf(t.disp, sizeof t.disp, "%s", n->qual);
+            t.disp = ty_intern(n->qual);
             return t;
         }
         Symbol* s = (!n->qual && cg && cg->symtab) ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
@@ -8813,9 +8839,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         if (cg && !monomorphize_call(cg, n)) return ty_unk();
         VTy b;
         if (n->qual && enum_lookup(n->qual)) {
-            VTy t; memset(&t, 0, sizeof t);
+            VTy t = ty_blank();
             t.kind = VK_ENUM;
-            snprintf(t.disp, sizeof t.disp, "%s", n->qual);
+            t.disp = ty_intern(n->qual);
             return t;
         }
         if (is_atomic_rmw(n->name) && n->child_count > 0) {
@@ -8834,9 +8860,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         int indirect = (loc || (gv && !fn)) ? 1 : 0;
         if (indirect || !fn) return ty_unk();
         if (fn_ret_slice(fn)) {
-            VTy t; memset(&t, 0, sizeof t);
+            VTy t = ty_blank();
             t.kind = VK_SLICE;
-            snprintf(t.disp, sizeof t.disp, "[]%s", fn->value ? fn->value : "i64");
+            t.disp = ty_internf("[]%s", fn->value ? fn->value : "i64");
             return t;
         }
         {
@@ -15375,7 +15401,7 @@ static void emit_mov_ptr(Codegen* cg, Symbol* sym, const char* dest);
 static int gen_field_addr(Codegen* cg, AstNode* obj, const char* field);
 
 // Helper: Generate address-of operator (&)
-typedef struct { int sz; int vol; int rec; char tn[160]; } PtrAcc;
+typedef struct { int sz; int vol; int rec; const char* tn; } PtrAcc;
 static int ptr_expr_access(Codegen* cg, AstNode* base, PtrAcc* a);
 static void gen_legacy_load(Codegen* cg, AstNode* p);
 static void gen_legacy_addr(Codegen* cg, AstNode* p);
@@ -15543,9 +15569,9 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
 static int ptr_expr_access(Codegen* cg, AstNode* base, PtrAcc* a) {
     VTy t = expr_ty(cg, base);
     if (t.kind != VK_PTR || t.disp[0] != '*') return 0;
-    snprintf(a->tn, sizeof a->tn, "%s", after_star(t.disp));
+    a->tn = after_star(t.disp);          // in the interned spelling: kept, no limit
     a->vol = !strncmp(t.disp + 1, "volatile ", 9);
-    StructType* rec = typetab_lookup(cg->types, a->tn);
+    StructType* rec = typetab_lookup(cg->types, (char*)a->tn);
     a->rec = rec != NULL;
     a->sz = rec ? rec->size : (a->tn[0] == '*' ? 8 : type_size(a->tn));
     return a->sz > 0;

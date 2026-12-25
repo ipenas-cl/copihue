@@ -222,6 +222,10 @@
 #    tests/memfix/kernel_long_names.lap (0.45.48, with and without --checked) writes globals whose names
 #    are longer than 95 bytes and share their first 95 bytes, from bits 32 and from 64-bit code (finding
 #    181). 0.45.47 cut the name in the operand and wrote the other global (FAIL3).
+#    tests/memfix/kernel_type_names.lap (0.45.49, with and without --checked) reads and writes through
+#    `let p = &s;` of a struct of a 200-byte name, beside a struct named by its first 158 bytes
+#    (finding 184). 0.45.48 cut the spelling of the type at 159 bytes and took the other struct's
+#    layout (FAIL1).
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -520,7 +524,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_cr_bit63.lap -O0" "kernel_cr_bit63.lap -O2" \
               "kernel_cr_bit63.lap -O0 --checked" "kernel_cr_bit63.lap -O2 --checked" \
               "kernel_long_names.lap -O0" "kernel_long_names.lap -O2" \
-              "kernel_long_names.lap -O0 --checked" "kernel_long_names.lap -O2 --checked"; do
+              "kernel_long_names.lap -O0 --checked" "kernel_long_names.lap -O2 --checked" \
+              "kernel_type_names.lap -O0" "kernel_type_names.lap -O2" \
+              "kernel_type_names.lap -O0 --checked" "kernel_type_names.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then
