@@ -17332,10 +17332,10 @@ static int fits_reg32(long long v, int wide) {
 }
 
 // The error of a constant v that does not fit the 32-bit register, written in hex with its sign.
-static void diag_wide_const(int line, int col, long long v, int wide) {
+static void diag_wide_const(AstNode* n, long long v, int wide) {
     unsigned long long mag = (!wide && v < 0) ? 0ULL - (unsigned long long)v : (unsigned long long)v;
-    diag_error(line, col, "constant %s0x%llX does not fit in 32 bits (bits %d)", !wide && v < 0 ? "-" : "", mag,
-               g_fn_bits);
+    diag_error(n->line, n->col, "constant %s0x%llX does not fit in 32 bits (bits %d)", !wide && v < 0 ? "-" : "",
+               mag, g_fn_bits);
 }
 
 // 0.45.45 (finding 167). `-L` with a literal L of 2^31 + 1 to 2^32 - 1 in bits 16/32 is below -2^31, and
@@ -17347,7 +17347,29 @@ static void refuse_wide_negated_literal(AstNode* n) {
     long long v;
     if (!n->op || n->op[0] != '-' || !c || c->type != AST_NUMBER || !c->value || (c->flags & AF_WIDE_LIT)) return;
     if (!parse_i64(c->value, &v) || v <= 2147483648LL || v > 4294967295LL) return;
-    diag_wide_const(n->line, n->col, -v, 0);
+    diag_wide_const(n, -v, 0);
+}
+
+// 0.45.46 (finding 174). In bits 16/32 an operation of literals (+ - * / % & | ^ << >>, and - of one) is
+// the literal of its value, computed at 64 bits as every constant is (ty_binop, const_binop), at every
+// level, as REFERENCE says. Before, -O0 computed it in the 32-bit register with the signed instructions,
+// and -O1/-O2 folded only + - * / % of two numbers: `0xFFFFFFFF / 2` was 0 (idiv of -1) at -O0,
+// `0x80000000 >> 1` was 0xC0000000 (sar) at every level, and `-0x7FFFFFFF - 2` (-2^31 - 1) was
+// 0x7FFFFFFF, without a word. The node is generated as the number of its value: the error of a constant
+// the register does not hold (finding 167), or `mov eax, value`. Returns 1 when n was such an operation.
+static int gen_literal_operation(Codegen* cg, AstNode* n) {
+    VTy t;
+    int wide;
+    if (!legacy_bits() || (n->flags & AF_BAD)) return 0;
+    if (n->type != AST_BINOP &&
+        !(n->type == AST_UNARY && n->child_count == 1 && n->children[0]->type != AST_NUMBER))
+        return 0;
+    t = expr_ty(cg, n);
+    if (t.kind != VK_INT || !t.lit) return 0;
+    wide = t.lit == 2;
+    if (!fits_reg32(t.litv, wide)) diag_wide_const(n, t.litv, wide);
+    emit(cg, "    mov eax, %lld\n", wide ? 0LL : t.litv);
+    return 1;
 }
 
 // ---- the width a scalar slot is read at (0.45.37, finding 128) ----
@@ -20038,11 +20060,12 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
     // An array store generates that load as its value expression.
     if (n->type != AST_INDEX && n->type != AST_ARRAY_ASSIGN) g_fwd_ok = 0;
     if (n->file) focus_file(n->file);
+    if (gen_literal_operation(cg, n)) return;
     if (n->type == AST_NUMBER) {
         long long nv;
         if (legacy_bits()) {
             if (n->value && parse_i64(n->value, &nv) && !fits_reg32(nv, n->flags & AF_WIDE_LIT))
-                diag_wide_const(n->line, n->col, nv, n->flags & AF_WIDE_LIT);
+                diag_wide_const(n, nv, n->flags & AF_WIDE_LIT);
             emit(cg, "    mov eax, %s\n", n->value);
         } else emit(cg, "    mov rax, %s\n", n->value);
     } else if (n->type == AST_STRING) {
