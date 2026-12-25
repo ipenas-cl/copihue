@@ -414,7 +414,19 @@ El caso de LapageriaOS (`stage2.lap:249`, `if (cpuid(0x80000000) < 0x80000001)` 
 
 De `tests/`, `examples/` y `bench/` (620 programas, `-S` en `-O0`, `-O2`, `--freestanding`, `--flat 0x10000`, `--boot`, contra 0.45.44) cambia el `-S` de un programa, `tests/freestanding/edx_keep.lap` (`rdmsr(...) / 2` pasa de `idiv` a `div`), que además declara `u32` dos locales que el 169 rechaza (sin cambio de ensamblador). Mensajes: el literal en hexadecimal en 159/160 (172) y la condición entre paréntesis (173). Cambian tres `.err`: `memfix_wide_literal_bits32`, `sign_cast_text`, `memfix_acc_loop`. Pruebas: `tests/errors/memfix_wide_negative_bits32.lap`, `memfix_unsigned_i64_bits32.lap`, `memfix_acc_narrow.lap`, `tests/boot/builtin_u32.lap`, `tests/memfix/kernel_builtin_u32_bits32.lap`, `kernel_mod_pow2_wide.lap`.
 
-Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); `rdmsr()` en 64 bits sigue siendo un `i64` de los 64 bits del MSR (con signo desde 2^63); SEC-2 no se tocó.
+Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); `rdmsr()` en 64 bits sigue siendo un `i64` de los 64 bits del MSR (con signo desde 2^63; cerrado en 0.45.46, §2.45); SEC-2 no se tocó.
+
+### 2.45 Los programas hospedados ejecutados; dos literales en `bits 16`/`32`; `rdmsr()` en 64 bits (0.45.46)
+
+Medido antes con 0.45.45 (`2b74b88`). Hasta 0.45.45 los programas hospedados solo se compilaban en esta máquina (macOS no ejecuta ELF de Linux); ahora corren en QEMU con un cargador propio fuera del repositorio (un núcleo multiboot que carga el ELF y atiende sus `syscall`): los 372 programas de la sección 1 de la suite a `-O0`, `-O1` y `-O2` dan su golden salvo 9 corridas que dependen de la máquina (afinidad de CPU, el TSC de QEMU, un `mmap` que no falla), igual con 0.45.45 y con 0.45.46. El 171 tiene ahora un programa hospedado (`tests/lang/mod_pow2_wide.lap`).
+
+La malla de operadores de §2.44 se llevó a programas hospedados contra el valor correcto, con formas anidadas (dos operadores, un cast en medio, una comparación de una operación), formas de dos literales y `-O1`, en hospedado, `bits 32` y `bits 16`: 2409903 corridas con 0.45.45, 10668 valores equivocados en silencio, todos de dos literales en `bits 16`/`32` (174): el tipo era el literal plegado a 64 bits, el código lo calculaba en el registro de 32 bits con las instrucciones con signo (`0xFFFFFFFF / 2` era 0 a `-O0`, `0x80000000 >> 1` era `0xC0000000` en todo nivel), y un valor fuera del registro pasaba sin el error del 167 (`-0x7FFFFFFF - 2`). Decisión: el código es el número del valor (`mov eax, valor`), en todo nivel, o el error de esa constante; con 0.45.46, 0 valores equivocados en 2401026 corridas y las mismas formas aceptadas en los tres niveles. Ningún programa del repositorio cambia; en LapageriaOS, `1 << 29` de `stage2.lap` es un `mov`.
+
+`rdmsr()` en 64 bits (abierto de §2.44): con direcciones canónicas de la mitad alta en `IA32_KERNEL_GS_BASE` e `IA32_FS_BASE`, 7 de 9 formas daban mal en silencio con 0.45.45 (la comparación, `/`, `%` y `>>` con signo). Decisión, como en 168: el tipo es el del valor, `u64` (176); nada del repositorio ni de LapageriaOS cambia su código. El contador de `rdtsc()` (ya `u64`) con el bit 63 no se pudo medir en el TCG de QEMU.
+
+Mensajes (175): la constante de «does not fit in 32 bits» y un literal citado en cualquier mensaje, como los escribe el fuente.
+
+Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63 (no medible aquí); SEC-2 no se tocó.
 
 ## 3. Reglas propuestas
 

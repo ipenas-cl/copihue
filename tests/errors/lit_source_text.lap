@@ -1,0 +1,25 @@
+// A message writes a literal as the source wrote it (0.45.46, finding 175): in decimal or in hex, a const
+// as its definition, and an operation of literals as written with its value. 0.45.45 wrote the constant
+// of "does not fit in 32 bits" always in hex (0x100000000 for 4294967296), the literal of a range error
+// in decimal (300 for 0x12C), and a literal quoted by another message in decimal (rdmsr(3221225730)).
+let go: u32;
+const KD = 4294967296;
+const KH = 0x100000000;
+
+bits 32 naked fn wide(a: i64) {
+    let t: i64 = a;
+    if (t < 4294967296) { go = 1; }
+    if (t < KD) { go = 2; }
+    if (t < KH) { go = 3; }
+    if (t < 4294967295 + 1) { go = 4; }
+    if (t < -2415919104) { go = 5; }
+}
+
+fn main() -> i64 {
+    let x: u8 = 0x12C;
+    let y: u64 = 0xFFFFFFFFFFFFFFF0;
+    if (y < -0x10) { print_int(1); }
+    let k: i64 = -3;
+    if (rdmsr(0xC0000080) < k) { print_int(2); }
+    return 0;
+}

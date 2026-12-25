@@ -1,0 +1,47 @@
+// The signed remainder by a power of two of 2^32 or more, hosted and run (finding 171, 0.45.45; 0.45.46
+// runs it). -O2 writes `a % 2^k` as an and with the mask 2^k - 1, which from 2^32 on is no immediate of
+// `and`: 0.45.44 emitted `and rax, 4294967295` (= and rax, -1), so a % 0x100000000 was a itself and a mask
+// of 2^33 - 1 or more was cut. The values come from a global the optimizer does not see through, and the
+// program prints ok/FAIL for each check (a 9-digit number would be masked by the suite).
+
+let v: [i64; 8];
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok) { print("ok "); } else { print("FAIL "); }
+    print_int(n);
+    println("");
+    return 0;
+}
+
+fn rem32(a: i64) -> i64 { return a % 0x100000000; }
+fn rem33(a: i64) -> i64 { return a % 0x200000000; }
+fn rem40(a: i64) -> i64 { let t: i64 = a; t %= 0x10000000000; return t; }
+fn rem62(a: i64) -> i64 { return a % 0x4000000000000000; }
+fn rem31(a: i64) -> i64 { return a % 0x80000000; }
+
+fn main() -> i64 {
+    v[0] = 0x7FFFFFFFFFFFFFFF;
+    v[1] = 0x123456789;
+    v[2] = -0x123456789;
+    v[3] = -0x100000000;
+    v[4] = -0x300000001;
+    v[5] = 0x123456789ABCDEF;
+    v[6] = -1;
+    v[7] = 0;
+    check(1, rem32(v[0]) == 0xFFFFFFFF);
+    check(2, rem32(v[1]) == 0x23456789);
+    check(3, rem32(v[2]) == -0x23456789);
+    check(4, rem32(v[3]) == 0);
+    check(5, rem33(v[0]) == 0x1FFFFFFFF);
+    check(6, rem33(v[4]) == -0x100000001);
+    check(7, rem40(v[5]) == 0x6789ABCDEF);
+    check(8, rem62(v[0]) == 0x3FFFFFFFFFFFFFFF);
+    check(9, rem62(v[6]) == -1);
+    check(10, rem31(v[1]) == 0x23456789);
+    // inline, with the value in a local and nested in another operation
+    let a: i64 = v[0];
+    check(11, a % 0x100000000 + 1 == 0x100000000);
+    check(12, (a % 0x200000000) >> 32 == 1);
+    check(13, (v[1] + v[7]) % 0x100000000 == 0x23456789);
+    return 0;
+}

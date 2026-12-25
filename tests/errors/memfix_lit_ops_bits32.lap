@@ -1,0 +1,31 @@
+// In bits 16/32 an operation of literals is the literal of its value, computed at 64 bits (0.45.46,
+// finding 174), so one that no 32-bit register holds is the error of such a literal (finding 167), at
+// every level. Before, -O0 computed it in the register: `t < 0xFFFFFFFF + 1` was `t < 0` and
+// `t > -0x7FFFFFFF - 2` (-2^31 - 1) was `t > 0x7FFFFFFF`, without a word; -O2 refused only what it had
+// folded into one number (`0xFFFFFFFF + 1`, not `-0x7FFFFFFF - 2`, whose left side is a negation).
+// What folds into the register's range is not refused (kept).
+let go: u32;
+
+bits 32 naked fn wide(a: i64) {
+    let t: i64 = a;
+    if (t < 0xFFFFFFFF + 1) { go = 1; }
+    if (t > -0x7FFFFFFF - 2) { go = 2; }
+    go = (t + 0x10000 * 0x10000) as u32;
+}
+
+bits 16 naked fn wide16() {
+    let u: u32 = go;
+    go = u ^ ((1 << 31 << 1) as u32);
+}
+
+bits 32 naked fn kept(a: i64) {
+    let t: i64 = a;
+    go = (t + (0xFFFFFFFF / 2)) as u32;
+    go = (t - (0x80000000 >> 1)) as u32;
+    if (t > -0x7FFFFFFF - 1) { go = 3; }
+    go = (t * (0x10000 * 0x7FFF)) as u32;
+}
+
+fn main() -> i64 {
+    return 0;
+}
