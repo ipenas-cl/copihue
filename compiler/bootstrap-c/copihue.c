@@ -8250,7 +8250,11 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
     // An MSR is 64 bits of unsigned data, as the counter is (0.45.46, finding 176; before, an i64 in 64-bit
     // code, so with bit 63 set `rdmsr(m) > 5` was false and `>> 60` was -1). In bits 16/32 a u32 (168).
     { "rdmsr", BR_U64 }, { "wrmsr", BR_I64 }, { "ltr", BR_I64 },
-    { "read_cr0", BR_I64 }, { "read_cr2", BR_I64 }, { "read_cr3", BR_I64 }, { "read_cr4", BR_I64 },
+    // A control register is 64 bits of unsigned data too (0.45.47, finding 179): CR2 holds the address of
+    // a page fault, which in the upper half has bit 63 set. Before, an i64 in 64-bit code, so with CR2 =
+    // 0xFFFF800000001234 `read_cr2() > 5` was false and `read_cr2() >> 12` and `/ 4096` were negative.
+    // In bits 16/32 a u32 (168).
+    { "read_cr0", BR_U64 }, { "read_cr2", BR_U64 }, { "read_cr3", BR_U64 }, { "read_cr4", BR_U64 },
     { "write_cr0", BR_I64 }, { "write_cr3", BR_I64 }, { "write_cr4", BR_I64 },
     { "print_int", BR_I64 }, { "print", BR_I64 }, { "println", BR_I64 },
     { "exit", BR_I64 }, { "free", BR_I64 }, { "vec_push", BR_I64 },
