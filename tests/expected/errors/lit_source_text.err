@@ -1,10 +1,10 @@
 tests/errors/lit_source_text.lap:11:13: error: constant 4294967296 does not fit in 32 bits (bits 32)
      11 |     if (t < 4294967296) { go = 1; }
         |             ^
-tests/errors/lit_source_text.lap:12:13: error: constant 4294967296 does not fit in 32 bits (bits 32)
+tests/errors/lit_source_text.lap:12:13: error: constant KD = 4294967296 does not fit in 32 bits (bits 32)
      12 |     if (t < KD) { go = 2; }
         |             ^
-tests/errors/lit_source_text.lap:13:13: error: constant 0x100000000 does not fit in 32 bits (bits 32)
+tests/errors/lit_source_text.lap:13:13: error: constant KH = 0x100000000 does not fit in 32 bits (bits 32)
      13 |     if (t < KH) { go = 3; }
         |             ^
 tests/errors/lit_source_text.lap:14:24: error: constant 4294967295 + 1 = 4294967296 does not fit in 32 bits (bits 32)

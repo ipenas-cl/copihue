@@ -1,0 +1,25 @@
+tests/errors/const_name_text.lap:23:18: error: shift count 0x40 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 0; write a count from 0 to 63
+     23 |     let b = a << 0x40;
+        |                  ^
+tests/errors/const_name_text.lap:24:18: error: shift count SH = 0x40 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 0; write a count from 0 to 63
+     24 |     let c = a >> SH;
+        |                  ^
+tests/errors/const_name_text.lap:25:19: error: shift count 16 + 48 = 64 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 0; write a count from 0 to 63
+     25 |     let d = a << (16 + 48);
+        |                   ^
+tests/errors/const_name_text.lap:12:14: error: expected u8, found constant K = 300; u8 holds 0 to 255: write a value in that range, or 'K as u8' for its low 8 bits (44)
+     12 | let g1: u8 = K;
+        |              ^
+tests/errors/const_name_text.lap:13:18: error: expected u8, found constant value 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+     13 | let g2: u8 = 200 + 100;
+        |                  ^
+tests/errors/const_name_text.lap:18:13: error: constant KW = 0x100000000 does not fit in 32 bits (bits 32)
+     18 |     if (t < KW) { go = 1; }
+        |             ^
+tests/errors/const_name_text.lap:26:17: error: expected u8, found constant K = 300; u8 holds 0 to 255: write a value in that range, or 'K as u8' for its low 8 bits (44)
+     26 |     let e: u8 = K;
+        |                 ^
+tests/errors/const_name_text.lap:27:17: error: expected u8, found constant KH = 0x12C; u8 holds 0 to 255: write a value in that range, or 'KH as u8' for its low 8 bits (44)
+     27 |     let f: u8 = KH;
+        |                 ^
+8 errors, compilation failed

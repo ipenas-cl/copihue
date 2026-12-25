@@ -619,6 +619,7 @@ typedef struct AstNode {
     unsigned long long keeps_read[FRAME_READS];  // [FrameRead] bit i, it may keep what it reads through parameter i (0.45.23)
     unsigned long long (*stores_read)[FRAME_READS];  // [i][FrameRead] bit j, it stores through i what it reads through j (0.45.23)
     struct AstNode* folded_from; // AF_FOLDED: the expression the parser folded into this number (for messages)
+    const char* const_name;      // a use of a const: the number of its value, and its name as written (messages)
 } AstNode;
 
 // Line and column of a store statement's first token, else of the node.
@@ -3268,6 +3269,8 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     if (cd->val < 0 && const_unsigned(cd->expr)) n->flags |= AF_WIDE_LIT;
     // A message writes the value as the definition did: in hex if a literal of it is (0.45.46, finding 175).
     if (expr_has_hex(cd->expr)) n->flags |= AF_HEX_LIT;
+    // and names the const as the source does, K or cfg::SIZE (0.45.47).
+    n->const_name = strndup(t.s, (size_t)t.len);
     return n;
 }
 
@@ -4468,6 +4471,9 @@ AstNode* parse_additive(Parser* p) {
 // takes only the low bits of its count (6 in 64-bit code, 5 in bits 16/32): 1 << 64 was 1 at run
 // time, while a const folded it to 0, with no message. A count that is not constant is taken the
 // same way, as REFERENCE says.
+static AstNode* as_written(AstNode* e);
+static char* expr_text(AstNode* e, int to_i64);
+
 static void refuse_shift_count(AstNode* n, int max) {
     long long k;
     AstNode* stop;
@@ -4476,10 +4482,32 @@ static void refuse_shift_count(AstNode* n, int max) {
     stop = n->children[1];
     if (const_eval(n->children[1], &k, &stop) != 1 || (k >= 0 && k <= max)) return;
     if (max < 63 && (k < 0 || k > 63)) return;  // parse_shift reported it
-    stop = expr_start(n->children[1]);
-    diag_error(stop->line, stop->col, "shift count %lld is outside 0..%d: the shift instruction takes only the "
-               "low %d bits of its count, so it would shift by %lld; write a count from 0 to %d", k, max,
-               max == 63 ? 6 : 5, k & max, max);
+    // At the start of the count as written, at -O2 too (0.45.47; before, the operator of a folded one).
+    stop = expr_start(as_written(n->children[1]));
+    {
+        // The count as the source writes it (0.45.47; before, always in decimal): a literal as written, a
+        // const by its name and an operation of literals as written, each with its value.
+        AstNode* w = as_written(n->children[1]);
+        char val[40];
+        char* text = NULL;
+        unsigned long long mag = k < 0 ? 0ULL - (unsigned long long)k : (unsigned long long)k;
+        if (expr_has_hex(w)) snprintf(val, sizeof val, "%s0x%llX", k < 0 ? "-" : "", mag);
+        else snprintf(val, sizeof val, "%lld", k);
+        if (w && w->type == AST_NUMBER && w->const_name) {
+            text = grow_or_die(NULL, strlen(w->const_name) + strlen(val) + 4, 1);
+            sprintf(text, "%s = %s", w->const_name, val);
+        } else if (w && (w->type == AST_BINOP ||
+                         (w->type == AST_UNARY && w->child_count == 1 && w->children[0]->type != AST_NUMBER))) {
+            char* e = expr_text(w, 0);
+            text = grow_or_die(NULL, strlen(e) + strlen(val) + 4, 1);
+            sprintf(text, "%s = %s", e, val);
+            free(e);
+        }
+        diag_error(stop->line, stop->col, "shift count %s is outside 0..%d: the shift instruction takes only the "
+                   "low %d bits of its count, so it would shift by %lld; write a count from 0 to %d",
+                   text ? text : val, max, max == 63 ? 6 : 5, k & max, max);
+        free(text);
+    }
 }
 
 static AstNode* as_written(AstNode* e);
@@ -8671,11 +8699,24 @@ static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) 
 
 // The literal or constant value lit (what: "integer literal", "constant value") does not fit the
 // integer type dst: the range dst holds, and the two ways to write it (0.45.40; before, the message
-// did not say what to write).
-static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what) {
+// did not say what to write). When src is the use of a const, the message names it with its value and
+// the fix casts the name (0.45.47; before, `found integer literal 300 ... or '300 as u8'` for `K`).
+static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what, AstNode* src) {
     char spelled[32], lo[24], hi[24], low_bits[32], kept[32];
     long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
+    const char* cname = src && src->type == AST_NUMBER ? src->const_name : NULL;
+    const char* fix;
+    char* found;
     lit_source_spelling(lit, spelled, sizeof spelled);   // as written (0.45.46; before, decimal)
+    if (cname) {
+        found = grow_or_die(NULL, strlen(cname) + strlen(spelled) + 16, 1);
+        sprintf(found, "constant %s = %s", cname, spelled);
+        fix = cname;
+    } else {
+        found = grow_or_die(NULL, strlen(what) + strlen(spelled) + 2, 1);
+        sprintf(found, "%s %s", what, spelled);
+        fix = spelled;
+    }
     if (dst.sg) {
         snprintf(lo, sizeof lo, "%lld", dst.bits >= 64 ? LLONG_MIN : -(1LL << (dst.bits - 1)));
         snprintf(hi, sizeof hi, "%lld", dst.bits >= 64 ? LLONG_MAX : (1LL << (dst.bits - 1)) - 1);
@@ -8687,9 +8728,10 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
     }
     if (dst.bits >= 64) snprintf(low_bits, sizeof low_bits, "its 64 bits");
     else snprintf(low_bits, sizeof low_bits, "its low %d bits", dst.bits);
-    diag_error(line, col, "%s%sexpected %s, found %s %s; %s holds %s to %s: write a value in that range, or "
-               "'%s as %s' for %s (%s)", ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, what,
-               spelled, dst.disp, lo, hi, spelled, dst.disp, low_bits, kept);
+    diag_error(line, col, "%s%sexpected %s, found %s; %s holds %s to %s: write a value in that range, or "
+               "'%s as %s' for %s (%s)", ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, found,
+               dst.disp, lo, hi, fix, dst.disp, low_bits, kept);
+    free(found);
 }
 
 // The integer at, of type src, is wider than dst: `as` keeps its low bits (0.45.40; before, the
@@ -8726,7 +8768,7 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
             if (!lit_value_fits(dst.bits, dst.sg, src))
-                diag_lit_range(at->line, at->col, ctx, dst, src, "integer literal");
+                diag_lit_range(at->line, at->col, ctx, dst, src, "integer literal", at);
             return;
         }
         // A wider integer does not narrow by itself. `as` is that conversion.
@@ -10203,6 +10245,7 @@ static AstNode* ast_clone(AstNode* n) {
     c->align = n->align;
     c->mod = n->mod;
     c->folded_from = n->folded_from;
+    c->const_name = n->const_name;
     c->name = n->name ? strdup(n->name) : NULL;
     c->value = n->value ? strdup(n->value) : NULL;
     c->op = n->op ? strdup(n->op) : NULL;
@@ -17411,6 +17454,10 @@ static void diag_wide_const(AstNode* n, long long v, int wide) {
         char* text = expr_text(w, 0);
         diag_error(n->line, n->col, "constant %s = %s does not fit in 32 bits (bits %d)", text, val, g_fn_bits);
         free(text);
+    } else if (w && w->type == AST_NUMBER && w->const_name) {
+        // A const by its name, with its value (0.45.47; before, only the value).
+        diag_error(n->line, n->col, "constant %s = %s does not fit in 32 bits (bits %d)", w->const_name, val,
+                   g_fn_bits);
     } else {
         diag_error(n->line, n->col, "constant %s does not fit in 32 bits (bits %d)", val, g_fn_bits);
     }
@@ -31266,14 +31313,14 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         // global [u64; N] was `expected u64, found integer literal -1`).
         lit = ty_number(e);
         if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit))
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal");
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", e);
         return 0;
     }
     if (e->type == AST_UNARY && numeral_ty(e, &lit) && !(e->children[0]->flags & AF_FOLDED)) {
         // -5: the same rule as a literal, so `-1` is refused for u64 as in a local let.
         v = lit.litv;
         if (is_int && !lit_value_fits(bits, sg, lit)) {
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal");
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", NULL);
             return 1;
         }
     } else {
@@ -31290,7 +31337,10 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
                 int_name(e->value, &cb, &cs) && cb == bits)
                 v = wrap_to_int(bits, sg, v);
             else if (bits < 64 && !lit_fits(bits, sg, v)) {
-                diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), ty_lit(v), "constant value");
+                // On the operator, as in a local and at -O2, where the parser folded it (0.45.47; before,
+                // -O0 put it on the first literal of the expression).
+                diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, NULL,
+                               ty_from_spelled(NULL, tname), ty_lit(v), "constant value", NULL);
                 return 1;
             }
         }
