@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.45** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.46** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -86,6 +86,7 @@ Two levels of syntax. The **easy level** lets the compiler decide: an omitted pa
 - Values that were wrong in silence (0.45.43): in `bits 16`/`bits 32` a signed comparison, `/`, `%` or `>>` of a value with a literal of 2^31 to 2^32 - 1 (`t < 0x90000000` with `t: i64`) is an error that writes the unsigned form (the 32-bit signed instruction read the literal as negative: `t < 0x90000000` was false for `t = 5`), and so is an `i64` local given such a literal (`let x: i64 = 0x90000000;` left `x` negative). A message writes a cast that is an operand in parentheses, and an error about a number that `-O1` folded points at its operator, as at `-O0` (below).
 - Refusals too many, and one value wrong in silence (0.45.44): in a naked function a builtin is followed as the instruction it emits, so the accumulator read after `lodsb()` (in `al`), `int(n)`, `inb()`, `cpuid()`, `rdtsc()`, `rdmsr()` or `read_cr0()` is their result, and after `pushfd()`, `popfd()`, `stosb()`, `outb()`, `lgdt(gdtr)` or `wrmsr()` the value the program put there (0.45.40 to 0.45.42 refused those reads, among them six of LapageriaOS); `asm("lodsb")` in a loop gives `al` a value of that turn. A write of `ah` no longer makes a read of `al` valid (`ah = c` moves `c` through `al`). A read of `eax` in `bits 16` says `push(eax)` and `esi = eax`.
 - Values that were wrong in silence (0.45.45), found by a grid of every operator run in QEMU against the right value: in `bits 16`/`bits 32` a negative literal below -2^31 (`-0x90000000`, which was +0x70000000) and a literal written as 2^63 or more (`0xFFFFFFFFFFFFFFFF`, which was -1) are the error of a constant that does not fit in 32 bits. There the value of `cpuid()`, `cpuid_edx()`, `inl()`, `rdmsr()` and `read_cr0()` to `read_cr4()` is a `u32`, so it compares, divides and shifts unsigned (`cpuid(0x80000000) > 5` was false; LapageriaOS's `cpuid(0x80000000) < 0x80000001` compiles), and an `i64` that takes a `u32` or `u64` without a cast is an error, as `v as i64` is. In a naked function a write narrower than an accumulator already overwritten (`al = 5`, `pop(ax)`) no longer makes a read of the wider name valid (`ah = 0; al = 5;` still gives `ax` back). At `-O2` in 64-bit code `a % 0x100000000` is right (it was `a`). Messages write a literal of 0.45.43's errors as the source wrote it (`0x90000000`) and a cast in a condition in parentheses (below).
+- Values that were wrong in silence (0.45.46), found by the grid of operators taken to hosted programs and to nested and two-literal forms, at `-O0`, `-O1` and `-O2`: in `bits 16`/`bits 32` an operation of literals is the number of its value (`0xFFFFFFFF / 2` was 0 at `-O0`, `0x80000000 >> 1` was `0xC0000000` at every level), or the error of a constant that does not fit in 32 bits (`t < 0xFFFFFFFF + 1` was `t < 0` at `-O0`). In 64-bit code `rdmsr()` is a `u64` (with bit 63 set, `rdmsr(m) > 5` was false and `>> 60` was -1). Messages write a constant and a literal as the source wrote them (`4294967296`, `0x12C`, `0xFFFFFFFF + 1 = 0x100000000`). The hosted programs of the suite now also run here, in QEMU (below).
 - Two values of a system call (0.45.24): `let (pid, code) = syscall2(nr, ...);` reads `rax` and `rdx` after the `syscall`, and a kernel's `syscall fn ... -> (i64, i64)` gives them with `return (a, b);`. `syscall2` where there is no second value, `let (a, b)` of anything else, and a call to a `syscall fn` (which returns with `sysret`, never to its caller) are errors that say how to write it. Hosted `syscall()` with no arguments is now the instruction, and a seventh argument is an error, as with `--freestanding` (below).
 - Values that were wrong in silence (0.45.23): a frame address that a function keeps (in a global) or stores through another parameter after reading it through its parameter (`fn leak(pp: **i64) { gp = *pp; }` with `leak(&q)`, `fn put(o: **i64, pp: **i64) { *o = *pp; }`), in a part of the struct a call returns by value (`gp = idb(s).p`, also an integer field the function may have put it in), read back through `&P { ... }`, or set in an integer through a pointer whose origin the check does not follow is an error; and a value read through a pointer says so in the message instead of "(this check does not follow which assignment runs last)" (below).
 - Values that were wrong in silence (0.45.22): a frame address given back by a function that reads it through its parameter (`fn first(pp: **i64) -> *i64 { return *pp; }`, also `return b.p`, `return n.next.p`, a generic, a method, an atomic load), read in more than one step (`gp = **ppq`, `gp = pa.next.p`, `&q.p.a[i]`), or read through a pointer whose origin the check does not follow is an error; so is a frame address stored through a pointer a call gives back (`set(next(out), &t)`, `*next(out) = &t`); and a call that may give back either of two arguments follows both (below).
@@ -4720,7 +4721,67 @@ The compiler counts the bytes written again after the accumulator was overwritte
 - The condition of the second form of a mixed sign puts a cast or an operation in parentheses, as the forms do: `castcond.lap:4:24: error: '(p as u64) / k' mixes u64 and i64: the division is unsigned and would read a negative k as k + 2^64; write '(p as u64) / (k as u64)' if k is never negative, or '((p as u64) as i64) / k' if (p as u64) is below 2^63` (before, `if p as u64 is below 2^63`, which reads as `p as (u64 is below 2^63)`); the same where a message names such an operand outside a form.
 - `.err` files that change: `memfix_wide_literal_bits32` (the literal in hex), `sign_cast_text` (the parentheses) and `memfix_acc_loop` (above).
 
-Not done in 0.45.45: a naked parameter wider than its register (finding 127, a design decision); `rdmsr()` in 64-bit code is still an `i64` of the 64 bits of the MSR (signed from 2^63); and the findings left open by 0.45.42.
+Not done in 0.45.45: a naked parameter wider than its register (finding 127, a design decision); `rdmsr()` in 64-bit code is still an `i64` of the 64 bits of the MSR (signed from 2^63; a `u64` since 0.45.46); and the findings left open by 0.45.42.
+
+### Hosted programs run, and the grid at `-O0`, `-O1`, `-O2` (0.45.46)
+
+macOS does not run the ELF files of Linux, so until 0.45.45 the hosted programs of the suite were only compiled here. A loader outside the repository (a multiboot kernel for QEMU, in nasm) takes the ELF as a module, goes to long mode, loads its `PT_LOAD` segments where they say, and answers its `syscall`s (`write` to the serial port, `exit`, `read`, anonymous `mmap`, `brk`). The programs of section 1 of `tests/run_tests.sh` run that way at `-O0`, `-O1` and `-O2` and are compared with their golden files; what differs is the machine (programs that fork, open files, use sockets, read the TSC or time a benchmark), not the compiler. The finding of 0.45.45 at `-O2` (`a % 0x100000000`) now has a hosted program, `tests/lang/mod_pow2_wide.lap`, which prints `ok` for its 13 checks at every level (with 0.45.44 the built-in assembler does not take `-O2`, and its `-S` assembled by nasm gives `FAIL` in 11).
+
+The grid of 0.45.45 (each operator with constants at the edges, on `i32`, `u32`, `i64`, `u64`) now also runs as hosted programs, against the right value, not `-O0` against `-O2`; it has nested forms (two operators, a cast between them, a comparison of an operation) and forms of two literals (`a op (L1 op L2)`, `t op= L1 op L2`, `if (a < L1 op L2)`, counts of two literals), and runs at `-O1` too, which folds otherwise. With 0.45.45, in 2409903 runs (hosted, `bits 32` and `bits 16`), 10668 values were wrong, all of two literals in `bits 16`/`bits 32` (finding 174, below); none in hosted 64-bit code. With 0.45.46, none.
+
+### `bits 16`/`bits 32`: an operation of literals is the number of its value (0.45.46)
+
+An operation of literals is the literal of its value at 64 bits, at every level (0.45.16), but in `bits 16`/`bits 32` its code was not: `-O0` computed it in the 32-bit register with the signed instructions, and `-O1`/`-O2` folded only `+ - * / %` of two numbers. `0xFFFFFFFF / 2` was `idiv` of -1 by 2, 0, at `-O0`; `0x80000000 >> 1` was `sar`, `0xC0000000`, at every level (finding 174). `litops.lap`:
+
+```copihue
+let o: u32;
+let gt: i32 = 7;
+
+bits 32 naked fn f() {
+    let t: i32 = gt;
+    o = (t - (0x80000000 >> 1)) as u32;
+}
+
+fn _start() {
+    f();
+}
+```
+
+0.45.45 stored `0x40000007` in `o` at `-O0` and `-O2`; 0.45.46 stores `0xC0000007`, `7 - 0x40000000` (in QEMU). The code of such an operation is `mov eax, value`. A value no 32-bit register holds is the error of such a constant at every level (0.45.45 compiled `litwide.lap` at `-O0`, as `t < 0`, and refused it at `-O2` as `constant 0x100000000 ...`):
+
+```copihue
+let o: u32;
+
+bits 32 naked fn g(a: i64) {
+    let t: i64 = a;
+    if (t < 0xFFFFFFFF + 1) { o = 1; } else { o = 0; }
+}
+
+fn _start() {
+    g(5);
+}
+```
+
+```
+litwide.lap:5:24: error: constant 0xFFFFFFFF + 1 = 0x100000000 does not fit in 32 bits (bits 32)
+      5 |     if (t < 0xFFFFFFFF + 1) { o = 1; } else { o = 0; }
+        |                        ^
+1 error, compilation failed
+```
+
+and `t > -0x7FFFFFFF - 2`, which 0.45.45 took at every level (as `t > 0x7FFFFFFF`), gives `constant -0x7FFFFFFF - 2 = -0x80000001 does not fit in 32 bits (bits 32)`. Fix: a constant from -2^31 to 2^32 - 1. No program of this repository changes its `-S`; in LapageriaOS, `stage2.lap` writes `1 << 29` as one `mov`. Tests: `tests/memfix/kernel_lit_ops_bits32.lap`, `tests/errors/memfix_lit_ops_bits32.lap`.
+
+### 64-bit code: `rdmsr()` is a `u64` (0.45.46)
+
+An MSR is 64 bits of unsigned data, but `rdmsr()` was an `i64` in 64-bit code, so with bit 63 set a comparison, `/`, `%` or `>>` of it was signed (finding 176; open since 0.45.45). In QEMU, with `IA32_KERNEL_GS_BASE` written with `0xFFFF800000001234`, `rdmsr(0xC0000102) > 5` was false and `rdmsr(0xC0000102) >> 60` was -1; it is `ja` and `shr` now (true, and 15). `let efer = rdmsr(0xC0000080);` is still an `i64`, and `|`, `&` and `==` do not depend on the sign, so no program of this repository or of LapageriaOS changes. `rdtsc()` was already a `u64`. Test: `tests/memfix/kernel_msr_bit63.lap`.
+
+### Messages (0.45.46)
+
+- The error of a constant that does not fit in 32 bits writes it as the source did: `constant 4294967296 does not fit in 32 bits (bits 32)` for a decimal literal (before, `0x100000000`), `-2147483649` (before, `-0x80000001`), a `const` as its definition, and an operation of literals as written with its value (`constant 0xFFFFFFFF + 1 = 0x100000000 ...`), the same at `-O0` and `-O2`.
+- A literal written in hex is in hex in every message that quotes an expression, not only in those of 0.45.43's errors: `'(0x90000000 as u32) / k' mixes u32 and i32`, `'y < -0x10' mixes u64 and a negative literal`, `'rdmsr(0xC0000080) < k'`; and the range error of a literal writes it so: `found integer literal 0x12C; ... or '0x12C as u8' for its low 8 bits (44)` (before, `300`).
+- `.err` files that change: `memfix_lit_ops_bits32` (new in this version, then with the operation), `memfix_wide_negative_bits32` (`-2147483649`) and `sign_cast_text` (`0x90000000`). Test: `tests/errors/lit_source_text.lap`.
+
+Not done in 0.45.46: a naked parameter wider than its register (finding 127, a design decision); the counter of `rdtsc()` with bit 63 set, which QEMU's TCG cannot produce; and the findings left open by 0.45.42.
 
 ### A function cannot be named like a built-in (0.45.17)
 

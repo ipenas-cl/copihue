@@ -160,6 +160,7 @@ tests/lang/local_array_idx.lap
 tests/lang/loops.lap
 tests/lang/main_called.lap
 tests/lang/malloc_fail.lap
+tests/lang/mod_pow2_wide.lap
 tests/lang/modules.lap
 tests/lang/ms64_fn.lap
 tests/lang/multi_file.lap
