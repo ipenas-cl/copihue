@@ -5566,21 +5566,24 @@ static void error_expected_type(Parser* p) {
 }
 
 // A nested pointer or array, spelled back out so one TypeSpec level can hold it.
-// A plain `*u8` does not use this: its base stays `u8`.
+// A plain `*u8` does not use this: its base stays `u8`. The spelling has its own memory (0.45.50;
+// before, 256 bytes: the `*` of **T, or [*T; N], of a struct T of a 255-byte name was the pointer to
+// the struct named by its first 254 bytes, and the program used that struct's layout with no word).
 static char* type_spec_name(TypeSpec s) {
-    char buf[256];
+    const char* base = s.base_type ? s.base_type : "";
+    char* out;
     if (s.is_array) {
-        snprintf(buf, sizeof(buf), "[%s; %d]", s.base_type ? s.base_type : "i64", s.array_count);
-        return strdup(buf);
+        if (!s.base_type) base = "i64";
+        out = malloc(strlen(base) + 24);
+        sprintf(out, "[%s; %d]", base, s.array_count);
+        return out;
     }
     if (s.is_pointer) {
-        snprintf(buf, sizeof(buf), "*%s%s%s",
-                 s.is_volatile ? "volatile " : "",
-                 s.is_mutable ? "mut " : "",
-                 s.base_type ? s.base_type : "");
-        return strdup(buf);
+        out = malloc(strlen(base) + 16);
+        sprintf(out, "*%s%s%s", s.is_volatile ? "volatile " : "", s.is_mutable ? "mut " : "", base);
+        return out;
     }
-    return s.base_type ? strdup(s.base_type) : strdup("");
+    return strdup(base);
 }
 
 static char* pointee_name(TypeSpec inner) {

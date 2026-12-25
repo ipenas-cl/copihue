@@ -225,7 +225,8 @@
 #    tests/memfix/kernel_type_names.lap (0.45.49, with and without --checked) reads and writes through
 #    `let p = &s;` of a struct of a 200-byte name, beside a struct named by its first 158 bytes
 #    (finding 184). 0.45.48 cut the spelling of the type at 159 bytes and took the other struct's
-#    layout (FAIL1).
+#    layout (FAIL1). Its check 4 (0.45.50) goes through **U of a 260-byte name beside a struct named
+#    by its first 254 bytes (finding 186); 0.45.49 spelled **U in 256 bytes (FAIL4).
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
