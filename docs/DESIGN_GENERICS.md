@@ -64,7 +64,7 @@ Un struct se nombra con sus argumentos: `Par<i32, i64>`, `let p: Par<i32, i64>`,
 
 ## Copias
 
-La plantilla se parsea y no se genera. Cada combinación usada se clona, se sustituye y se emite después. La llamada queda apuntando al símbolo de la copia, así que una segunda pasada no la vuelve a clonar. Una llamada recursiva encuentra la copia ya registrada y no genera otra. El tope es 64 structs y 64 funciones (`too many monomorphized copies`).
+La plantilla se parsea y no se genera. Cada combinación usada se clona, se sustituye y se emite después. La llamada queda apuntando al símbolo de la copia, así que una segunda pasada no la vuelve a clonar. Una llamada recursiva encuentra la copia ya registrada y no genera otra. El tope es 4096 copias de cada clase, struct, enum y función (hasta 0.45.50, 64): un resguardo para un genérico que no termina (`f<T>` que llama a `f<*T>` y a `f<Box<T>>`), con un error que dice cuál copia sería y el límite (`too many monomorphized copies: this would be function copy 4097, past the limit of 4096 ...`).
 
 Los structs se instancian antes del layout, de adentro hacia afuera, para que un campo `Par<i32, i64>` ya tenga tamaño. `*Node<T>` dentro de `Node<T>` es un puntero: no hace falta el layout del struct para medirlo, y no se entra en un ciclo. La copia conserva `bits` y `naked` de la plantilla, así que un genérico de enteros en `bits 16` o `bits 32` es la función que el compilador ya emitía para ese ancho. Eso se ensambló y no está en la suite; no se arrancó.
 

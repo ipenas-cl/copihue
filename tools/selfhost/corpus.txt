@@ -131,6 +131,7 @@ tests/lang/frame_store_ok.lap
 tests/lang/frame_targets_ok.lap
 tests/lang/frame_written_ok.lap
 tests/lang/generic_deep.lap
+tests/lang/generic_many.lap
 tests/lang/generic_nest64.lap
 tests/lang/generic.lap
 tests/lang/global_arr_bound_ok.lap

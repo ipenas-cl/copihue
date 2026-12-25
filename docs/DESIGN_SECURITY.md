@@ -474,6 +474,16 @@ Mensajes (188): un global con un cast a un entero más ancho da el error del loc
 
 Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; un cast dentro de una operación en un global (188, resto); SEC-2 no se tocó.
 
+### 2.50 El inicializador de un global con el tipo del local; más copias genéricas; `--sizes`, `--elf` y `--axe2` del ensamblador propio (0.45.51)
+
+Medido con 0.45.50: en un global, `(5 as u16) + 1`, `-`/`~`, desplazamientos, máscaras y `sizeof(S)` en un `u32` compilaban donde el mismo `let` local era un error; ahora el global da el error del local (188, resto), y en un arreglo global cada error dice `element N:`. Ningún programa de `tests/`, `examples/` ni de LapageriaOS dejó de compilar.
+
+La copia 65 de una clase de genérico era un error sin conteo (189); un tipo anidado 64 niveles no dejaba lugar a otra copia. Las tablas crecen con el programa y el límite es 4096 de cada clase, un resguardo contra un genérico que no termina; el error dice cuál copia sería. La lista de `extern` de las copias ya no deja de anotar pasada la 64.
+
+Las imágenes `--sizes`, `--elf`, `--axe1` y `--axe2` de 64 bits las arma el ensamblador propio con el mapa que antes daba nasm (secciones y etiquetas, en el orden de nasm), a los mismos bytes y la misma salida de `--sizes` (verificado en cada imagen de `tests/` y en los programas de usuario de cada copia de LapageriaOS); `--pe-efi` y lo que no toma van a nasm como antes.
+
+Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; SEC-2 no se tocó.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
@@ -564,7 +574,7 @@ Recuento usado abajo: una copia instrumentada del bootstrap, solo en `build/s19/
 
 **Propuesta para la biblioteca. Implementado en parte en el compilador.**
 
-- **Hoy, en el compilador:** varios límites ya son errores con nombre: `too many monomorphized copies` (64), `variant '...' is too large`, `too many sections`, `an array length must be from 1 to 2147483647` (`from 0 to` hasta 0.45.7; el largo 0 tiene su propio error desde 0.45.8). El contraejemplo es §2.7 punto 6 (128 locales `str` terminan en un mensaje que no nombra el límite).
+- **Hoy, en el compilador:** varios límites ya son errores con nombre: `too many monomorphized copies` (4096 de cada clase desde 0.45.51; dice cuál copia sería), `variant '...' is too large`, `too many sections`, `an array length must be from 1 to 2147483647` (`from 0 to` hasta 0.45.7; el largo 0 tiene su propio error desde 0.45.8). El contraejemplo es §2.7 punto 6 (128 locales `str` terminan en un mensaje que no nombra el límite).
 - **Hoy, en programas:** el índice de un slice fuera de rango no se trunca: sale con `index out of range` (hosted). Un literal que no cabe es error. Una conversión que corta bits exige `as`. Pero la aritmética `i64` da la vuelta sin aviso, y `/` por cero da 0 (§2.5).
 - **Regla:** una función con un límite de entrada lo declara y devuelve una variante propia (`Crypt::TooLong(n)`) antes de hacer nada. No trunca la entrada, no devuelve un valor "seguro" y no reutiliza la variante de otro error.
 - **Cómo:** en la biblioteca, regla de revisión. En el bootstrap C, el mensaje de §2.7 punto 6 se arregla en un parche chico (decir `more than 128 str locals in one function`); en el compilador en Copihue, desde S2, cada tabla con tope tiene su diagnóstico.
