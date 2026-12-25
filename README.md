@@ -10,7 +10,7 @@
 
 A systems programming language with its own compiler, written in C with an x86-64 NASM back end. It produces Linux x86-64 ELF executables **with no libc and no runtime**, and it can also produce freestanding code for kernels and boot sectors. *Formerly Chronos.*
 
-Current version: **0.45.52** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.45.53** (`compiler/bootstrap-c/copihue.c`, `LANG_VERSION`). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 > **Status: not production-ready.** It is a tested compiler for a small but real language. Memory safety is partial (checked slices and indexes, `own *T` moves) and there is no borrow checker: a `vec` slice can dangle after a push. Linux x86-64 only. The goal is a language that beats C++, Rust and OCaml; today it does not, and the numbers below say where it stands.
 
@@ -4889,6 +4889,16 @@ A program has any number of traits, methods in a trait and impls. Before, 32 tra
 `$` in an instruction of an `asm("...")` is the address where it starts, as in nasm, and no longer sends the image to nasm: `lea rax, [rel $]` (LapageriaOS's `pag2.lap`) gives the address the code runs at. Every user program of LapageriaOS (591) is now assembled by the compiler itself, the same bytes as with `--nasm`. `$$` and `$` in a data line still go to nasm.
 
 Not done in 0.45.52: a naked parameter wider than its register (finding 127, a design decision); flat images of `bits 16`/`32` code, `--boot`, `--pe-efi` and sections at an address (still nasm; no 64-bit image of the tests needs `.rodata`); the counter of `rdtsc()` with bit 63 set was measured and left as it is (its code is that of any `u64`); and the findings left open by 0.45.42.
+
+### Blocks nested without a limit (0.45.53)
+
+A function held 64 blocks open at once. The 65th did not open, and leaving it closed the one around it: its names and those of the blocks around it were gone. A local over a global of the same name then read the global, without an error (`let x = 5;`, 64 nested `if`s, `return x` gave the global's 1000), and without a global the names were `redeclaration of 'x' in the same block` or `use of undeclared variable` (finding 193). Now blocks nest to any depth; `tests/lang/scope_deep.lap` nests 70 and prints `2485`, `5` and `1000`.
+
+### One error past a limit, and no limit on constants and `?` (0.45.53)
+
+A function of more than 16 parameters is one error where it is declared; before, each use of the 17th and later was `use of undeclared variable` and each call two errors more. A call with another count says the count the function takes (`takes 16 arguments, not 17`). A trait method of more than 16 is `method 'm' has 17 parameters; the maximum is 16`, once (before, `too many parameters` and `expected ')'`). A refused generic enum copy and a refused type written twice in a declaration are one error however many there are (before, past 16 and 32, each use was another) (findings 194 and 195). Constants and the `?` of a statement have no limit (before, 1024 and 64): `tests/lang/const_many.lap` has 1100 constants, `tests/lang/try_many.lap` 80 `?` in one statement. `tests/x64/run_flat.sh` now checks that names of 200 and 300 bytes reach the `.strtab` of `--elf` whole (`tests/tools/elf_symbols.c`).
+
+Not done in 0.45.53: a naked parameter wider than its register (finding 127, a design decision); flat images of `bits 16`/`32` code, `$$` and `$` in data (measured: no program of the tests or of LapageriaOS uses `$$` or `$` in data; `bits 32` is 80 images of the tests, and LapageriaOS's `stage2` also has `bits 16`), `--boot`, `--pe-efi` and sections at an address (still nasm); 9 type parameters or arguments still give a syntax error after theirs; and the findings left open by 0.45.42.
 
 ### A function cannot be named like a built-in (0.45.17)
 

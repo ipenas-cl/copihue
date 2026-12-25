@@ -2,6 +2,52 @@
 
 Todos los cambios importantes del proyecto.
 
+## [0.45.53] - 2026-12-25
+
+Rama `fix/s73`, sobre 0.45.52 (`22a9ebb`). Corrección primero, medido antes con 0.45.52: una prueba automática del nombre de más de 127 bytes en la `.strtab` de `--elf`; los topes de 16 parámetros (194) y de 16 copias de enum rechazadas (195); al revisar los otros topes fijos, los 64 bloques anidados de una función, que perdían sus ámbitos sin error (193), y los 32 tipos rechazados de una declaración (195). Rendimiento: medido, sin cambio (ningún programa usa `$$` ni `$` en datos). Después, mensajes: las constantes (1024) y los `?` de una sentencia (64) sin tope (195). Hallazgos 193, 194 y 195 nuevos (`docs/DESIGN_SELFHOST_S1.md` §7).
+
+### Medido
+- **El nombre largo en la `.strtab`**: una función de nombre de 200 bytes y un global de 300 en los dos modos `--elf` de `run_flat.sh`, propio y `--nasm`: con 0.45.51 los dos llegan cortados a 127 bytes; con 0.45.52, enteros, y los ELF propio y `--nasm` iguales.
+- **16 parámetros** con 0.45.52: una función de 17 con una llamada, 4 errores; de 20 con dos llamadas, 11; de 40, 27 (`use of undeclared variable` por cada uso del 17 en adelante, y `call has N arguments; the maximum is 16` y `takes N arguments, not 16` en cada llamada). Una llamada de 17 a una función de 16: `call has 17 arguments`. Un método de trait de 17 (con `Self`): `too many parameters` y `expected ')'`.
+- **`g_enum_bad[16]`** con 0.45.52: 17 copias de `Option<T>` con un struct, cada una nombrada dos veces, 18 errores; 20, 24; 40, 64.
+- **Otros topes fijos de `copihue.c`**: `MAX_BLOCK_SCOPE` 64 (193): 64 `if` anidados vacíos entre un local `x` sobre un global `x` y `return x` devuelve el global (1000 en vez de 5, QEMU, `-O0` y `-O2`); 64 niveles con su `let x`, `redeclaration of 'x' in the same block`; 64 `while` anidados, `use of undeclared variable 'i'`. `MAX_REFUSALS` 32: 33 tipos rechazados distintos escritos dos veces en una sentencia, 34 errores. Sin cambio, medidos: 65 bucles anidados (`loops nested too deeply`, uno), 9 parámetros o argumentos de tipo (su error y uno de sintaxis; saltar el resto de la lista dejaba la plantilla con 8 y conteos falsos en cada uso, peor), un trait de nombre de 80 bytes en un bound (`trait bound is too long`, uno); 33 secciones, uno (medido en 0.45.52); `MAX_REG_CAND` 128 y `MAX_CALL_TICK` 512 del `-O2` (una función de 200 locales y 600 llamadas da en QEMU lo mismo en `-O0` y `-O2`), `MAX_TRAP_TEXTS` 8 (pasados, el texto se guarda igual).
+- **Constantes y `?`** con 0.45.52: 1025 constantes, `too many constants (maximum 1024)` y un error por cada uso de la de más; 1100, 78 errores. 65 `?` en una sentencia, `too many '?' in one statement` y `'?' needs a local Result`; 80, 32 errores.
+- **Qué va a nasm** con 0.45.52 (`-O0 --flat 0x10000`, todos los programas de `tests/` y `examples/`; igual en `--axe2 --sizes` y `--elf`): `bits 32` 80, `bits 16` 9, secciones con otro nombre o con `@` 6, `instruction outside .text` 2 (pruebas de error de `--axe1`/`--axe2`), y una de cada: `movsxd` entre registros (`tests/flat/generic.lap`), `rdrand` (`tests/flat/rflags_tsc.lap`), `dq stop - words` (`tests/pic/kernel.lap`). Ninguna por `$$` ni por `$` en datos. LapageriaOS: los 595 programas de usuario, del ensamblador propio; `stage2.lap` (35 copias, `-O0` y `-O2`) va a nasm por `bits 16`, 29 ms cada uno. Sin cambio en `compiler/native/asm.c`: `bits 32` es otro codificador para 80 imágenes de prueba de 10 a 30 ms, y no saca a `stage2` de nasm.
+- **127**: sin cambio (diseño). SEC-2: no se trabajó.
+
+### Fixed
+- **Los bloques anidados** (193): `scope_base` de la tabla de símbolos crece con la función (`grow_or_die`); antes, 64.
+- **Las copias de enum rechazadas** (195): `g_enum_bad` crece; un error por copia.
+
+### Changed
+- **Parámetros** (194): una función de más de 16 es un error en su definición; sus parámetros se ponen igual en la tabla. Una llamada directa se compara con su función por su cuenta entera: la misma no dice nada más, otra es `takes N arguments, not M` con la cuenta real; `call has N arguments; the maximum is 16` queda para la llamada indirecta y la de un `syscall fn` o `interrupt fn`. Un método de trait de más de 16 es `method 'm' has N parameters; the maximum is 16` tras leer la lista; la función del impl no lo repite.
+- **Tipos rechazados** (195): la lista de los de una declaración crece; un error por tipo.
+- **Constantes y `?`** (195): sin tope. Cada constante tiene su memoria (un `ConstDef*` sigue valiendo mientras se agregan más) y el arreglo de punteros crece; los `let` que el `?` sube delante de la sentencia van en una lista que crece (`TryLifts`).
+- **`.err` que cambian:** ninguno de los que había.
+- **Qué puede romper:** un programa de más de 1024 constantes, de más de 64 `?` en una sentencia o de más de 64 bloques anidados compila ahora. Un script que contara los errores que seguían a esos topes verá uno (o ninguno).
+
+### Archivos existentes que cambiaron
+- `compiler/bootstrap-c/copihue.c`: `SymbolTable`, `symtab_enter` (193); `impl_fn`, `parse_trait_method`, `gen_user_call`, `gen_func` (194); `g_enum_bad`, `enum_bad_note`, `g_refusals`, `diag_refusal`, `g_consts`, `const_find`, `const_add`, `const_use`, `TryLifts`, `try_push`, `lower_block`, `lower_arm_body`, `lower_node`, `lower_arm_body_expr` (195); `LANG_VERSION`.
+- `tests/x64/run_flat.sh` («long names»).
+- README, `docs/REFERENCE.md`, `docs/DESIGN_SELFHOST_S1.md` §7, `docs/DESIGN_SECURITY.md` (§2.52), `tools/selfhost/corpus.txt`.
+
+### Pruebas
+- `tests/tools/elf_symbols.c` (nuevo): escribe los nombres de la `.symtab` de un ELF64 tal como están en la `.strtab`. `tests/x64/run_flat.sh`, «long names»: la función de 200 bytes y el global de 300 en `-O0 --flat 0x10000 --elf` y `-O2 --flat 0xFFFFFFFF80000000 --elf`, propio y `--nasm`, enteros, y los dos ELF iguales. Sobre el árbol de 0.45.51 falla en los dos modos; sobre el de 0.45.52, 318 imágenes propias iguales a nasm.
+- `tests/lang/scope_deep.lap` + `.out`: 70 niveles con su `x` (2485) y el local sobre el global tras 70 bloques vacíos (5), en QEMU `-O0` y `-O2` (0.45.52: 20 errores).
+- `tests/errors/fn_params20.lap` (0.45.52: 11 errores), `trait_params17.lap` (2), `call_args17.lap` (el mensaje), `enum_gen_field_many.lap` (18), `refusal_many.lap` (34): uno por causa.
+- `tests/lang/const_many.lap` + `.out`: 1100 constantes y 40 en un bloque, `3146 780` (0.45.52: 158 errores); `tests/lang/try_many.lap` + `.out`: 80 `?` en una sentencia, `3160 -1070` (0.45.52: 32). En QEMU con el cargador de s66, `-O0` y `-O2`.
+- Las variantes de los topes de parámetros (`-O0`, `-O2`, `--flat`, `--freestanding`) y las de constantes y `?` con un compilador con ASan y UBSan: sin avisos.
+- `tests/run_tests.sh` en esta Mac (sin `--nasm` ni `--native`; la suite no ejecuta ELF aquí): 681 pasan, 2 fallan, 5 omitidas (0.45.52: 676/2/5); las 2 de siempre con el nasm 3.02 local, `tests/flat/generic.lap` y `tests/boot/edx_keep.lap`. memfix 2160 comprobaciones, 0 fallas; manyfiles 24. `tests/x64/run.sh` completo: `x64: OK` (M7: 29 casos a mano y 318 imágenes iguales a nasm, 182 con mapa; 816 a nasm).
+- `allmodes` contra 0.45.52 (1079 programas × 5 modos): solo las 8 pruebas nuevas. `tests/errors`: 430 de 430 (0.45.52: las 5 nuevas mal). `tools/selfhost/corpus-list.sh` da las 375 rutas de `corpus.txt` (+ `const_many`, `scope_deep`, `try_many`).
+- LapageriaOS (los árboles no se tocaron; cada par se compiló seguido): boot, stage2 y el `-S` del núcleo de cada copia, `-O0` y `-O2`, y el binario del núcleo de `fs04` propio contra el nasm de 0.45.52: 212 de 212 iguales (y 210 de 210 en cada commit de código). Los 595 programas de usuario: del ensamblador propio, iguales a `--nasm` en imagen y salida (13.7 s propio, 26.0 s con nasm).
+- `copihue` con `-O2 -Wall -Werror -Wshadow -Wformat-truncation -Wformat-overflow` (clang) sin avisos, en cada commit; `<stdint.h>` sigue incluido.
+- No probado aquí: gcc-14 `-Werror` y nasm 2.16 (solo clang y nasm 3.02 en esta Mac; «long names» con nasm 2.16 lo dirá el CI), `--nasm`/`--native` de la suite, los programas hospedados en Linux mismo (los tres `.out` nuevos salen de QEMU) y arrancar LapageriaOS entero.
+
+### Abierto
+- 127 (diseño, sin cambio). 40, las tres formas del marco, 119, 122. SEC-2.
+- `MAX_ENS` 16 (medido en 0.45.52). 9 parámetros o argumentos de tipo: su error y uno de sintaxis.
+- Imágenes `--flat` de `bits 16`/`32`, `--boot`, `--pe-efi`, secciones con `@` (vstart) o con otro nombre, `$$` y `$` en datos, `movsxd`/`xchg` entre registros, `rdrand` y `dq a - b` siguen con nasm.
+
 ## [0.45.52] - 2026-12-25
 
 Rama `fix/s72`, sobre 0.45.51 (`79dd271`). Corrección primero, medido antes con 0.45.51: el mapa de `--flat` de 2048 etiquetas (191) y, visto al medirlo, el `--elf` con una sección vacía fuera de la imagen (190); los topes de copias anidadas y de traits e impl (192); `rdtsc()` con el bit 63. Después, rendimiento: `$` en el ensamblador propio. Después, mensajes: un solo error tras el tope de copias genéricas (189). Hallazgos 190, 191 y 192 nuevos (`docs/DESIGN_SELFHOST_S1.md` §7).

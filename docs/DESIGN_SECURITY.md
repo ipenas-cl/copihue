@@ -492,6 +492,12 @@ Los topes de traits e impl (192) no decían el límite real ni lo daban una vez:
 
 `rdtsc()` con el bit 63: medido, su código es el de cualquier `u64` (`jbe`, `div`, `shr`); `let t = rdtsc()` sin tipo es un `i64`, como todo `let` sin tipo. Sin cambio. Abiertos: 127 (diseño, sin cambio); SEC-2 no se tocó.
 
+### 2.52 Los bloques anidados sin tope; topes que repetían errores (0.45.53)
+
+Medido con 0.45.52: la tabla de símbolos de una función guardaba 64 bloques abiertos a la vez (193). El bloque 65 no abría su ámbito y, al salir de él, se cerraba el de afuera: si había un global del mismo nombre que un local, el uso siguiente leía el global, sin error (en QEMU, `return x` daba 1000 en vez de 5); si no, eran errores falsos (`redeclaration`, `use of undeclared variable`). Ahora los bloques no tienen tope.
+
+Los topes que seguían el error con otros: 16 parámetros (cada uso de uno de más era `use of undeclared variable`, y cada llamada dos errores), un método de trait de 17 (`expected ')'`), 16 copias de enum rechazadas y 32 tipos rechazados por declaración (pasados ellos, cada repetición otro error). Uno solo ahora; las constantes (1024) y los `?` de una sentencia (64) ya no tienen tope. El nombre de más de 127 bytes de la `.strtab` de `--elf` (191) tiene una prueba automática. Abiertos: 127 (diseño, sin cambio); SEC-2 no se tocó; 9 parámetros o argumentos de tipo siguen con un error de sintaxis tras el suyo.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
