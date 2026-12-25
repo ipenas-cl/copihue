@@ -428,6 +428,18 @@ Mensajes (175): la constante de «does not fit in 32 bits» y un literal citado 
 
 Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63 (no medible aquí); SEC-2 no se tocó.
 
+### 2.46 Más de 64 archivos fuente; la malla ampliada; `read_crN()` en 64 bits (0.45.47)
+
+Medido antes con 0.45.46 (`5fd2c48`). LapageriaOS llegó al tope de 64 archivos fuente (`too many source files (maximum 64)` en `kernel.lap` con los `import` de COW-01, 65 archivos): las tablas de archivos, módulos, la pila de `import`, las entradas y los nombres de enlace `mod__item` crecen ahora con el programa (177, 178). El tope no corrompía memoria (era un error claro), pero el de los nombres de enlace sí daba un resultado equivocado: después del 1024.º nombre un ítem de un módulo se enlazaba por su nombre sin módulo, y un nombre de más de 191 bytes se cortaba, así que dos símbolos distintos podían ser uno; en lo medido el compilador lo rechazaba (`link symbol ... is already used`), pero el nombre sin módulo podía coincidir con otro de otra parte del programa.
+
+La malla de §2.45 se llevó a punteros (la entrada leída por un puntero en cada uso), `u8` e `i16` en hospedado, formas de tres operadores, una llamada en medio (el valor devuelto de un tipo estrecho como operando de una operación de 64 bits), `--checked` (hospedado y núcleos), `--pic` y código de 64 bits freestanding (una carga útil `--flat` en modo largo, cargada por QEMU; con `--pic`, en otra dirección que su base), a `-O0`, `-O1` y `-O2`: 32195527 corridas con 0.45.46 en 1026 celdas, ningún valor equivocado, ninguna forma ambigua aceptada y las mismas formas aceptadas en los tres niveles; el nivel `-O1` repetido con 0.45.47 da lo mismo, celda por celda. `--pic` en `bits 16`/`32` es error por diseño.
+
+Los builtins de 64 bits cuyo valor no tiene signo por definición, en QEMU: `read_cr2()` con una dirección de la mitad alta daba mal en silencio (la comparación, `/`, `%` y `>>` con signo); decisión, como en 168 y 176: `u64` (179). CR0, CR3, CR4, `read_rflags()`, `inl()` y `rdmsr()` por potencias de dos a `-O2` daban bien.
+
+Mensajes (180): un `const` por su nombre con su valor, y la cuenta de un desplazamiento como el fuente.
+
+Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63 (no medible aquí); SEC-2 no se tocó.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
