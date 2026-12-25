@@ -99,6 +99,30 @@ void asm_free(AsmOut* out);
 // would warn and cut it) or the text has .rodata, an extern or another section.
 int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz);
 
+// The map nasm -f bin writes with [map all] for that image (0.45.51), for --sizes, --elf, --axe1,
+// --axe2 and --pe-efi: the origin; each section's address and length (.text always, .data and .bss
+// when the text has a `section` line for them, also empty); and every label with its section and
+// address, the labels of a section in the order they are defined (nasm's order: by address, and at
+// one address by line). .rodata is refused, so it is never present.
+typedef struct {
+    char* name;         // allocated; local labels are `parent.child`
+    int sec;            // ASM_SEC_TEXT, ASM_SEC_DATA or ASM_SEC_BSS
+    uint64_t addr;
+} AsmFlatSym;
+
+typedef struct {
+    uint64_t org;
+    int present[ASM_NSEC];
+    uint64_t addr[ASM_NSEC];
+    size_t size[ASM_NSEC];
+    AsmFlatSym* sym;    // by section (.text, .data, .bss), then in definition order
+    size_t nsym;
+} AsmFlatMap;
+
+// asm_assemble_flat that also fills *map (when map is not NULL); asm_flat_map_free frees it.
+int asm_assemble_flat_map(const char* src, uint8_t** img, size_t* len, AsmFlatMap* map, char* err, size_t errsz);
+void asm_flat_map_free(AsmFlatMap* map);
+
 // The label `name` (a `global` or not), or NULL.
 const AsmSym* asm_find_sym(const AsmOut* out, const char* name);
 

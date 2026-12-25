@@ -951,11 +951,25 @@ range:
     return -1;
 }
 
+// nasm's map lists the labels of a section in the order they are defined: by address, and at one
+// address by the line (f, f.L9, f.L10), not by name.
+static int flat_sym_cmp(const void* a, const void* b) {
+    const AsmSym* x = a; const AsmSym* y = b;
+    if (x->sec != y->sec) return x->sec < y->sec ? -1 : 1;
+    if (x->off != y->off) return x->off < y->off ? -1 : 1;
+    return x->line < y->line ? -1 : x->line > y->line;
+}
+
 int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz) {
+    return asm_assemble_flat_map(src, img, len, NULL, err, errsz);
+}
+
+int asm_assemble_flat_map(const char* src, uint8_t** img, size_t* len, AsmFlatMap* map, char* err, size_t errsz) {
     AsmOut o;
     uint64_t org = 0, base[ASM_NSEC] = {0};
     int balign[ASM_NSEC] = {0};
     *img = NULL; *len = 0;
+    if (map) memset(map, 0, sizeof *map);
     if (assemble_text(src, &o, err, errsz, 2, &org, balign) != 0) return -1;
     int rc = 0;
     if (o.sec[ASM_SEC_RODATA].present || o.next) {
@@ -981,10 +995,34 @@ int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, si
             for (size_t i = 0; i < o.sec[k].nrel && rc == 0; i++)
                 rc = flat_apply(&o.sec[k].rel[i], base, org, out, err, errsz);
     }
+    if (rc == 0 && map) {
+        map->org = org;
+        for (int k = 0; k < ASM_NSEC; k++) {
+            map->present[k] = k == ASM_SEC_TEXT || o.sec[k].present;
+            map->addr[k] = base[k];
+            map->size[k] = o.sec[k].size;
+        }
+        qsort(o.sym, o.nsym, sizeof *o.sym, flat_sym_cmp);
+        map->sym = calloc(o.nsym ? o.nsym : 1, sizeof *map->sym);
+        if (!map->sym) { fprintf(stderr, "asm: out of memory\n"); exit(1); }
+        for (size_t i = 0; i < o.nsym; i++) {
+            map->sym[i].name = o.sym[i].name;
+            o.sym[i].name = NULL;
+            map->sym[i].sec = o.sym[i].sec;
+            map->sym[i].addr = base[o.sym[i].sec] + (uint64_t)o.sym[i].off;
+        }
+        map->nsym = o.nsym;
+    }
     asm_free(&o);
     if (rc) { free(out); return -1; }
     *img = out; *len = n;
     return 0;
+}
+
+void asm_flat_map_free(AsmFlatMap* map) {
+    for (size_t i = 0; i < map->nsym; i++) free(map->sym[i].name);
+    free(map->sym);
+    memset(map, 0, sizeof *map);
 }
 
 void asm_free(AsmOut* o) {

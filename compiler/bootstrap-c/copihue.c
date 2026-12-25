@@ -33008,13 +33008,16 @@ static int b16_check_map(const char* map_path) {
 }
 
 int asm_assemble_flat(const char* src, uint8_t** img, size_t* len, char* err, size_t errsz);
+static long flat_map_write(const char* src, const char* bin_path, const char* map_path, char* err, size_t errsz);
 static int g_verbose;
 
 // A plain --flat image of 64-bit code from compiler/native/asm.c, the bytes nasm -f bin writes
 // (0.45.50): 0 when it wrote output.bin in the work directory. What the built-in assembler does not
 // take (bits 16 or 32, a section at an address, an address that does not fit its field, an
 // instruction it does not encode) is left to nasm with no message; -v says which one assembled it.
-static int flat_native(void) {
+// mapped: also output.map, what nasm's [map all] says of the sections and labels (0.45.51), for
+// --sizes, --elf, --axe1, --axe2 and --pe-efi.
+static int flat_native(int mapped) {
     char p[WORK_PATH_MAX + 64], err[256] = "";
     uint8_t* img = NULL;
     size_t n = 0, got;
@@ -33029,6 +33032,19 @@ static int flat_native(void) {
     got = fread(text, 1, (size_t)len, f);
     fclose(f);
     text[got] = 0;
+    if (mapped && got == (size_t)len) {
+        char bp[WORK_PATH_MAX + 64], mp[WORK_PATH_MAX + 64];
+        work_path(bp, sizeof bp, "output.bin");
+        work_path(mp, sizeof mp, "output.map");
+        long sz = flat_map_write(text, bp, mp, err, sizeof err);
+        free(text);
+        if (sz < 0) {
+            if (g_verbose) fprintf(stderr, "  the built-in assembler does not take this image (%s); nasm assembles it\n", err);
+            return -1;
+        }
+        if (g_verbose) fprintf(stderr, "  assembled by the built-in assembler (%ld bytes)\n", sz);
+        return 0;
+    }
     if (got != (size_t)len || asm_assemble_flat(text, &img, &n, err, sizeof err) != 0) {
         if (g_verbose) fprintf(stderr, "  the built-in assembler does not take this image (%s); nasm assembles it\n", err);
         free(text);
@@ -33055,7 +33071,7 @@ static int flat_native(void) {
 static int flat_assemble_plain(void) {
     char p[WORK_PATH_MAX + 64];
     FILE* f;
-    if (!g_b16_n && !g_boot && !g_nasm && flat_native() == 0) return 0;
+    if (!g_b16_n && !g_boot && !g_nasm && flat_native(0) == 0) return 0;
     if (!g_b16_n) return run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
     work_path(p, sizeof p, WORK_ASM);
     f = fopen(p, "a");
@@ -33075,9 +33091,15 @@ static int flat_assemble_plain(void) {
 // nasm -f bin of the work directory's output.asm with a map of its sections and symbols. The [map]
 // line goes at the end, so nasm's line numbers are those of the assembly. The image and the map stay
 // in the work directory; their paths go to raw_path and map_path. 0 when nasm failed, or when bits 16
-// code names a label above 0xFFFF (b16_check_map).
+// code names a label above 0xFFFF (b16_check_map). The built-in assembler writes both first when it
+// takes the image (0.45.51), unless --nasm.
 static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
     char asm_path[WORK_PATH_MAX + 64];
+    if (!g_b16_n && !g_nasm && flat_native(1) == 0) {
+        work_path(map_path, n, "output.map");
+        work_path(raw_path, n, "output.bin");
+        return 1;
+    }
     work_path(asm_path, sizeof asm_path, WORK_ASM);
     FILE* f = fopen(asm_path, "a");
     if (!f) {
@@ -33806,6 +33828,58 @@ done:
 #include "../native/elf.c"
 #undef emit
 #undef parse_expr
+
+// flat_native's image and map: the image at bin_path, and at map_path the parts of nasm's [map all]
+// that flat_parse_map reads (the origin, the summary of the sections, the labels of each section), in
+// nasm's layout. The size of the image, or -1 with the reason in err (nothing written).
+static long flat_map_write(const char* src, const char* bin_path, const char* map_path, char* err, size_t errsz) {
+    static const char* names[ASM_NSEC] = { ".text", ".data", ".bss", ".rodata" };
+    static const int order[] = { ASM_SEC_TEXT, ASM_SEC_DATA, ASM_SEC_BSS };
+    AsmFlatMap m;
+    uint8_t* img = NULL;
+    size_t n = 0;
+    FILE* f;
+    if (asm_assemble_flat_map(src, &img, &n, &m, err, errsz) != 0) return -1;
+    int ok = (f = fopen(bin_path, "wb")) != NULL;
+    if (ok) {
+        ok = n == 0 || fwrite(img, 1, n, f) == n;
+        if (fclose(f) != 0) ok = 0;
+    }
+    free(img);
+    if (ok && (f = fopen(map_path, "w")) != NULL) {
+        fprintf(f, "\n- NASM Map file ---------------------------------------------------------------\n\n");
+        fprintf(f, "-- Program origin -------------------------------------------------------------\n\n");
+        fprintf(f, "%08llX\n\n", (unsigned long long)m.org);
+        fprintf(f, "-- Sections (summary) ---------------------------------------------------------\n\n");
+        fprintf(f, "Vstart            Start             Stop              Length    Class     Name\n");
+        for (int i = 0; i < 3; i++) {
+            int k = order[i];
+            if (!m.present[k]) continue;
+            fprintf(f, "%16llX  %16llX  %16llX  %08llX  %-8s  %s\n", (unsigned long long)m.addr[k],
+                    (unsigned long long)m.addr[k], (unsigned long long)(m.addr[k] + m.size[k]),
+                    (unsigned long long)m.size[k], k == ASM_SEC_BSS ? "nobits" : "progbits", names[k]);
+        }
+        fprintf(f, "\n-- Symbols --------------------------------------------------------------------\n\n");
+        for (int i = 0; i < 3; i++) {
+            int k = order[i];
+            if (!m.present[k]) continue;
+            fprintf(f, "---- Section %s ------------------------------------------------------------\n\n", names[k]);
+            fprintf(f, "Real              Virtual           Name\n");
+            for (size_t j = 0; j < m.nsym; j++)
+                if (m.sym[j].sec == k)
+                    fprintf(f, "%16llX  %16llX  %s\n", (unsigned long long)m.sym[j].addr,
+                            (unsigned long long)m.sym[j].addr, m.sym[j].name);
+            fprintf(f, "\n");
+        }
+        if (fclose(f) != 0) ok = 0;
+    } else ok = 0;
+    asm_flat_map_free(&m);
+    if (!ok) {
+        snprintf(err, errsz, "cannot write the image or its map");
+        return -1;
+    }
+    return (long)n;
+}
 
 // Writes `n` bytes of `buf` to `path`. Returns 0 on success.
 static int write_whole_file(const char* path, const char* buf, size_t n) {
