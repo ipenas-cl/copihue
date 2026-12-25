@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -20,7 +21,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.48"
+#define LANG_VERSION  "0.45.49"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -7522,6 +7523,146 @@ static void parse_into(Parser* p, AstNode* prog) {
     while (!check_tok(p, T_EOF)) parse_top_item(p, prog);
 }
 
+// ==== BITS 16 ADDRESSES (finding 183, 0.45.49) ====
+// A 16-bit address keeps the low 16 bits of a label, and nasm -f bin writes a label above 0xFFFF
+// into one with no message: in a bits 16 image of more than 32 KB at 0x8000, `G = 7` stored to
+// another place than a read of G through a pointer (a 32-bit address). emit notes each label the
+// generated bits 16 code names in a 16-bit address or a 16-bit immediate, with the statement that
+// wrote it; once nasm has assembled the image, b16_check_map looks them up in its map. The text of
+// asm("...") is the program's, as written, and is not noted. A jump or a call is relative.
+typedef struct {
+    char* name;
+    long long off;           // [G+4]: 4
+    const char* file;
+    int line, col;
+} B16Ref;
+static B16Ref* g_b16_refs;
+static int g_b16_n, g_b16_cap;
+static int g_b16_user;                 // asm("...") text is being emitted
+static const char* g_b16_file;         // the statement being generated
+static int g_b16_line, g_b16_col;
+static int g_b16_refused;              // b16_check_map found a label above 0xFFFF
+
+static int b16_idch(int c) {
+    return isalnum(c) || c == '_' || c == '.' || c == '$' || c == '@' || c == '?' || c == '#' || c == '~';
+}
+
+static int b16_word_is(const char* t, size_t n, const char* const* list) {
+    for (int i = 0; list[i]; i++)
+        if (strlen(list[i]) == n && !strncasecmp(list[i], t, n)) return 1;
+    return 0;
+}
+
+static const char* const B16_REG16[] = { "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", NULL };
+static const char* const B16_ADDR32[] = { "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "a32", "dword", NULL };
+static const char* const B16_NOT_LABEL[] = {
+    "al", "ah", "ax", "eax", "bl", "bh", "bx", "ebx", "cl", "ch", "cx", "ecx", "dl", "dh", "dx", "edx",
+    "si", "esi", "di", "edi", "bp", "ebp", "sp", "esp", "cs", "ds", "es", "fs", "gs", "ss",
+    "cr0", "cr2", "cr3", "cr4", "byte", "word", "dword", "qword", "tword", "far", "near", "short",
+    "strict", "rel", "abs", "seg", "wrt", "a16", "a32", "o16", "o32", NULL
+};
+
+// The labels of [s, e) that a 16-bit address or immediate names: every word that is not a
+// register, a size, a number, a local label (`.L3`) or `$`.
+static void b16_note_words(const char* s, const char* e) {
+    while (s < e) {
+        if (isdigit((unsigned char)*s)) {
+            while (s < e && b16_idch(*s)) s++;
+            continue;
+        }
+        if (!b16_idch(*s)) { s++; continue; }
+        const char* w = s;
+        while (s < e && b16_idch(*s)) s++;
+        size_t n = (size_t)(s - w);
+        if (*w == '.' || *w == '$' || b16_word_is(w, n, B16_NOT_LABEL)) continue;
+        long long off = 0;
+        const char* q = s;
+        while (q < e && *q == ' ') q++;
+        if (q < e && (*q == '+' || *q == '-')) {
+            char* end = NULL;
+            long long v = strtoll(q + 1, &end, 0);
+            if (end && end != q + 1 && end <= e && (end == e || !b16_idch(*end))) off = *q == '-' ? -v : v;
+        }
+        if (g_b16_n == g_b16_cap) {
+            g_b16_cap = g_b16_cap ? g_b16_cap * 2 : 64;
+            g_b16_refs = safe_realloc(g_b16_refs, (size_t)g_b16_cap * sizeof *g_b16_refs);
+        }
+        g_b16_refs[g_b16_n].name = strndup(w, n);
+        g_b16_refs[g_b16_n].off = off;
+        g_b16_refs[g_b16_n].file = g_b16_file;
+        g_b16_refs[g_b16_n].line = g_b16_line;
+        g_b16_refs[g_b16_n].col = g_b16_col;
+        g_b16_n++;
+    }
+}
+
+// One line [s, e) of generated bits 16 code: the labels in a memory operand with no 32-bit
+// register, in an immediate of a 16-bit destination or a push, in the offset of a far jump, or
+// in a dw.
+static void b16_scan_line(const char* s, const char* e) {
+    const char* p;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    for (p = s; p < e; p++)
+        if (*p == ';' || *p == '"' || *p == '\'' || *p == '`') { e = p; break; }
+    for (p = s; p < e && b16_idch(*p); p++) {}
+    if (p > s && p < e && *p == ':') {             // a label it defines
+        s = p + 1;
+        while (s < e && (*s == ' ' || *s == '\t')) s++;
+        for (p = s; p < e && b16_idch(*p); p++) {}
+    }
+    size_t ml = (size_t)(p - s);
+    const char* m = s;
+    if (!ml) return;
+    s = p;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (ml == 2 && !strncasecmp(m, "dw", 2)) { b16_note_words(s, e); return; }
+    int jump = *m == 'j' || *m == 'J' || (ml >= 4 && !strncasecmp(m, "call", 4)) ||
+               (ml >= 4 && !strncasecmp(m, "loop", 4));
+    if (jump) {
+        const char* colon = memchr(s, ':', (size_t)(e - s));
+        if (colon && !memchr(s, '[', (size_t)(e - s)) && !(e - s >= 5 && !strncasecmp(s, "dword", 5)))
+            b16_note_words(colon + 1, e);
+        return;
+    }
+    int imm16 = ml == 4 && !strncasecmp(m, "push", 4) && !(e - s >= 5 && !strncasecmp(s, "dword", 5));
+    int first = 1;
+    while (s < e) {
+        const char* o = s;
+        int depth = 0;
+        while (s < e && (depth || *s != ',')) {
+            if (*s == '[') depth++;
+            else if (*s == ']' && depth) depth--;
+            s++;
+        }
+        const char* oe = s;
+        if (s < e) s++;
+        while (o < oe && (*o == ' ' || *o == '\t')) o++;
+        if (first) {
+            const char* w = o;
+            while (w < oe && b16_idch(*w)) w++;
+            if (b16_word_is(o, (size_t)(w - o), B16_REG16) || (w - o == 4 && !strncasecmp(o, "word", 4))) imm16 = 1;
+        }
+        for (const char* c = o; c < oe;) {
+            const char* b = memchr(c, '[', (size_t)(oe - c));
+            const char* outer_end = b ? b : oe;
+            if (imm16 && !first) b16_note_words(c, outer_end);
+            if (!b) break;
+            const char* be = memchr(b, ']', (size_t)(oe - b));
+            if (!be) break;
+            int a32 = 0;
+            for (const char* w = b + 1; w < be;) {
+                if (!b16_idch(*w)) { w++; continue; }
+                const char* ws = w;
+                while (w < be && b16_idch(*w)) w++;
+                if (b16_word_is(ws, (size_t)(w - ws), B16_ADDR32)) a32 = 1;
+            }
+            if (!a32) b16_note_words(b + 1, be);
+            c = be + 1;
+        }
+        first = 0;
+    }
+}
+
 // ==== CODEGEN ====
 void emit(Codegen* cg, const char* fmt, ...) {
     va_list args;
@@ -7538,6 +7679,15 @@ void emit(Codegen* cg, const char* fmt, ...) {
     }
 
     vsnprintf(cg->code_buf + cg->code_len, needed + 1, fmt, args);
+    if (g_fn_bits == 16 && !g_b16_user) {
+        const char* s = cg->code_buf + cg->code_len;
+        const char* e = s + needed;
+        while (s < e) {
+            const char* nl = memchr(s, '\n', (size_t)(e - s));
+            b16_scan_line(s, nl ? nl : e);
+            s = nl ? nl + 1 : e;
+        }
+    }
     cg->code_len += needed;
 
     va_end(args);
@@ -7873,8 +8023,70 @@ typedef struct {
     int own;          // 1: this pointer value is `own *T` (a local, or a call that returns one)
     int hex;          // the literal was written in hex (AF_HEX_LIT): lit_source_spelling writes it so
     long long litv;
-    char disp[160];
+    const char* disp; // the type as written, interned (ty_intern): never NULL, no limit (finding 184)
 } VTy;
+
+// The spellings of the types the checker writes, each kept once for the whole compilation: a VTy is
+// copied by value, and its disp points here. Before 0.45.49 it was a char[160], and a type of more
+// than 159 bytes was cut: `let p = &s;` of a struct of a 200-byte name whose first 158 bytes were
+// the name of another struct read and stored p.b at that other struct's offset (finding 184).
+static char** g_ty_names;
+static size_t g_ty_names_cap, g_ty_names_n;
+
+static size_t ty_name_hash(const char* s) {
+    size_t h = 5381;
+    while (*s) h = h * 33 + (unsigned char)*s++;
+    return h;
+}
+
+static const char* ty_intern(const char* s) {
+    size_t i;
+    if (!s) s = "";
+    if (2 * (g_ty_names_n + 1) > g_ty_names_cap) {
+        size_t cap = g_ty_names_cap ? 2 * g_ty_names_cap : 256;
+        char** t = calloc(cap, sizeof *t);
+        if (!t) { fprintf(stderr, "Out of memory\n"); exit(1); }
+        for (size_t k = 0; k < g_ty_names_cap; k++) {
+            if (!g_ty_names[k]) continue;
+            for (i = ty_name_hash(g_ty_names[k]) & (cap - 1); t[i]; i = (i + 1) & (cap - 1)) {}
+            t[i] = g_ty_names[k];
+        }
+        free(g_ty_names);
+        g_ty_names = t;
+        g_ty_names_cap = cap;
+    }
+    for (i = ty_name_hash(s) & (g_ty_names_cap - 1); g_ty_names[i]; i = (i + 1) & (g_ty_names_cap - 1))
+        if (!strcmp(g_ty_names[i], s)) return g_ty_names[i];
+    g_ty_names[i] = strdup(s);
+    if (!g_ty_names[i]) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    g_ty_names_n++;
+    return g_ty_names[i];
+}
+
+static const char* ty_internf(const char* fmt, ...) {
+    va_list ap;
+    char small[128];
+    va_start(ap, fmt);
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    va_end(ap);
+    if (n < (int)sizeof small) return ty_intern(n < 0 ? "" : small);
+    char* big = malloc((size_t)n + 1);
+    if (!big) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    va_start(ap, fmt);
+    vsnprintf(big, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    const char* r = ty_intern(big);
+    free(big);
+    return r;
+}
+
+// A VTy with no kind and an empty spelling: what memset to 0 gave while disp was an array.
+static VTy ty_blank(void) {
+    VTy t;
+    memset(&t, 0, sizeof t);
+    t.disp = "";
+    return t;
+}
 
 // The literal value v fits an integer of bits bits, signed or not. A literal written as 2^63 or
 // more (AF_WIDE_LIT, VTy.lit == 2) is those 64 bits: lit_value_fits takes it for a u64 too.
@@ -7960,16 +8172,16 @@ static const char* after_star(const char* disp) {
 }
 
 static VTy ty_unk(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_UNK;
-    snprintf(t.disp, sizeof t.disp, "untyped");
+    t.disp = "untyped";
     return t;
 }
 
 static VTy ty_i64(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_INT; t.bits = 64; t.sg = 1;
-    snprintf(t.disp, sizeof t.disp, "i64");
+    t.disp = "i64";
     return t;
 }
 
@@ -8004,58 +8216,61 @@ static VTy ty_negated_lit(VTy c) {
 }
 
 static VTy ty_addr(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_ADDR; t.addr_int = 1;
-    snprintf(t.disp, sizeof t.disp, "address");
+    t.disp = "address";
     return t;
 }
 
 static VTy ty_mem(void) {
-    VTy t; memset(&t, 0, sizeof t);
+    VTy t = ty_blank();
     t.kind = VK_MEM;
-    snprintf(t.disp, sizeof t.disp, "address");
+    t.disp = "address";
     return t;
 }
 
 static VTy ty_from_spelled(Codegen* cg, const char* spelled) {
-    VTy t; memset(&t, 0, sizeof t);
-    char canon[160];
-    canon_type(spelled ? spelled : "", canon, (int)sizeof canon);
-    if (!canon[0]) return ty_unk();
-    if (canon[0] == '*') {
-        t.kind = VK_PTR;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    if (canon[0] == '[') return ty_unk();
+    VTy t = ty_blank();
+    if (!spelled) spelled = "";
+    // canon_type writes no more than it reads: `*mut volatile T` is `*volatile T`.
+    size_t cap = strlen(spelled) + 1;
+    char small[160];
+    char* canon = cap <= sizeof small ? small : malloc(cap);
+    if (!canon) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    canon_type(spelled, canon, (int)cap);
     int bits = 64, sg = 1;
-    if (int_name(canon, &bits, &sg)) {
-        t.kind = VK_INT; t.bits = bits; t.sg = sg;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    if (cg && cg->types && typetab_lookup(cg->types, canon)) {
-        t.kind = VK_STRUCT;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    if (enum_lookup(canon)) {
-        t.kind = VK_ENUM;
-        snprintf(t.disp, sizeof t.disp, "%s", canon);
-        return t;
-    }
-    t.kind = VK_UNK;
-    snprintf(t.disp, sizeof t.disp, "%s", canon);
+    if (!canon[0] || canon[0] == '[') t = ty_unk();
+    else if (canon[0] == '*') t.kind = VK_PTR;
+    else if (int_name(canon, &bits, &sg)) { t.kind = VK_INT; t.bits = bits; t.sg = sg; }
+    else if (cg && cg->types && typetab_lookup(cg->types, canon)) t.kind = VK_STRUCT;
+    else if (enum_lookup(canon)) t.kind = VK_ENUM;
+    else t.kind = VK_UNK;
+    if (canon[0] && canon[0] != '[') t.disp = ty_intern(canon);
+    if (canon != small) free(canon);
+    return t;
+}
+
+// The type spelled by fmt: ty_from_spelled of a text of any length.
+static VTy ty_from_spelledf(Codegen* cg, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    char* s = malloc((size_t)(n > 0 ? n : 0) + 1);
+    if (!s) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    va_start(ap, fmt);
+    vsnprintf(s, (size_t)(n > 0 ? n : 0) + 1, fmt, ap);
+    va_end(ap);
+    VTy t = ty_from_spelled(cg, s);
+    free(s);
     return t;
 }
 
 static VTy with_volatile_ptr(VTy p) {
-    char raw[220];
     VTy n;
     if (p.kind != VK_PTR || p.disp[0] != '*' || !strncmp(p.disp + 1, "volatile ", 9))
         return p;
-    snprintf(raw, sizeof raw, "*volatile %s", p.disp + 1);
-    n = ty_from_spelled(NULL, raw);
+    n = ty_from_spelledf(NULL, "*volatile %s", p.disp + 1);
     n.addr_int = p.addr_int;
     return n;
 }
@@ -8072,39 +8287,28 @@ static VTy field_vty(Codegen* cg, const StructField* f) {
 // so `**u8` is base `*u8` with the pointer bit set.
 static VTy ty_decl(Codegen* cg, int full, int ptr_bits, const char* base) {
     if (full) return ty_from_spelled(cg, base);
-    if (ptr_bits & 1) {
-        char raw[220];
-        snprintf(raw, sizeof raw, "*%s%s%s",
-                 (ptr_bits & 4) ? "volatile " : "",
-                 (ptr_bits & 2) ? "mut " : "",
-                 base ? base : "");
-        return ty_from_spelled(cg, raw);
-    }
+    if (ptr_bits & 1)
+        return ty_from_spelledf(cg, "*%s%s%s",
+                                (ptr_bits & 4) ? "volatile " : "",
+                                (ptr_bits & 2) ? "mut " : "",
+                                base ? base : "");
     return ty_from_spelled(cg, base);
 }
 
 static VTy sym_vty(Codegen* cg, Symbol* s) {
     if (!s) return ty_unk();
     if (s->is_slice) {
-        VTy t; memset(&t, 0, sizeof t);
+        VTy t = ty_blank();
         t.kind = VK_SLICE;
-        snprintf(t.disp, sizeof t.disp, "[]%s", s->type_name ? s->type_name : "i64");
+        t.disp = ty_internf("[]%s", s->type_name ? s->type_name : "i64");
         return t;
     }
     if (s->type_name && !strcmp(s->type_name, "__addr__")) return ty_addr();
-    if (s->is_array && s->type_name) {
-        char raw[200];
-        snprintf(raw, sizeof raw, "*%s", s->type_name);
-        return ty_from_spelled(cg, raw);
-    }
+    if (s->is_array && s->type_name) return ty_from_spelledf(cg, "*%s", s->type_name);
     if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) {
         VTy p;
         if (s->type_name && s->type_name[0] == '*') p = ty_from_spelled(cg, s->type_name);
-        else {
-            char raw[200];
-            snprintf(raw, sizeof raw, "*%s", s->type_name ? s->type_name : "u8");
-            p = ty_from_spelled(cg, raw);
-        }
+        else p = ty_from_spelledf(cg, "*%s", s->type_name ? s->type_name : "u8");
         p.addr_int = s->as_int;
         if (s->volatile_pointee) p = with_volatile_ptr(p);
         if (s->drop_kind == 1) p.own = 1;
@@ -8117,26 +8321,17 @@ static VTy sym_vty(Codegen* cg, Symbol* s) {
 static VTy global_vty(Codegen* cg, GlobalVar* g) {
     if (!g) return ty_unk();
     if (g->is_slice) {
-        VTy t; memset(&t, 0, sizeof t);
+        VTy t = ty_blank();
         t.kind = VK_SLICE;
-        snprintf(t.disp, sizeof t.disp, "[]%s",
-                 g->elem_type ? g->elem_type : (g->type_name ? g->type_name : "i64"));
+        t.disp = ty_internf("[]%s", g->elem_type ? g->elem_type : (g->type_name ? g->type_name : "i64"));
         return t;
     }
-    if (g->is_array && g->elem_type) {
-        char raw[200];
-        snprintf(raw, sizeof raw, "*%s", g->elem_type);
-        return ty_from_spelled(cg, raw);
-    }
+    if (g->is_array && g->elem_type) return ty_from_spelledf(cg, "*%s", g->elem_type);
     if (g->is_pointer) {
-        char raw[200];
         const char* base = g->pointee_type ? g->pointee_type : g->type_name;
-        snprintf(raw, sizeof raw, "*%s", base ? base : "");
-        {
-            VTy p = ty_from_spelled(cg, raw);
-            if (g->volatile_pointee) p = with_volatile_ptr(p);
-            return p;
-        }
+        VTy p = ty_from_spelledf(cg, "*%s", base ? base : "");
+        if (g->volatile_pointee) p = with_volatile_ptr(p);
+        return p;
     }
     if (g->type_name) return ty_from_spelled(cg, g->type_name);
     return ty_unk();
@@ -8171,9 +8366,7 @@ static void bind_vty(Symbol* s, VTy t) {
 
 static VTy ty_pointer_to(VTy elem) {
     if (elem.kind == VK_UNK || elem.kind == VK_ADDR || !elem.disp[0]) return ty_addr();
-    char raw[200];
-    snprintf(raw, sizeof raw, "*%s", elem.disp);
-    return ty_from_spelled(NULL, raw);
+    return ty_from_spelledf(NULL, "*%s", elem.disp);
 }
 
 static VTy expr_ty(Codegen* cg, AstNode* n);
@@ -8206,37 +8399,24 @@ static VTy ty_addr_of(Codegen* cg, AstNode* n) {
         if (!s && !g && find_func(cg, c->name)) return ty_i64();
         if (s) {
             if (s->is_pointer || (s->type_name && s->type_name[0] == '*')) return ty_pointer_to(sym_vty(cg, s));
-            if (s->type_name) {
-                char raw[200];
-                snprintf(raw, sizeof raw, "*%s%s", s->is_volatile ? "volatile " : "", s->type_name);
-                return ty_from_spelled(cg, raw);
-            }
+            if (s->type_name)
+                return ty_from_spelledf(cg, "*%s%s", s->is_volatile ? "volatile " : "", s->type_name);
             return ty_addr();
         }
         if (g) {
             if (g->is_pointer) return ty_pointer_to(global_vty(cg, g));
-            if (g->is_array && g->elem_type) {
-                char raw[200];
-                snprintf(raw, sizeof raw, "*%s", g->elem_type);
-                return ty_from_spelled(cg, raw);
-            }
-            if (g->type_name) {
-                char raw[200];
-                snprintf(raw, sizeof raw, "*%s%s",
-                         (g->is_volatile && !g->is_array) ? "volatile " : "", g->type_name);
-                return ty_from_spelled(cg, raw);
-            }
+            if (g->is_array && g->elem_type) return ty_from_spelledf(cg, "*%s", g->elem_type);
+            if (g->type_name)
+                return ty_from_spelledf(cg, "*%s%s", (g->is_volatile && !g->is_array) ? "volatile " : "",
+                                        g->type_name);
         }
     }
     if (c->type == AST_FIELD_ACCESS) {
         StructField* f = access_field(cg, c);
         StructField* af = array_field(cg, c);
         VTy inner = af ? ty_from_spelled(cg, af->type_name) : ty_field(cg, c);
-        if (f && f->is_volatile && inner.disp[0] && inner.disp[0] != '*') {
-            char raw[220];
-            snprintf(raw, sizeof raw, "*volatile %s", inner.disp);
-            return ty_from_spelled(cg, raw);
-        }
+        if (f && f->is_volatile && inner.disp[0] && inner.disp[0] != '*')
+            return ty_from_spelledf(cg, "*volatile %s", inner.disp);
         return ty_pointer_to(inner);
     }
     return ty_pointer_to(expr_ty(cg, c));
@@ -8260,19 +8440,15 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
             if (!strcmp(n->name, "len")) return ty_i64();
             if (!strcmp(n->name, "cap") && s && s->is_vec) return ty_i64();
             if (!strcmp(n->name, "cap")) return ty_unk();
-            char raw[200];
-            snprintf(raw, sizeof raw, "*%s", elem);
-            return ty_from_spelled(cg, raw);
+            return ty_from_spelledf(cg, "*%s", elem);
         }
     }
     if (n->children[0] && n->children[0]->type != AST_IDENT &&
         (!strcmp(n->name, "ptr") || !strcmp(n->name, "len"))) {
         VTy b = expr_ty(cg, n->children[0]);
         if (b.kind == VK_SLICE && b.disp[0] == '[' && b.disp[1] == ']') {
-            char raw[200];
             if (!strcmp(n->name, "len")) return ty_i64();
-            snprintf(raw, sizeof raw, "*%s", b.disp + 2);
-            return ty_from_spelled(cg, raw);
+            return ty_from_spelledf(cg, "*%s", b.disp + 2);
         }
     }
     if (array_field(cg, n)) return ty_unk();     // not a value: whole_array_field says so
@@ -8281,9 +8457,9 @@ static VTy ty_field(Codegen* cg, AstNode* n) {
     StructField* f = typetab_field(cg->types, rec, n->name);
     if (!f || !f->type_name) return ty_unk();
     if (f->is_slice) {
-        VTy t; memset(&t, 0, sizeof t);
+        VTy t = ty_blank();
         t.kind = VK_SLICE;
-        snprintf(t.disp, sizeof t.disp, "%s", f->type_name);
+        t.disp = ty_intern(f->type_name);
         return t;
     }
     return field_vty(cg, f);
@@ -8616,9 +8792,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
             }
         }
         if (n->qual && enum_lookup(n->qual)) {
-            VTy t; memset(&t, 0, sizeof t);
+            VTy t = ty_blank();
             t.kind = VK_ENUM;
-            snprintf(t.disp, sizeof t.disp, "%s", n->qual);
+            t.disp = ty_intern(n->qual);
             return t;
         }
         Symbol* s = (!n->qual && cg && cg->symtab) ? symtab_lookup_symbol(cg->symtab, n->name) : NULL;
@@ -8663,9 +8839,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         if (cg && !monomorphize_call(cg, n)) return ty_unk();
         VTy b;
         if (n->qual && enum_lookup(n->qual)) {
-            VTy t; memset(&t, 0, sizeof t);
+            VTy t = ty_blank();
             t.kind = VK_ENUM;
-            snprintf(t.disp, sizeof t.disp, "%s", n->qual);
+            t.disp = ty_intern(n->qual);
             return t;
         }
         if (is_atomic_rmw(n->name) && n->child_count > 0) {
@@ -8684,9 +8860,9 @@ static VTy expr_ty(Codegen* cg, AstNode* n) {
         int indirect = (loc || (gv && !fn)) ? 1 : 0;
         if (indirect || !fn) return ty_unk();
         if (fn_ret_slice(fn)) {
-            VTy t; memset(&t, 0, sizeof t);
+            VTy t = ty_blank();
             t.kind = VK_SLICE;
-            snprintf(t.disp, sizeof t.disp, "[]%s", fn->value ? fn->value : "i64");
+            t.disp = ty_internf("[]%s", fn->value ? fn->value : "i64");
             return t;
         }
         {
@@ -8756,11 +8932,16 @@ static char* const_op_text(AstNode* w) {
 // When src is an operation of constants, it is written as the source has it, consts by name, with its
 // value, and the fix casts it (0.45.48; before, `found constant value 300` in a global and `found
 // integer literal 300` in a local for `200 + 100`, and only the value for `K + 1`).
+// When src is a cast of a constant (a global's `(200 + 100) as u16`, `K as u16`), the cast is written as
+// the source has it too, and the fix casts it again (0.45.49; before, `found constant value 300 ... or
+// '300 as u8'` for both).
 static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what, AstNode* src) {
     char spelled[32], lo[24], hi[24], low_bits[32], kept[32];
     long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
     const char* cname = src && src->type == AST_NUMBER ? src->const_name : NULL;
     AstNode* tree = !cname && const_op_tree(as_written(src)) ? as_written(src) : NULL;
+    AstNode* cast = !cname && !tree && src && as_written(src) && as_written(src)->type == AST_CAST &&
+                    !(as_written(src)->is_pointer & 1) && as_written(src)->child_count == 1 ? as_written(src) : NULL;
     char* fix_own = NULL;
     const char* fix;
     char* found;
@@ -8769,13 +8950,14 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
         found = grow_or_die(NULL, strlen(cname) + strlen(spelled) + 16, 1);
         sprintf(found, "constant %s = %s", cname, spelled);
         fix = cname;
-    } else if (tree) {
+    } else if (tree || cast) {
         // The value in hex if one of its literals is (as the 32-bit error writes it, 0.45.46).
-        char* text = const_op_text(tree);
+        AstNode* t = tree ? tree : cast;
+        char* text = const_op_text(t);
         unsigned long long mag = lit.litv < 0 ? 0ULL - (unsigned long long)lit.litv : (unsigned long long)lit.litv;
-        if (expr_has_hex(tree)) snprintf(spelled, sizeof spelled, "%s0x%llX", lit.litv < 0 ? "-" : "", mag);
+        if (expr_has_hex(t)) snprintf(spelled, sizeof spelled, "%s0x%llX", lit.litv < 0 ? "-" : "", mag);
         found = fmt_alloc("constant value %s = %s", text, spelled);
-        fix = fix_own = fmt_alloc("(%s)", text);
+        fix = fix_own = tree ? fmt_alloc("(%s)", text) : fmt_alloc("%s", text);
         free(text);
     } else {
         found = grow_or_die(NULL, strlen(what) + strlen(spelled) + 2, 1);
@@ -8801,9 +8983,10 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
 }
 
 // The integer at, of type src, is wider than dst: `as` keeps its low bits (0.45.40; before, the
-// message did not say what to write).
+// message did not say what to write). A const in it by its name, as the range error writes it (0.45.49;
+// before, `K as u16` was written `200 as u16 as u8`).
 static void diag_int_wider(AstNode* at, const char* ctx, VTy dst, VTy src) {
-    char* text = expr_text(at, 0);
+    char* text = const_op_text(at);
     // A match or a block has no text of its own here (append_place): `(...) as T`.
     const char* shown = strcmp(text, "this expression") ? text : "...";
     int paren = shown != text || is_binary_text(as_written(at));
@@ -8833,7 +9016,10 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_MEM) return;
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
-            if (!lit_value_fits(dst.bits, dst.sg, src))
+            // In bits 16/32 a constant no 32-bit register holds is the error "does not fit in 32 bits"
+            // alone (0.45.49): the range error at the same column said to write `(KW + KW) as u32`, which
+            // is that error too.
+            if (!lit_value_fits(dst.bits, dst.sg, src) && !lit_past_reg32(src))
                 diag_lit_range(at->line, at->col, ctx, dst, src, "integer literal", at);
             return;
         }
@@ -13423,6 +13609,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
         native_note(n->line, "asm(\"...\") (user assembly)");
         note_user_asm(n->file ? n->file : g_src_file, n->line);
         emit(cg, "    ; inline asm\n    ");
+        g_b16_user = 1;
         if (g_pic) {
             const char* st = src;
             for (const char* c = src;; c++) {
@@ -13440,6 +13627,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             else emit(cg, "%c", *c);
         }
         emit(cg, "\n");
+        g_b16_user = 0;
         return 1;
     }
     if (!strcmp(f, "save_context")) return gen_save_context(cg, n);
@@ -15223,7 +15411,7 @@ static void emit_mov_ptr(Codegen* cg, Symbol* sym, const char* dest);
 static int gen_field_addr(Codegen* cg, AstNode* obj, const char* field);
 
 // Helper: Generate address-of operator (&)
-typedef struct { int sz; int vol; int rec; char tn[160]; } PtrAcc;
+typedef struct { int sz; int vol; int rec; const char* tn; } PtrAcc;
 static int ptr_expr_access(Codegen* cg, AstNode* base, PtrAcc* a);
 static void gen_legacy_load(Codegen* cg, AstNode* p);
 static void gen_legacy_addr(Codegen* cg, AstNode* p);
@@ -15391,9 +15579,9 @@ void gen_addr_of(Codegen* cg, AstNode* n) {
 static int ptr_expr_access(Codegen* cg, AstNode* base, PtrAcc* a) {
     VTy t = expr_ty(cg, base);
     if (t.kind != VK_PTR || t.disp[0] != '*') return 0;
-    snprintf(a->tn, sizeof a->tn, "%s", after_star(t.disp));
+    a->tn = after_star(t.disp);          // in the interned spelling: kept, no limit
     a->vol = !strncmp(t.disp + 1, "volatile ", 9);
-    StructType* rec = typetab_lookup(cg->types, a->tn);
+    StructType* rec = typetab_lookup(cg->types, (char*)a->tn);
     a->rec = rec != NULL;
     a->sz = rec ? rec->size : (a->tn[0] == '*' ? 8 : type_size(a->tn));
     return a->sz > 0;
@@ -25253,7 +25441,17 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
 // their uses report nothing more (rests_on_bad).
 void gen_stmt(Codegen* cg, AstNode* n) {
     int first = cg->symtab ? cg->symtab->count : 0;
+    const char* b16_file = g_b16_file;
+    int b16_line = g_b16_line, b16_col = g_b16_col;
+    if (n && n->line > 0) {
+        g_b16_file = n->file;
+        g_b16_line = n->line;
+        g_b16_col = n->col;
+    }
     gen_stmt_node(cg, n);
+    g_b16_file = b16_file;
+    g_b16_line = b16_line;
+    g_b16_col = b16_col;
     if (n && acc_tracked()) acc_after_stmt(n);
     if (n && (n->flags & AF_BAD) && cg->symtab)
         for (int i = first; i < cg->symtab->count; i++) cg->symtab->symbols[i].bad = 1;
@@ -30188,6 +30386,9 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_fn_flags = n->flags;
     g_fn_bits = bits;
     g_cur_fn = n;
+    g_b16_file = n->file;
+    g_b16_line = n->line;
+    g_b16_col = n->col;
     memset(g_acc, 0, sizeof g_acc);
     /* `?` becomes a match before the frame, the register plan, and -O2
      * while shapes look at the body. A nested call generates its own
@@ -32561,9 +32762,102 @@ static int flat_parse_map(const char* path, unsigned long long* origin,
     return 1;
 }
 
+typedef struct {
+    char* name;
+    unsigned long long virt;
+    int told;
+} B16Sym;
+
+static int b16_sym_cmp(const void* a, const void* b) {
+    return strcmp(((const B16Sym*)a)->name, ((const B16Sym*)b)->name);
+}
+
+// The labels the generated bits 16 code named (g_b16_refs) against the map of the image nasm
+// assembled: each one above 0xFFFF is an error at the statement that named it first. 0 when there
+// is one. A label that is not in the map (an equ, a register nasm reads as a name) is not a place.
+static int b16_check_map(const char* map_path) {
+    B16Sym* syms = NULL;
+    int nsym = 0, cap = 0, in_syms = 0, skip = 1, bad = 0;
+    char* line = NULL;
+    size_t lcap = 0;
+    FILE* f = fopen(map_path, "r");
+    if (!f) {
+        fprintf(stderr, COMPILER_BIN ": error: flat map was not written\n");
+        return 0;
+    }
+    while (getline(&line, &lcap, f) > 0) {
+        unsigned long long real, virt;
+        int used = 0;
+        flat_chomp(line);
+        if (!strncmp(line, "-- ", 3)) { in_syms = strstr(line, "Symbols") != NULL; skip = 1; continue; }
+        if (!in_syms) continue;
+        if (!strncmp(line, "---- ", 5)) { skip = strstr(line, "No Section") != NULL; continue; }
+        if (skip || sscanf(line, "%llx %llx %n", &real, &virt, &used) != 2 || !used || !line[used]) continue;
+        (void)real;
+        if (nsym == cap) {
+            cap = cap ? cap * 2 : 256;
+            syms = safe_realloc(syms, (size_t)cap * sizeof *syms);
+        }
+        syms[nsym].name = strdup(line + used);
+        syms[nsym].virt = virt;
+        syms[nsym].told = 0;
+        nsym++;
+    }
+    free(line);
+    fclose(f);
+    if (nsym) qsort(syms, (size_t)nsym, sizeof *syms, b16_sym_cmp);
+    for (int i = 0; i < g_b16_n && nsym; i++) {
+        B16Ref* r = &g_b16_refs[i];
+        B16Sym key = { r->name, 0, 0 };
+        B16Sym* s = bsearch(&key, syms, (size_t)nsym, sizeof *syms, b16_sym_cmp);
+        if (!s || s->told) continue;
+        unsigned long long at = s->virt + (unsigned long long)r->off;
+        if (at <= 0xFFFFULL) continue;
+        char shown[32] = "";
+        if (r->off) snprintf(shown, sizeof shown, "%+lld", r->off);
+        s->told = 1;
+        bad = 1;
+        focus_file(r->file);
+        diag_error(r->line, r->col, "bits 16 code addresses '%s%s' at 0x%llX, above 0xFFFF; a 16-bit address "
+                   "keeps its low 16 bits (0x%04llX), another place. Keep what bits 16 code names below 0x10000: "
+                   "a lower --flat address, a smaller image, or a section at an address below 0x10000",
+                   r->name, shown, at, at & 0xFFFFULL);
+    }
+    for (int k = 0; k < nsym; k++) free(syms[k].name);
+    free(syms);
+    if (bad) {
+        fprintf(stderr, "%d error%s, compilation failed\n", g_error_count, g_error_count == 1 ? "" : "s");
+        g_b16_refused = 1;
+    }
+    return !bad;
+}
+
+// nasm -f bin of a plain --flat or --boot image. When bits 16 code named a label in a 16-bit address,
+// the work directory's copy of the assembly (not the -S file) gets `[map symbols]` at its end, and
+// b16_check_map reads that map. Nonzero when nasm failed or a label is above 0xFFFF (g_b16_refused).
+static int flat_assemble_plain(void) {
+    char p[WORK_PATH_MAX + 64];
+    FILE* f;
+    if (!g_b16_n) return run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
+    work_path(p, sizeof p, WORK_ASM);
+    f = fopen(p, "a");
+    if (!f) {
+        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
+        g_b16_refused = 1;
+        return 1;
+    }
+    fprintf(f, "\n[map symbols output.map]\n");
+    fclose(f);
+    int rc = run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
+    if (rc != 0) return rc;
+    work_path(p, sizeof p, "output.map");
+    return b16_check_map(p) ? 0 : 1;
+}
+
 // nasm -f bin of the work directory's output.asm with a map of its sections and symbols. The [map]
 // line goes at the end, so nasm's line numbers are those of the assembly. The image and the map stay
-// in the work directory; their paths go to raw_path and map_path. 0 when nasm failed.
+// in the work directory; their paths go to raw_path and map_path. 0 when nasm failed, or when bits 16
+// code names a label above 0xFFFF (b16_check_map).
 static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
     char asm_path[WORK_PATH_MAX + 64];
     work_path(asm_path, sizeof asm_path, WORK_ASM);
@@ -32580,7 +32874,7 @@ static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
     }
     work_path(map_path, n, "output.map");
     work_path(raw_path, n, "output.bin");
-    return 1;
+    return !g_b16_n || b16_check_map(map_path);
 }
 
 static int emit_flat_elf(const char* elf_path) {
@@ -33543,9 +33837,9 @@ int main(int argc, char** argv) {
         int rc = g_pe_efi ? emit_pe_efi(exe_out)
                : g_flat_elf ? emit_flat_elf(exe_out)
                : !plain ? emit_flat_measured(exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
-                        : run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
+                        : flat_assemble_plain();
         if (rc != 0) {
-            if (plain) report_nasm_failure("");
+            if (plain && !g_b16_refused) report_nasm_failure("");
             return 1;
         }
         if (g_boot && !boot_sector_whole()) return 1;

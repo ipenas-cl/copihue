@@ -1,0 +1,28 @@
+tests/errors/reg32_one_error.lap:11:21: error: constant KW + KW = 0x100000000 does not fit in 32 bits (bits 32)
+     11 |     let a: u32 = KW + KW;
+        |                     ^
+tests/errors/reg32_one_error.lap:12:20: error: constant KW + KW = 0x100000000 does not fit in 32 bits (bits 32)
+     12 |     let c: u8 = KW + KW;
+        |                    ^
+tests/errors/reg32_one_error.lap:13:18: error: constant 0x100000000 does not fit in 32 bits (bits 32)
+     13 |     let e: u32 = 0x100000000;
+        |                  ^
+tests/errors/reg32_one_error.lap:14:18: error: constant -0x90000000 does not fit in 32 bits (bits 32)
+     14 |     let n: i32 = -0x90000000;
+        |                  ^
+tests/errors/reg32_one_error.lap:15:17: error: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+     15 |     let r: u8 = 300;
+        |                 ^
+tests/errors/reg32_one_error.lap:16:13: error: constant KW * 4 = 0x200000000 does not fit in 32 bits (bits 32)
+     16 |     go = KW * 4;
+        |             ^
+tests/errors/reg32_one_error.lap:17:13: error: constant KW + KW = 0x100000000 does not fit in 32 bits (bits 32)
+     17 |     gb = KW + KW;
+        |             ^
+tests/errors/reg32_one_error.lap:18:15: error: constant KW + KW = 0x100000000 does not fit in 32 bits (bits 32)
+     18 |     return KW + KW;
+        |               ^
+tests/errors/reg32_one_error.lap:22:21: error: constant KW + KW = 0x100000000 does not fit in 32 bits (bits 16)
+     22 |     let a: u32 = KW + KW;
+        |                     ^
+9 errors, compilation failed

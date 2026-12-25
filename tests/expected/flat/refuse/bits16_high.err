@@ -1,0 +1,4 @@
+tests/flat/refuse/bits16_high.lap:7:7: error: bits 16 code addresses 'G' at 0x10128, above 0xFFFF; a 16-bit address keeps its low 16 bits (0x0128), another place. Keep what bits 16 code names below 0x10000: a lower --flat address, a smaller image, or a section at an address below 0x10000
+      7 |     G = 7;
+        |       ^
+1 error, compilation failed

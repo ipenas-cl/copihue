@@ -1,0 +1,25 @@
+// A generic nested 24 deep (0.45.49): the name of its instance, Wrap$1$Wrap$1$...$Cell, is 172 bytes. Up to
+// 0.45.48 the checker kept the spelling of a type in 160 bytes, so the type of `let pw = &w;` was cut and
+// pw.v.v...b was refused with "has type untyped" (finding 184); the same cut made `let p = &s;` of a
+// struct of a long name take the layout of another struct (tests/memfix/kernel_type_names.lap).
+struct Wrap<T> { pad: u8, v: T }
+struct Cell { a: i32, b: i64 }
+
+fn deep(p: *Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Cell>>>>>>>>>>>>>>>>>>>>>>>>) -> i64 { return p.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.b * 2; }
+
+fn main() -> i64 {
+    let w: Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Cell>>>>>>>>>>>>>>>>>>>>>>>>;
+    w.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.b = 11;
+    let pw = &w;
+    pw.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.b = pw.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.b + 30;
+    pw.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.a = 5;
+    print_int(w.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.b);
+    println("");
+    print_int(w.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.v.a as i64);
+    println("");
+    print_int(deep(pw));
+    println("");
+    print_int(sizeof(Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Cell>>>>>>>>>>>>>>>>>>>>>>>>));
+    println("");
+    return 0;
+}
