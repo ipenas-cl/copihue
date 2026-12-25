@@ -2,6 +2,58 @@
 
 Todos los cambios importantes del proyecto.
 
+## [0.45.50] - 2026-12-25
+
+Rama `fix/s70`, sobre 0.45.49 (`b9988d3`). Corrección primero, medido antes con 0.45.49: los búferes de nombres de tipo fuera de `VTy` (186, 187), el 183 en el texto de `asm("...")`, y las imágenes `--flat` desde el ensamblador propio. Después, mensajes (188). Hallazgos 186, 187 y 188 nuevos (`docs/DESIGN_SELFHOST_S1.md` §7).
+
+### Medido
+- **Nombres de tipo con 0.45.49** (arnés propio, shell, awk y C, sin Python): veinte formas más que las de s69 (arreglos, slices, `vec`, globales de arreglos, `Wrap<N>` y `Two<N, Wrap<N>>`, una función genérica con `N` de argumento, un método de un trait, `Opt<*N>`, `sizeof`, campos arreglo y genéricos, punteros dobles, arreglos de punteros, `Wrap<**N>`), nombres de 20 a 1200 bytes y señuelos en cada borde (63, 93..95, 127, 158, 159, 198, 243..255, 510, 1000): el `-S` contra el del programa con un nombre corto. Una sola cosa cambiaba el código en silencio: `**N` (o `[*N; k]`) de un nombre de 255 bytes o más y un struct señuelo de sus primeros 254 (186; en QEMU `s.b` sigue en 20 y la pila queda pisada); sin señuelo, errores falsos de tipos. Los mensajes cortan la ortografía al mostrarla (no el código). `impl` de un nombre de más de 180 bytes: el error claro de siempre.
+- **Genéricos de 24 a 130 niveles con 0.45.49** (núcleo de 64 bits en QEMU, tres formas): hasta 32 bien; desde 33 `has type untyped` (187), un `Wrap<*...*i64>` de 33 punteros `sizeof() has no size`; nunca código distinto.
+- **El 183 en `asm("...")`**: las líneas de `asm` de `bits 16` nombran etiquetas (`mov si, banner`, `[drive]`, `lgdt [gdtr]` en los sectores de arranque); con un aviso, LapageriaOS (35 copias con `stage2.lap`: boot y stage2 a `-O0`/`-O2`, 140) y las 292 compilaciones de `bits 16` de `tests/`: ningún aviso y las mismas imágenes; stage2 a 0xE000, 0xF000 y 0xF800: ningún aviso.
+- **`--flat` con el ensamblador propio**: `nasm -f bin` pone `.data` tras `.text` y `.bss` tras `.data`, cada una en un múltiplo de su alineación (la de `align=` o del mayor `align N`; sin ninguna, 4), rellena con ceros y no escribe un `.data` vacío. El núcleo de `fs04` (`-O2`): 1,4 s propio contra 64,8 s de nasm, los mismos 896000 bytes.
+- **`let G: u8 = 5 as u16;` con 0.45.49**: el global compila; el local da `expected u8, found u16`. Igual con `as u32`, `as i64`, `K as u16` y `(2 + 3) as u16`.
+- **127**: sin cambio (diseño). SEC-2: no se trabajó.
+
+### Fixed
+- **`**T` y `[*T; N]` de un nombre de 255 bytes o más** (186): `type_spec_name` escribía en 256 bytes; ahora en memoria propia.
+- **Genéricos de más de 32 niveles** (187): los recorridos de un tipo con argumentos (`mangled_ty_end`, `demangle_into`, `subst_into`, `mentions_span`, `mangled_read`) llegan a 128 niveles (`MAX_TYPE_WALK`); un tipo escrito puede anidar 64 (`MAX_TYPE_NEST`) y uno más hondo es `type arguments nested more than 64 levels deep (each '<...>' and each '*' inside one is a level)`, una vez por tipo; una instancia que hace uno de más de 128 es `'g<...>' makes a type with type arguments nested more than 128 levels deep` y no se hace.
+
+### Added
+- **Imágenes `--flat` desde el ensamblador propio**: una imagen `--flat` simple (no `--boot`, `--elf`, `--sizes`, `--axe1`/`--axe2` ni `--pe-efi`) de código `bits 64` la arma `compiler/native/asm.c` (`asm_assemble_flat`) a los bytes de `nasm -f bin`; lo demás (`bits 16`/`32`, una sección con dirección o con otro nombre, `.rodata`, una instrucción que no codifica, un `movsxd` o `xchg` entre registros (nasm 2 y 3 los codifican distinto), una dirección que no cabe en su campo, `bits 16` que nombra etiquetas) va a nasm sin mensaje, como antes. `-v` dice cuál la armó; `--nasm` toma nasm.
+- `x64.c`: `in`/`out` (dx o inmediato, 8/16/32 bits), `sgdt`/`sidt`/`lgdt`/`lidt`/`invlpg`, `ltr`/`lldt`, `iretq`, `retfq`, `wrmsr`, `rdmsr`, `sysret`, `o64 sysret`, `swapgs`, `mov` a y desde `cr0`/`2`/`3`/`4`/`8` y los registros de segmento (antes `mov rax, cr3` se leía como un símbolo `cr3`). `default rel` y `[abs x]`.
+- `asm.c`: `bits 64` (16 y 32 se rechazan), `default abs`/`rel`, `org` y `section ... align=N` (en una imagen plana).
+- **Aviso del 183 en `asm("...")`**: en `bits 16`, una etiqueta del texto de `asm` sobre 0xFFFF en un operando de 16 bits es el aviso `this asm text names 'M' in a 16-bit address or immediate, and it is at 0x10120, above 0xFFFF: the 16 bits keep 0x0120. Unless a segment register makes up the rest, keep it below 0x10000 (a lower --flat address, a smaller image)`, una vez por etiqueta, y la imagen se escribe; un operando que resta otra etiqueta no se anota.
+
+### Changed
+- **Mensajes** (188): un global inicializado con un cast a un entero más ancho da el error del local, también si el valor cabe: `expected u8, found u16; write '5 as u16 as u8' for its low 8 bits` (antes compilaba); un valor que no cabe conserva su error de rango.
+- **`.err` que cambian:** ninguno.
+- **Qué puede romper:** un global como `let G: u8 = 5 as u16;` ya no compila (el arreglo está en el mensaje). Un programa con un tipo de más de 64 niveles escrito (antes ya fallaba desde 33). Un script que lea el stderr de una imagen `bits 16` cuyo `asm` nombra etiquetas sobre 0xFFFF verá el aviso.
+- **Programas de `tests/`, `examples/` y `bench/` que cambian o dejan de compilar** (`-S` en `-O0`, `-O2`, `--freestanding`, `--flat 0x10000` y `--boot`, 1063 programas contra 0.45.49, y los mensajes de los que no compilan): solo las pruebas nuevas.
+
+### Archivos existentes que cambiaron
+- `compiler/bootstrap-c/copihue.c`: `type_spec_name` (186); `MAX_TYPE_NEST`, `MAX_TYPE_WALK`, `mangled_nest`, `parse_mangled_args`, `subst_mangled`, `subst_instance` y sus tres usos (187); `diag_warning`, `B16Ref.user`, `b16_note_words`, `b16_check_map`, `asm()` (183 en `asm`); `flat_native`, `flat_assemble_plain`, `g_verbose` (`--flat` propio); `fold_init_value` (188); `LANG_VERSION`.
+- `compiler/native/x64.c`, `x64.h`, `asm.c`, `asm.h`.
+- `tests/run_tests.sh` (sección 5d: `tests/flat/warn/*.lap`), `tests/memfix/run.sh` (cabecera), `tests/memfix/kernel_type_names.lap` (comprobación 4), `tests/x64/vectors.asm`, `tests/x64/reject.asm`.
+- README, `docs/REFERENCE.md`, `docs/DESIGN_SELFHOST_S1.md` §7, `docs/DESIGN_SECURITY.md` (§2.49), `tools/selfhost/corpus.txt` (370: se agrega `tests/lang/generic_nest64.lap`).
+
+### Pruebas
+- `tests/memfix/kernel_type_names.lap` comprobación 4 (186: QEMU, `MEMOK`; 0.45.49 `FAIL4` a `-O0`, `-O2` y con `--checked`).
+- `tests/lang/generic_nest64.lap` + su `.out` (187: `47 0 528`, corrido en QEMU con el cargador de s66 a `-O0` y `-O2`; 0.45.49 lo rechaza) y `tests/errors/generic_nest65.lap` (3 errores).
+- `tests/flat/warn/bits16_asm_high.lap` + `tests/expected/flat/warn/bits16_asm_high.err` (sección 5d de `run_tests.sh`: dos avisos a `0x8000` con `-O0`, `-O2` y `--sizes`; ninguno a `0x1000`).
+- `tests/errors/global_cast_wider.lap` (188: 4 errores; 0.45.49 lo compila).
+- `tests/x64/vectors.asm` (+57, iguales a nasm), `tests/x64/reject.asm` (+13), y `tests/x64/run_flat.sh` (nuevo, M7 de `tests/x64/run.sh`): `test_flat.c` con `flat_cases.asm` (11 imágenes a mano iguales a `nasm -f bin`, 10 que deben ir a nasm) y cada programa de `tests/` y `examples/` como imagen `--flat` de 64 bits en cuatro modos contra `--nasm`: 133 del ensamblador propio, 133 iguales.
+- LapageriaOS (los árboles no se tocaron; otras sesiones los editaban mientras tanto, por eso cada par se compiló seguido): boot y stage2 de las 35 copias con `stage2.lap` y el `-S` del núcleo de las 34 que compilan (`pin28` no compila tampoco con 0.45.49), `-O0` y `-O2`: 212 de 212 iguales a 0.45.49, también el binario del núcleo de `fs04` (propio contra el nasm de 0.45.49). El núcleo de las 34 copias, propio contra `--nasm`: 68 de 68 iguales.
+- `tests/run_tests.sh` en esta Mac (sin `--nasm` ni `--native`; la suite no ejecuta ELF aquí): 669 pasan, 2 fallan, 5 omitidas (0.45.49: 663/2/5); las 2 de siempre con el nasm 3.02 local, `tests/flat/generic.lap` (su `movsxd` entre registros va a nasm) y `tests/boot/edx_keep.lap`. memfix 2160 comprobaciones, 0 fallas; manyfiles 24. `.err`: ninguno de los existentes cambia.
+- `tests/x64/run.sh` completo (nasm 3.02): `x64: OK`; 319279 instrucciones del corpus iguales a nasm.
+- `copihue` con `-O2 -Wall -Werror -Wshadow -Wformat-truncation -Wformat-overflow` (clang) sin avisos, en cada commit.
+- No probado aquí: gcc-14 `-Werror` (solo clang; `<stdint.h>` sigue incluido), `--nasm`/`--native` de la suite, nasm 2.16 (con él `tests/flat/generic.lap` debería pasar), los programas hospedados en Linux mismo y arrancar LapageriaOS entero.
+
+### Abierto
+- 127 (diseño, sin cambio). 40, las tres formas del marco, 119, 122. SEC-2.
+- El contador de `rdtsc()` con el bit 63.
+- 188, resto: un cast dentro de una operación en un global (`(5 as u16) + 1`) compila; en un arreglo global el error no dice `element N:`.
+- Imágenes `--flat` de `bits 16`/`32`, `--boot`, `--elf`, `--sizes`, `--axe1`/`--axe2`, `--pe-efi` y secciones con `@` siguen con nasm.
+
 ## [0.45.49] - 2026-12-25
 
 Rama `fix/s69`, sobre 0.45.48 (`ead9f4f`). Corrección primero, medido antes con 0.45.48: `bits 16` sobre 0xFFFF (183), los topes de tipo escrito (184), la malla con los casts a `u16`/`i8` por puntero y `--checked` en el núcleo de 64 bits, y el tiempo de nasm en imágenes `--flat` grandes. Después, mensajes (185). Hallazgos 184 y 185 nuevos (`docs/DESIGN_SELFHOST_S1.md` §7).

@@ -462,6 +462,18 @@ Mensajes (185): un cast de una constante en el error de rango como el fuente, y 
 
 Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; SEC-2 no se tocó.
 
+### 2.49 Búferes de nombres de tipo fuera de `VTy`; genéricos hasta 64 niveles; el 183 en `asm("...")`; imágenes `--flat` del ensamblador propio (0.45.50)
+
+Medido con 0.45.49: veinte formas más (arreglos, slices, `vec`, genéricos con el tipo de argumento, métodos de un trait, enums, campos, globales, punteros dobles y arreglos de punteros) con nombres de 20 a 1200 bytes y señuelos en cada borde de búfer, el `-S` contra el del mismo programa con un nombre corto. Una sola forma cambiaba el código en silencio (186): `**T` (o `[*T; N]`) de un nombre de 255 bytes o más tomaba el struct nombrado por sus primeros 254 bytes; ahora `type_spec_name` usa memoria propia, y la comprobación 4 de `tests/memfix/kernel_type_names.lap` da `MEMOK` (0.45.49: `FAIL4`). Los mensajes cortan la ortografía en su búfer al mostrarla (no cambia el código); `impl` de un nombre de más de 180 bytes es el error claro `impl symbol is too long`. Un genérico de más de 32 niveles era `untyped` (187): ahora llega a 64, con un error claro más allá.
+
+El 183 en el texto de `asm("...")` de `bits 16`: una etiqueta sobre 0xFFFF en un operando de 16 bits es un aviso (el programa puede usar un segmento), salvo que otra etiqueta la reste. LapageriaOS y las pruebas de `bits 16`: ningún aviso, imágenes iguales.
+
+Una imagen `--flat` de 64 bits la arma el ensamblador propio, a los mismos bytes que `nasm -f bin` (verificado en cada imagen de `tests/` y en el núcleo de cada copia de LapageriaOS); lo que no toma va a nasm como antes, también una dirección que no cabe en su campo (nasm la cortaría con un aviso).
+
+Mensajes (188): un global con un cast a un entero más ancho da el error del local.
+
+Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; un cast dentro de una operación en un global (188, resto); SEC-2 no se tocó.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.
