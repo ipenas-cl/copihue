@@ -44,7 +44,19 @@ movdqu xmm0, rax
 paddb xmm0, rax
 pshufd xmm0, xmm1
 movd xmm0, rax
+out dx, bl
+in cl, dx
+out cx, al
+in al, cx
+invlpg rax
+lgdt rax
+ltr al
+mov cr3, eax
+mov eax, cr3
+mov ds, al
 ; encoder-only: rejected by x64.c; nasm 3.x accepts these (2.x refuses some), so nasm is not asked
+out 256, al
+o64 nop
 mov [rax], 1
 lea rax, 1
 movsxd eax, eax

@@ -418,3 +418,61 @@ sub r11, 4096
 cmp r11, 4096
 sub rsp, r11
 or qword [rsp], 0
+; system forms of a kernel (0.45.50): port I/O, the descriptor tables, the TLB, the MSRs, the returns
+out dx, al
+out dx, ax
+out dx, eax
+out 0x80, al
+out 0xF4, ax
+out 0xE9, eax
+in al, dx
+in ax, dx
+in eax, dx
+in al, 0x60
+in ax, 0x71
+in eax, 0xCF
+invlpg [rax]
+invlpg [rdi+8]
+invlpg [r12]
+invlpg [rel foo]
+invlpg [foo]
+lgdt [rax]
+lgdt [rel foo]
+lgdt [r9+16]
+lidt [rax]
+lidt [rel foo]
+sgdt [rax]
+sidt [rbx]
+ltr ax
+ltr r10w
+ltr word [rax]
+lldt ax
+iretq
+retfq
+wrmsr
+rdmsr
+sysret
+o64 sysret
+swapgs
+mov cr3, rax
+mov rax, cr3
+mov cr0, rax
+mov rax, cr0
+mov rax, cr2
+mov cr4, r9
+mov r10, cr4
+mov cr8, rax
+mov rax, cr8
+mov ds, ax
+mov es, ax
+mov ss, ax
+mov fs, eax
+mov gs, r11w
+mov ds, [rax]
+mov es, word [rbx+8]
+mov ax, ds
+mov eax, fs
+mov r9w, gs
+mov ax, cs
+mov [rax], ds
+mov word [rbx], ss

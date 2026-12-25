@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 typedef enum { X_NONE, X_REG, X_IMM, X_MEM } XKind;
-typedef enum { RC_GPR, RC_XMM } XRegClass;
+typedef enum { RC_GPR, RC_XMM, RC_CR, RC_SEG } XRegClass;   // RC_CR: cr0..cr8; RC_SEG: es cs ss ds fs gs
 
 typedef struct {
     XKind kind;
@@ -41,6 +41,7 @@ typedef struct {
     char mnem[16];
     int lock;           // lock prefix
     int rep;            // 0, 0xF3 (rep, repe) or 0xF2 (repne)
+    int o64;            // o64 prefix (REX.W): only `o64 sysret` takes it
     int nops;
     XOp op[3];
 } XInsn;
