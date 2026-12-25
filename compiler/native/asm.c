@@ -33,6 +33,7 @@ typedef struct Sym {
     long item;          // .text: index of the item that follows the label
     long off;           // other sections: offset of the label
     int global, line;
+    int here;           // the label of a `$` (here_label): not in the symbols nor in the map
     struct Sym* next;
 } Sym;
 
@@ -259,6 +260,27 @@ static int define_label(Ctx* c, int line, const char* full, int sec) {
     return 0;
 }
 
+// `$` in an instruction is the address where that instruction starts, as in nasm (0.45.52): a label of
+// .text at the item the instruction adds next, made before it. Its name has a space, so no label of the
+// text can have it, and it is left out of the symbols and the map (nasm does not list `$`). It is on the
+// line of the instruction, so nasm's first pass knows it. `$$`, `$` in data and two symbols in one
+// operand (`$-$$`) are still left to nasm.
+static char* here_label(Ctx* c, int line) {
+    char nm[40];
+    snprintf(nm, sizeof nm, "$ %ld", c->nit);
+    if (!sym_find(c, nm)) {
+        if (define_label(c, line, nm, ASM_SEC_TEXT)) return NULL;
+        sym_find(c, nm)->here = 1;
+    }
+    return asm_strdup(nm);
+}
+
+// qualify, with `$` the label here_label made for the instruction (here).
+static char* qualify_op(Ctx* c, int line, const char* parent, const char* name, const char* here) {
+    if (here && !strcmp(name, "$")) return asm_strdup(here);
+    return qualify(c, line, parent, name);
+}
+
 static int is_branch_mnem(const char* m) {
     XEnc e;
     return x64_encode_branch(m, 0, 0, &e) > 0;
@@ -476,11 +498,22 @@ static int data_directive(Ctx* c, int sec, int line, const char* dir, char* args
 }
 
 // One instruction of .text (text, parsed into in) at line, after the label parent.
+static int read_insn_at(Ctx* c, int line, const char* parent, const char* text, const XInsn* in, const char* here);
+
 static int read_insn(Ctx* c, int line, const char* parent, const char* text, const XInsn* in) {
+    char* here = NULL;
+    for (int k = 0; k < in->nops; k++)
+        if (in->op[k].has_sym && !strcmp(in->op[k].sym, "$") && !here && !(here = here_label(c, line))) return -1;
+    int rc = read_insn_at(c, line, parent, text, in, here);
+    free(here);
+    return rc;
+}
+
+static int read_insn_at(Ctx* c, int line, const char* parent, const char* text, const XInsn* in, const char* here) {
     if (is_branch_mnem(in->mnem) && in->nops == 1 && in->op[0].kind == X_IMM && in->op[0].has_sym) {
         const XOp* o = &in->op[0];
         if (in->lock || in->rep || o->imm != 0 || o->sym_neg) return fail(c, line, "branch to a label with prefix or offset not supported: '%s'", text);
-        char* full = qualify(c, line, parent, o->sym);
+        char* full = qualify_op(c, line, parent, o->sym, here);
         if (!full) return -1;
         if (!strcmp(in->mnem, "call") && (o->shortk || o->neark)) { free(full); return fail(c, line, "call takes no short/near"); }
         Item* it = add_item(c, IT_BRANCH, line);
@@ -511,11 +544,11 @@ static int read_insn(Ctx* c, int line, const char* parent, const char* text, con
     for (int k = 0; k < in->nops; k++) {
         if (in->op[k].kind == X_MEM) fr->mem = 1;
         if (in->op[k].has_sym && fr->nsym < 3 && (in->op[k].sym[0] != '.' || parent[0]))
-            fr->sym[fr->nsym++] = qualify(c, line, parent, in->op[k].sym);
+            fr->sym[fr->nsym++] = qualify_op(c, line, parent, in->op[k].sym, here);
     }
     int rc = 0;
     if (e.has_rel) {
-        char* full = qualify(c, line, parent, e.rel.sym);
+        char* full = qualify_op(c, line, parent, e.rel.sym, here);
         if (!full) rc = -1;
         else {
             it->rel = e.rel;
@@ -837,10 +870,11 @@ static int assemble(Ctx* c, AsmOut* out) {
     }
     // Symbol table.
     size_t ns = 0;
-    for (size_t h = 0; h < c->ntab; h++) for (Sym* s = c->tab[h]; s; s = s->next) ns++;
+    for (size_t h = 0; h < c->ntab; h++) for (Sym* s = c->tab[h]; s; s = s->next) ns += !s->here;
     out->sym = calloc(ns ? ns : 1, sizeof *out->sym);
     for (size_t h = 0; h < c->ntab; h++)
         for (Sym* s = c->tab[h]; s; s = s->next) {
+            if (s->here) continue;
             AsmSym* y = &out->sym[out->nsym++];
             y->name = asm_strdup(s->name); y->sec = s->sec; y->global = s->global; y->line = s->line;
             y->off = s->sec == ASM_SEC_TEXT ? sym_addr(c, s) : s->off;

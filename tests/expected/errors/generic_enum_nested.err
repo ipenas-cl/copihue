@@ -1,0 +1,4 @@
+tests/errors/generic_enum_nested.lap:6:30: error: too many monomorphized copies: this copy needs more than 16 copies of generic structs made one inside another (a field of one is the next)
+      6 | enum Grow<T> { Leaf(T), Deep(*Grow<*T>), Wide(*Grow<Box<T>>) }
+        |                              ^
+1 error, compilation failed

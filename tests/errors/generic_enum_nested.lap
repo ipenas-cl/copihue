@@ -1,0 +1,11 @@
+// A generic enum whose variants hold pointers to two new copies of itself: each copy is made while the
+// one that holds it is being made, past the 16 that can be under way at once (0.45.52). Up to 0.45.51
+// the error was followed by 15 `an enum field must be an integer or a pointer`, one for each copy that
+// was left without its field; the limit is the one error now.
+struct Box<T> { pad: u8, v: T }
+enum Grow<T> { Leaf(T), Deep(*Grow<*T>), Wide(*Grow<Box<T>>) }
+
+fn main() -> i64 {
+    let g: Grow<i64> = Grow<i64>::Leaf(1);
+    return match g { Leaf(x) => x, Deep(p) => 0, Wide(q) => 0 };
+}

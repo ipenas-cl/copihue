@@ -169,3 +169,15 @@ $struc:
 section .data
 $rel: dq 1, $at, $byte
     dd $struc
+;---
+; 11. `$`, the address of the instruction it is in (0.45.52): no symbol of its own
+global here
+section .text
+here:
+    lea rax, [rel $]
+    lea rbx, [rel $+16]
+    mov rcx, $
+    jmp $
+    jne $
+    call here
+    ret

@@ -7,6 +7,8 @@
 // same symbols and addends as `nasm -f elf64`. Also returns the symbol table
 // (which labels exist, which are `global`, their final offsets); elf.c (M4)
 // uses it to find `_start` and to patch relocations with final addresses.
+// `$` in an instruction is the address where it starts (0.45.52); it has no
+// symbol of its own in the table, as in nasm.
 #ifndef COPIHUE_ASM_H
 #define COPIHUE_ASM_H
 
