@@ -8199,7 +8199,9 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
     { "inb", BR_I64 }, { "inw", BR_I64 }, { "inl", BR_I64 },
     { "outb", BR_I64 }, { "outw", BR_I64 }, { "outl", BR_I64 },
     { "div_raw", BR_NONE }, { "rem_raw", BR_NONE },   // the type of / and % on the arguments (expr_ty)
-    { "rdmsr", BR_I64 }, { "wrmsr", BR_I64 }, { "ltr", BR_I64 },
+    // An MSR is 64 bits of unsigned data, as the counter is (0.45.46, finding 176; before, an i64 in 64-bit
+    // code, so with bit 63 set `rdmsr(m) > 5` was false and `>> 60` was -1). In bits 16/32 a u32 (168).
+    { "rdmsr", BR_U64 }, { "wrmsr", BR_I64 }, { "ltr", BR_I64 },
     { "read_cr0", BR_I64 }, { "read_cr2", BR_I64 }, { "read_cr3", BR_I64 }, { "read_cr4", BR_I64 },
     { "write_cr0", BR_I64 }, { "write_cr3", BR_I64 }, { "write_cr4", BR_I64 },
     { "print_int", BR_I64 }, { "print", BR_I64 }, { "println", BR_I64 },
