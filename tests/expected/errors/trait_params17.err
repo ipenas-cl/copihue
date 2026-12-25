@@ -1,0 +1,4 @@
+tests/errors/trait_params17.lap:5:8: error: method 'm' has 17 parameters; the maximum is 16
+      5 |     fn m(a: Self, p1: i64, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64, p8: i64, p9: i64, p10: i64, p11: i64, p12: i64, p13: i64, p14: i64, p15: i64, p16: i64) -> i64;
+        |        ^
+1 error, compilation failed

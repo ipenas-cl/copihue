@@ -6812,6 +6812,7 @@ static void parse_module_decl(Parser* p) {
  * The traits, the methods of a trait and the impls grow with the program (0.45.52; before, 32
  * traits, 8 methods and 128 entries of impls, where an impl and each of its methods is one: 64
  * impls of one method, and each impl past them was one more `too many impls`). */
+// A method takes as many parameters as a function: past them, one error at the trait (0.45.53).
 #define MAX_METH_PARAMS 16
 
 typedef struct {
@@ -6871,6 +6872,15 @@ static int trait_index(const char* name) {
     for (i = 0; i < g_ntraits; i++)
         if (g_traits[i].name && !strcmp(g_traits[i].name, name)) return i;
     return -1;
+}
+
+// fn is the method of an impl. Its parameters are checked against the trait method: past MAX_METH_PARAMS
+// the trait says it, another count does not match the trait; the function does not say it again (0.45.53).
+static int impl_fn(AstNode* fn) {
+    int i;
+    for (i = 0; fn && i < g_nimpls; i++)
+        if (g_impls[i].fn == fn && g_impls[i].method) return 1;
+    return 0;
 }
 
 // The traits and the `impl Trait for Type` blocks of every file of the program,
@@ -7027,10 +7037,6 @@ static void parse_trait_method(Parser* p, TraitDef* tr) {
             diag_error(got.line, got.col, "expected ':' after a parameter name");
             break;
         }
-        if (m->nparams >= MAX_METH_PARAMS) {
-            diag_error(pn.line, pn.col, "too many parameters");
-            break;
-        }
         spec = parse_type(p);
         mang = mangle_spec(spec);
         free(spec.base_type);
@@ -7039,6 +7045,9 @@ static void parse_trait_method(Parser* p, TraitDef* tr) {
         if (!check_tok(p, T_RPAREN)) expect(p, T_COMMA);
     }
     expect(p, T_RPAREN);
+    if (m->nparams > MAX_METH_PARAMS)
+        diag_error(name.line, name.col, "method '%s' has %d parameters; the maximum is %d", m->name,
+                   m->nparams, MAX_METH_PARAMS);
     if (match_tok(p, T_ARROW)) {
         Tok at = peek_tok(p);
         TypeSpec spec = parse_type(p);
@@ -12737,7 +12746,11 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     const char* regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
     int argc = n->child_count;
     if (argc > 16) {
-        diag_error(n->line, n->col, "call has %d arguments; the maximum is 16", argc);
+        // A direct call is checked against its function below: one of as many parameters said it at its
+        // definition, another count is `takes N arguments` (0.45.53; before, both and this one).
+        AstNode* fn = indirect ? NULL : find_func(cg, n->name);
+        if (indirect || (fn && (fn->flags & (AF_SYSCALL | AF_INTERRUPT))))
+            diag_error(n->line, n->col, "call has %d arguments; the maximum is 16", argc);
         argc = 16;
     }
     if (!indirect) {
@@ -12754,10 +12767,10 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
             int want = fn->child_count - 1;
             if (fn->flags & (AF_SYSCALL | AF_INTERRUPT)) {
                 if (!(n->flags & AF_BAD)) refuse_entry_call(n, fn);   // else let (a, b) said it
-            } else if (argc != want) {
+            } else if (n->child_count != want) {
                 diag_error(n->line, n->col, "function '%s' takes %d argument%s, not %d",
-                           n->name, want, want == 1 ? "" : "s", argc);
-            } else {
+                           n->name, want, want == 1 ? "" : "s", n->child_count);
+            } else if (argc == want) {
                 check_user_args(cg, n, fn);
             }
             if (fn && (fn->flags & AF_OWN) && g_stmt_expr == n)
@@ -30559,7 +30572,7 @@ void gen_func(Codegen* cg, AstNode* n) {
                    "only a syscall function returns two values (in rax and rdx, to let (a, b) = syscall2(...)); "
                    "'%s' can return a struct", n->name);
     }
-    if (!is_int && !is_sys && param_count > 16) {
+    if (!is_int && !is_sys && param_count > 16 && !impl_fn(n)) {
         diag_error(n->line, n->col, "function '%s' has %d parameters; the maximum is 16",
                    n->name, param_count);
     }
@@ -30793,10 +30806,11 @@ void gen_func(Codegen* cg, AstNode* n) {
                 if (g_tail_acc && i < 16 && cg->symtab->count > before)
                     g_tail_param_idx[i] = cg->symtab->count - 1;
             }
-            for (int i = nreg_max; i < param_count && i < 16; i++) {
+            // Past 16 (an error above) still bound, so the body names them without more errors.
+            for (int i = nreg_max; i < param_count; i++) {
                 int before = cg->symtab->count;
                 bind_param(cg, n->children[i], NULL, 16 + (i - nreg_max) * 8, 1);
-                if (g_tail_acc && cg->symtab->count > before)
+                if (g_tail_acc && i < 16 && cg->symtab->count > before)
                     g_tail_param_idx[i] = cg->symtab->count - 1;
             }
         }
