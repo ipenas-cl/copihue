@@ -2500,7 +2500,9 @@ static void take_qual(Parser* p, Tok* name, char** qual) {
 // before the file is parsed, and const_fold computes its value the first time
 // it is needed (CONST_LATER until then). A function-level one is declared
 // before use and lasts to the end of its block.
-#define MAX_CONSTS 1024
+// The constants grow with the program (0.45.53; before, 1024, and each one past them was one more `too
+// many constants` and each use of it one more `use of undeclared variable`). Each one has its own memory,
+// so a ConstDef* stays good while more are added; the end of a block leaves its entries to be reused.
 typedef enum { CONST_LATER, CONST_FOLDING, CONST_OK, CONST_BAD } ConstState;
 typedef struct {
     char* key;            // source name (local) or link name (file level)
@@ -2520,8 +2522,9 @@ typedef struct {
     const char* file;     // file level: where it is, for the messages of its value
     const char* text;
 } ConstDef;
-static ConstDef g_consts[MAX_CONSTS];
+static ConstDef** g_consts = NULL;
 static int g_nconsts = 0;
+static int g_consts_cap = 0;
 static AstNode* parse_const_decl(Parser* p, int local);
 
 // What a constant expression is working out, innermost last: a file-level
@@ -2547,24 +2550,27 @@ static ConstDef* const_find(const char* name, int qualified) {
     if (!name) return NULL;
     if (!qualified && g_nfold == 0) {
         for (int i = g_nconsts - 1; i >= 0; i--)
-            if (g_consts[i].local && !strcmp(g_consts[i].key, name))
-                return g_consts[i].hides ? NULL : &g_consts[i];
+            if (g_consts[i]->local && !strcmp(g_consts[i]->key, name))
+                return g_consts[i]->hides ? NULL : g_consts[i];
     }
     {
         const char* key = qualified ? name : link_sym(g_file_mod, name);
         for (int i = 0; i < g_nconsts; i++)
-            if (!g_consts[i].local && !strcmp(g_consts[i].key, key)) return &g_consts[i];
+            if (!g_consts[i]->local && !strcmp(g_consts[i]->key, key)) return g_consts[i];
     }
     return NULL;
 }
 
 static ConstDef* const_add(const char* key, const char* name, Tok at) {
     ConstDef* cd;
-    if (g_nconsts >= MAX_CONSTS) {
-        diag_error(at.line, at.col, "too many constants (maximum %d)", MAX_CONSTS);
-        return NULL;
+    if (g_nconsts == g_consts_cap) {
+        int i = g_consts_cap;
+        g_consts_cap = g_consts_cap ? g_consts_cap * 2 : 256;
+        g_consts = grow_or_die(g_consts, (size_t)g_consts_cap, sizeof *g_consts);
+        for (; i < g_consts_cap; i++) g_consts[i] = NULL;
     }
-    cd = &g_consts[g_nconsts++];
+    if (!g_consts[g_nconsts]) g_consts[g_nconsts] = grow_or_die(NULL, 1, sizeof(ConstDef));
+    cd = g_consts[g_nconsts++];
     memset(cd, 0, sizeof *cd);
     cd->key = strdup(key);
     cd->name = strdup(name);
@@ -3342,7 +3348,7 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
 static void const_settle(void) {
     g_types_done = 1;
     for (int i = 0; i < g_nconsts; i++)
-        if (!g_consts[i].local) const_fold(&g_consts[i]);
+        if (!g_consts[i]->local) const_fold(g_consts[i]);
 }
 
 #define MAX_TPARAMS 8
@@ -26388,38 +26394,44 @@ static AstNode* try_match(AstNode* op, int line, int col) {
     return m;
 }
 
-static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow);
+/* The lets a statement's `?` lift in front of it. They grow with the statement (0.45.53; before, 64:
+ * each `?` past them was `too many '?' in one statement` and `'?' needs a local Result`). */
+typedef struct {
+    AstNode** v;
+    int n, cap;
+} TryLifts;
+
+static AstNode* lower_node(AstNode* n, TryLifts* lifts, int allow);
 static void lower_arm_body_expr(AstNode* parent, int idx);
 
-static void try_push(AstNode* at, AstNode** lifts, int* nl, AstNode* let) {
-    if (!lifts || !nl) return;
-    if (*nl >= 64) {
-        diag_error(at ? at->line : 0, at ? at->col : 0, "too many '?' in one statement");
-        return;
+static void try_push(TryLifts* lifts, AstNode* let) {
+    if (!lifts) return;
+    if (lifts->n == lifts->cap) {
+        lifts->cap = lifts->cap ? lifts->cap * 2 : 16;
+        lifts->v = grow_or_die(lifts->v, (size_t)lifts->cap, sizeof *lifts->v);
     }
-    lifts[(*nl)++] = let;
+    lifts->v[lifts->n++] = let;
 }
 
 static void lower_block(AstNode* b) {
     int i;
     if (!b || b->type != AST_BLOCK) return;
     for (i = 0; i < b->child_count; ) {
-        AstNode* lifts[64];
-        int nl = 0;
+        TryLifts lifts = {NULL, 0, 0};
         int k;
-        b->children[i] = lower_node(b->children[i], lifts, &nl, 1);
-        for (k = 0; k < nl; k++) {
-            ast_insert(b, i, lifts[k]);
+        b->children[i] = lower_node(b->children[i], &lifts, 1);
+        for (k = 0; k < lifts.n; k++) {
+            ast_insert(b, i, lifts.v[k]);
             i++;
         }
+        free(lifts.v);
         i++;
     }
 }
 
 static void lower_arm_body(AstNode* arm) {
     AstNode* body;
-    AstNode* lifts[64];
-    int nl = 0;
+    TryLifts lifts = {NULL, 0, 0};
     int k;
     if (!arm || arm->child_count <= arm->array_size) return;
     body = arm->children[arm->child_count - 1];
@@ -26427,19 +26439,20 @@ static void lower_arm_body(AstNode* arm) {
         lower_block(body);
         return;
     }
-    body = lower_node(body, lifts, &nl, 1);
-    if (nl > 0) {
+    body = lower_node(body, &lifts, 1);
+    if (lifts.n > 0) {
         AstNode* blk = ast_new(AST_BLOCK);
         blk->line = body ? body->line : arm->line;
         blk->col = body ? body->col : arm->col;
-        for (k = 0; k < nl; k++) ast_add(blk, lifts[k]);
+        for (k = 0; k < lifts.n; k++) ast_add(blk, lifts.v[k]);
         ast_add(blk, body);
         body = blk;
     }
+    free(lifts.v);
     arm->children[arm->child_count - 1] = body;
 }
 
-static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
+static AstNode* lower_node(AstNode* n, TryLifts* lifts, int allow) {
     int i;
     if (!n) return n;
     if (n->type == AST_BLOCK) {
@@ -26448,18 +26461,18 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
     }
     if (n->type == AST_WHILE) {
         if (n->child_count > 0)
-            n->children[0] = lower_node(n->children[0], NULL, NULL, 0);
+            n->children[0] = lower_node(n->children[0], NULL, 0);
         for (i = 1; i < n->child_count; i++) {
             if (n->children[i] && n->children[i]->type == AST_BLOCK)
                 lower_block(n->children[i]);
             else
-                n->children[i] = lower_node(n->children[i], NULL, NULL, 0);
+                n->children[i] = lower_node(n->children[i], NULL, 0);
         }
         return n;
     }
     if (n->type == AST_IF) {
         if (n->child_count > 0)
-            n->children[0] = lower_node(n->children[0], lifts, nl, allow);
+            n->children[0] = lower_node(n->children[0], lifts, allow);
         for (i = 1; i < n->child_count; i++) {
             if (n->children[i] && n->children[i]->type == AST_BLOCK)
                 lower_block(n->children[i]);
@@ -26470,7 +26483,7 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
     }
     if (n->type == AST_MATCH) {
         if (n->child_count > 0)
-            n->children[0] = lower_node(n->children[0], lifts, nl, allow);
+            n->children[0] = lower_node(n->children[0], lifts, allow);
         for (i = 1; i < n->child_count; i++)
             if (n->children[i] && n->children[i]->type == AST_MATCH_ARM)
                 lower_arm_body(n->children[i]);
@@ -26478,7 +26491,7 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
     }
     if (n->type == AST_TRY) {
         AstNode* op = n->child_count > 0 ? n->children[0] : NULL;
-        op = lower_node(op, lifts, nl, allow);
+        op = lower_node(op, lifts, allow);
         if (g_try_bad[0]) {
             diag_error(n->line, n->col, "%s", g_try_bad);
             return try_num(n->line, n->col);
@@ -26496,32 +26509,32 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
             let->line = n->line;
             let->col = n->col;
             ast_add(let, op);
-            try_push(n, lifts, nl, let);
+            try_push(lifts, let);
             op = try_ident(buf, n->line, n->col);
         }
         return try_match(op, n->line, n->col);
     }
     if (n->type == AST_FUNCTION) return n;
     for (i = 0; i < n->child_count; i++)
-        n->children[i] = lower_node(n->children[i], lifts, nl, allow);
+        n->children[i] = lower_node(n->children[i], lifts, allow);
     return n;
 }
 
 static void lower_arm_body_expr(AstNode* parent, int idx) {
     AstNode* body;
-    AstNode* lifts[64];
-    int nl = 0;
+    TryLifts lifts = {NULL, 0, 0};
     int k;
     body = parent->children[idx];
-    body = lower_node(body, lifts, &nl, 1);
-    if (nl > 0) {
+    body = lower_node(body, &lifts, 1);
+    if (lifts.n > 0) {
         AstNode* blk = ast_new(AST_BLOCK);
         blk->line = body ? body->line : parent->line;
         blk->col = body ? body->col : parent->col;
-        for (k = 0; k < nl; k++) ast_add(blk, lifts[k]);
+        for (k = 0; k < lifts.n; k++) ast_add(blk, lifts.v[k]);
         ast_add(blk, body);
         body = blk;
     }
+    free(lifts.v);
     parent->children[idx] = body;
 }
 
