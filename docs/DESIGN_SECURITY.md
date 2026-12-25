@@ -484,6 +484,14 @@ Las imágenes `--sizes`, `--elf`, `--axe1` y `--axe2` de 64 bits las arma el ens
 
 Abiertos: el parámetro naked más ancho que su registro (127, diseño, sin cambio); el contador con el bit 63; SEC-2 no se tocó.
 
+### 2.51 El mapa de `--flat` sin tope; `--elf` con una sección vacía; traits e impl sin tope; `$` en el ensamblador propio (0.45.52)
+
+Medido con 0.45.51: el mapa de `--flat` guardaba 2048 etiquetas y nombres de 127 bytes (191). Un `--elf`, `--sizes` o `--axe2` de más etiquetas era un error (el núcleo de LapageriaOS con `--elf` o `--sizes`, y una función de unos 1000 `if`), y un nombre más largo llegaba a la `.strtab` del ELF cortado a 127 bytes, sin aviso: un símbolo que el depurador o un cargador leía con otro nombre. Ahora el mapa no tiene tope y el nombre va entero. Un `--elf` de un programa sin datos cuyo texto no mide un múltiplo de 4 era un error (190); ahora solo una sección con bytes tiene que caber en la imagen, y los ELF que ya se escribían no cambian.
+
+Los topes de traits e impl (192) no decían el límite real ni lo daban una vez: 64 impl de un método, y cada uno de más, otro error. Crecen con el programa. Tras el tope de copias genéricas se imprime un solo error (189). `$` en un `asm` lo toma el ensamblador propio, a los bytes de nasm (los 591 programas de usuario de LapageriaOS, iguales a `--nasm` y a 0.45.51).
+
+`rdtsc()` con el bit 63: medido, su código es el de cualquier `u64` (`jbe`, `div`, `shr`); `let t = rdtsc()` sin tipo es un `i64`, como todo `let` sin tipo. Sin cambio. Abiertos: 127 (diseño, sin cambio); SEC-2 no se tocó.
+
 ## 3. Reglas propuestas
 
 Los dos niveles son los de [DESIGN_TWO_LEVELS.md](DESIGN_TWO_LEVELS.md): **fácil** es lo que el programador obtiene sin escribir nada; **explícito** es cómo se sale de la regla, o cómo pide más control, de forma visible en el código.

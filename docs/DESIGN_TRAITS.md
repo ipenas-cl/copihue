@@ -59,7 +59,7 @@ fn wrap<T>(v: T) -> Option<T> {
 
 `Option<i64>::Some(7)` y `Option<i64>::None` son el constructor de la copia `Option$1$i64`. `<...>` también cierra delante de `::`. `sizeof(Option<i64>)` es 16, como el `Option` concreto: etiqueta 8 y payload 8. Se devuelve por el puntero oculto en `rdi` que ya devolvía un enum. Un `let` de esa llamada ve el tipo de la copia. `match` de la llamada sigue pidiendo un local.
 
-Un campo que sustituye a un struct es `an enum field must be an integer or a pointer`, y esa copia no se registra. El nombre pelado es `enum 'Option' needs type arguments`. Otra cantidad es `enum 'Option' takes 1 type argument, not 2`. Un enum sigue sin ser argumento de tipo. El tope de copias de enum es 4096 (hasta 0.45.50, 64), el mismo mensaje `too many monomorphized copies`, que dice cuál copia sería.
+Un campo que sustituye a un struct es `an enum field must be an integer or a pointer`, y esa copia no se registra. El nombre pelado es `enum 'Option' needs type arguments`. Otra cantidad es `enum 'Option' takes 1 type argument, not 2`. Un enum sigue sin ser argumento de tipo. El tope de copias de enum es 4096 (hasta 0.45.50, 64), el mismo mensaje `too many monomorphized copies`, que dice cuál copia sería; desde 0.45.52 sin los errores que le seguían (`unknown module`, `match needs a local enum`). Los traits, los métodos de un trait y los impl no tienen tope desde 0.45.52 (antes 32, 8 y 128 entradas, en las que un impl y cada método suyo ocupaban una).
 
 `--freestanding` y `--flat` llaman `max$1$i64` y `lt$Ord$i64`. No hay `syscall` si el programa no lo pide. `_start` se emite primero: el `$` no le gana el lugar. La imagen plana no se arrancó.
 
