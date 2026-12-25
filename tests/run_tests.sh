@@ -754,6 +754,26 @@ for src in tests/boot/refuse/*.lap; do
     check "$src $opt" "tests/expected/boot/refuse/$name.err" "$WORK/err.norm"
   done
 done
+# 5c. (0.45.49, finding 183) bits 16 code that names a label above 0xFFFF in a 16-bit address, which
+#     nasm -f bin cut with no message: tests/flat/refuse/*.lap are refused at --flat 0x8000 (plain and
+#     with --sizes, whose image has its own map) at -O0 and -O2, with the message of
+#     tests/expected/flat/refuse/<name>.err and no image; at --flat 0x1000 they build.
+for src in tests/flat/refuse/*.lap; do
+  name=$(basename "$src" .lap)
+  for run in "-O0" "-O2" "-O0 --sizes"; do
+    rm -f "$WORK/refused.bin"
+    if ( cd "$WORK" && "$CC" $run --flat 0x8000 -o refused.bin "$ROOT/$src" >/dev/null 2>err.txt ); then
+      fail=$((fail+1)); failed+=("$src $run"); echo "FAIL $src $run: built, but it should be refused"; continue
+    fi
+    if [ -e "$WORK/refused.bin" ]; then
+      fail=$((fail+1)); failed+=("$src $run"); echo "FAIL $src $run: refused, but left an image"; continue
+    fi
+    sed "s|$ROOT/||g" "$WORK/err.txt" > "$WORK/err.norm"
+    check "$src $run" "tests/expected/flat/refuse/$name.err" "$WORK/err.norm"
+  done
+  if ( cd "$WORK" && "$CC" -O2 --flat 0x1000 -o low.bin "$ROOT/$src" >/dev/null 2>err.txt ); then pass=$((pass+1))
+  else fail=$((fail+1)); failed+=("$src --flat 0x1000"); echo "FAIL $src --flat 0x1000:"; cat "$WORK/err.txt"; fi
+done
 
 # 6. User mode: a 512-byte real-mode sector plus a flat kernel at 0x8000.
 #    The sector reads 16 sectors (8192 bytes) to 0x8000. -O0 and -O2 must

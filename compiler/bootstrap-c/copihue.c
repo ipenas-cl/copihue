@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -7522,6 +7523,146 @@ static void parse_into(Parser* p, AstNode* prog) {
     while (!check_tok(p, T_EOF)) parse_top_item(p, prog);
 }
 
+// ==== BITS 16 ADDRESSES (finding 183, 0.45.49) ====
+// A 16-bit address keeps the low 16 bits of a label, and nasm -f bin writes a label above 0xFFFF
+// into one with no message: in a bits 16 image of more than 32 KB at 0x8000, `G = 7` stored to
+// another place than a read of G through a pointer (a 32-bit address). emit notes each label the
+// generated bits 16 code names in a 16-bit address or a 16-bit immediate, with the statement that
+// wrote it; once nasm has assembled the image, b16_check_map looks them up in its map. The text of
+// asm("...") is the program's, as written, and is not noted. A jump or a call is relative.
+typedef struct {
+    char* name;
+    long long off;           // [G+4]: 4
+    const char* file;
+    int line, col;
+} B16Ref;
+static B16Ref* g_b16_refs;
+static int g_b16_n, g_b16_cap;
+static int g_b16_user;                 // asm("...") text is being emitted
+static const char* g_b16_file;         // the statement being generated
+static int g_b16_line, g_b16_col;
+static int g_b16_refused;              // b16_check_map found a label above 0xFFFF
+
+static int b16_idch(int c) {
+    return isalnum(c) || c == '_' || c == '.' || c == '$' || c == '@' || c == '?' || c == '#' || c == '~';
+}
+
+static int b16_word_is(const char* t, size_t n, const char* const* list) {
+    for (int i = 0; list[i]; i++)
+        if (strlen(list[i]) == n && !strncasecmp(list[i], t, n)) return 1;
+    return 0;
+}
+
+static const char* const B16_REG16[] = { "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", NULL };
+static const char* const B16_ADDR32[] = { "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "a32", "dword", NULL };
+static const char* const B16_NOT_LABEL[] = {
+    "al", "ah", "ax", "eax", "bl", "bh", "bx", "ebx", "cl", "ch", "cx", "ecx", "dl", "dh", "dx", "edx",
+    "si", "esi", "di", "edi", "bp", "ebp", "sp", "esp", "cs", "ds", "es", "fs", "gs", "ss",
+    "cr0", "cr2", "cr3", "cr4", "byte", "word", "dword", "qword", "tword", "far", "near", "short",
+    "strict", "rel", "abs", "seg", "wrt", "a16", "a32", "o16", "o32", NULL
+};
+
+// The labels of [s, e) that a 16-bit address or immediate names: every word that is not a
+// register, a size, a number, a local label (`.L3`) or `$`.
+static void b16_note_words(const char* s, const char* e) {
+    while (s < e) {
+        if (isdigit((unsigned char)*s)) {
+            while (s < e && b16_idch(*s)) s++;
+            continue;
+        }
+        if (!b16_idch(*s)) { s++; continue; }
+        const char* w = s;
+        while (s < e && b16_idch(*s)) s++;
+        size_t n = (size_t)(s - w);
+        if (*w == '.' || *w == '$' || b16_word_is(w, n, B16_NOT_LABEL)) continue;
+        long long off = 0;
+        const char* q = s;
+        while (q < e && *q == ' ') q++;
+        if (q < e && (*q == '+' || *q == '-')) {
+            char* end = NULL;
+            long long v = strtoll(q + 1, &end, 0);
+            if (end && end != q + 1 && end <= e && (end == e || !b16_idch(*end))) off = *q == '-' ? -v : v;
+        }
+        if (g_b16_n == g_b16_cap) {
+            g_b16_cap = g_b16_cap ? g_b16_cap * 2 : 64;
+            g_b16_refs = safe_realloc(g_b16_refs, (size_t)g_b16_cap * sizeof *g_b16_refs);
+        }
+        g_b16_refs[g_b16_n].name = strndup(w, n);
+        g_b16_refs[g_b16_n].off = off;
+        g_b16_refs[g_b16_n].file = g_b16_file;
+        g_b16_refs[g_b16_n].line = g_b16_line;
+        g_b16_refs[g_b16_n].col = g_b16_col;
+        g_b16_n++;
+    }
+}
+
+// One line [s, e) of generated bits 16 code: the labels in a memory operand with no 32-bit
+// register, in an immediate of a 16-bit destination or a push, in the offset of a far jump, or
+// in a dw.
+static void b16_scan_line(const char* s, const char* e) {
+    const char* p;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    for (p = s; p < e; p++)
+        if (*p == ';' || *p == '"' || *p == '\'' || *p == '`') { e = p; break; }
+    for (p = s; p < e && b16_idch(*p); p++) {}
+    if (p > s && p < e && *p == ':') {             // a label it defines
+        s = p + 1;
+        while (s < e && (*s == ' ' || *s == '\t')) s++;
+        for (p = s; p < e && b16_idch(*p); p++) {}
+    }
+    size_t ml = (size_t)(p - s);
+    const char* m = s;
+    if (!ml) return;
+    s = p;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (ml == 2 && !strncasecmp(m, "dw", 2)) { b16_note_words(s, e); return; }
+    int jump = *m == 'j' || *m == 'J' || (ml >= 4 && !strncasecmp(m, "call", 4)) ||
+               (ml >= 4 && !strncasecmp(m, "loop", 4));
+    if (jump) {
+        const char* colon = memchr(s, ':', (size_t)(e - s));
+        if (colon && !memchr(s, '[', (size_t)(e - s)) && !(e - s >= 5 && !strncasecmp(s, "dword", 5)))
+            b16_note_words(colon + 1, e);
+        return;
+    }
+    int imm16 = ml == 4 && !strncasecmp(m, "push", 4) && !(e - s >= 5 && !strncasecmp(s, "dword", 5));
+    int first = 1;
+    while (s < e) {
+        const char* o = s;
+        int depth = 0;
+        while (s < e && (depth || *s != ',')) {
+            if (*s == '[') depth++;
+            else if (*s == ']' && depth) depth--;
+            s++;
+        }
+        const char* oe = s;
+        if (s < e) s++;
+        while (o < oe && (*o == ' ' || *o == '\t')) o++;
+        if (first) {
+            const char* w = o;
+            while (w < oe && b16_idch(*w)) w++;
+            if (b16_word_is(o, (size_t)(w - o), B16_REG16) || (w - o == 4 && !strncasecmp(o, "word", 4))) imm16 = 1;
+        }
+        for (const char* c = o; c < oe;) {
+            const char* b = memchr(c, '[', (size_t)(oe - c));
+            const char* outer_end = b ? b : oe;
+            if (imm16 && !first) b16_note_words(c, outer_end);
+            if (!b) break;
+            const char* be = memchr(b, ']', (size_t)(oe - b));
+            if (!be) break;
+            int a32 = 0;
+            for (const char* w = b + 1; w < be;) {
+                if (!b16_idch(*w)) { w++; continue; }
+                const char* ws = w;
+                while (w < be && b16_idch(*w)) w++;
+                if (b16_word_is(ws, (size_t)(w - ws), B16_ADDR32)) a32 = 1;
+            }
+            if (!a32) b16_note_words(b + 1, be);
+            c = be + 1;
+        }
+        first = 0;
+    }
+}
+
 // ==== CODEGEN ====
 void emit(Codegen* cg, const char* fmt, ...) {
     va_list args;
@@ -7538,6 +7679,15 @@ void emit(Codegen* cg, const char* fmt, ...) {
     }
 
     vsnprintf(cg->code_buf + cg->code_len, needed + 1, fmt, args);
+    if (g_fn_bits == 16 && !g_b16_user) {
+        const char* s = cg->code_buf + cg->code_len;
+        const char* e = s + needed;
+        while (s < e) {
+            const char* nl = memchr(s, '\n', (size_t)(e - s));
+            b16_scan_line(s, nl ? nl : e);
+            s = nl ? nl + 1 : e;
+        }
+    }
     cg->code_len += needed;
 
     va_end(args);
@@ -13423,6 +13573,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
         native_note(n->line, "asm(\"...\") (user assembly)");
         note_user_asm(n->file ? n->file : g_src_file, n->line);
         emit(cg, "    ; inline asm\n    ");
+        g_b16_user = 1;
         if (g_pic) {
             const char* st = src;
             for (const char* c = src;; c++) {
@@ -13440,6 +13591,7 @@ static int gen_core_builtin(Codegen* cg, AstNode* n) {
             else emit(cg, "%c", *c);
         }
         emit(cg, "\n");
+        g_b16_user = 0;
         return 1;
     }
     if (!strcmp(f, "save_context")) return gen_save_context(cg, n);
@@ -25253,7 +25405,17 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
 // their uses report nothing more (rests_on_bad).
 void gen_stmt(Codegen* cg, AstNode* n) {
     int first = cg->symtab ? cg->symtab->count : 0;
+    const char* b16_file = g_b16_file;
+    int b16_line = g_b16_line, b16_col = g_b16_col;
+    if (n && n->line > 0) {
+        g_b16_file = n->file;
+        g_b16_line = n->line;
+        g_b16_col = n->col;
+    }
     gen_stmt_node(cg, n);
+    g_b16_file = b16_file;
+    g_b16_line = b16_line;
+    g_b16_col = b16_col;
     if (n && acc_tracked()) acc_after_stmt(n);
     if (n && (n->flags & AF_BAD) && cg->symtab)
         for (int i = first; i < cg->symtab->count; i++) cg->symtab->symbols[i].bad = 1;
@@ -30188,6 +30350,9 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_fn_flags = n->flags;
     g_fn_bits = bits;
     g_cur_fn = n;
+    g_b16_file = n->file;
+    g_b16_line = n->line;
+    g_b16_col = n->col;
     memset(g_acc, 0, sizeof g_acc);
     /* `?` becomes a match before the frame, the register plan, and -O2
      * while shapes look at the body. A nested call generates its own
@@ -32561,9 +32726,102 @@ static int flat_parse_map(const char* path, unsigned long long* origin,
     return 1;
 }
 
+typedef struct {
+    char* name;
+    unsigned long long virt;
+    int told;
+} B16Sym;
+
+static int b16_sym_cmp(const void* a, const void* b) {
+    return strcmp(((const B16Sym*)a)->name, ((const B16Sym*)b)->name);
+}
+
+// The labels the generated bits 16 code named (g_b16_refs) against the map of the image nasm
+// assembled: each one above 0xFFFF is an error at the statement that named it first. 0 when there
+// is one. A label that is not in the map (an equ, a register nasm reads as a name) is not a place.
+static int b16_check_map(const char* map_path) {
+    B16Sym* syms = NULL;
+    int nsym = 0, cap = 0, in_syms = 0, skip = 1, bad = 0;
+    char* line = NULL;
+    size_t lcap = 0;
+    FILE* f = fopen(map_path, "r");
+    if (!f) {
+        fprintf(stderr, COMPILER_BIN ": error: flat map was not written\n");
+        return 0;
+    }
+    while (getline(&line, &lcap, f) > 0) {
+        unsigned long long real, virt;
+        int used = 0;
+        flat_chomp(line);
+        if (!strncmp(line, "-- ", 3)) { in_syms = strstr(line, "Symbols") != NULL; skip = 1; continue; }
+        if (!in_syms) continue;
+        if (!strncmp(line, "---- ", 5)) { skip = strstr(line, "No Section") != NULL; continue; }
+        if (skip || sscanf(line, "%llx %llx %n", &real, &virt, &used) != 2 || !used || !line[used]) continue;
+        (void)real;
+        if (nsym == cap) {
+            cap = cap ? cap * 2 : 256;
+            syms = safe_realloc(syms, (size_t)cap * sizeof *syms);
+        }
+        syms[nsym].name = strdup(line + used);
+        syms[nsym].virt = virt;
+        syms[nsym].told = 0;
+        nsym++;
+    }
+    free(line);
+    fclose(f);
+    if (nsym) qsort(syms, (size_t)nsym, sizeof *syms, b16_sym_cmp);
+    for (int i = 0; i < g_b16_n && nsym; i++) {
+        B16Ref* r = &g_b16_refs[i];
+        B16Sym key = { r->name, 0, 0 };
+        B16Sym* s = bsearch(&key, syms, (size_t)nsym, sizeof *syms, b16_sym_cmp);
+        if (!s || s->told) continue;
+        unsigned long long at = s->virt + (unsigned long long)r->off;
+        if (at <= 0xFFFFULL) continue;
+        char shown[32] = "";
+        if (r->off) snprintf(shown, sizeof shown, "%+lld", r->off);
+        s->told = 1;
+        bad = 1;
+        focus_file(r->file);
+        diag_error(r->line, r->col, "bits 16 code addresses '%s%s' at 0x%llX, above 0xFFFF; a 16-bit address "
+                   "keeps its low 16 bits (0x%04llX), another place. Keep what bits 16 code names below 0x10000: "
+                   "a lower --flat address, a smaller image, or a section at an address below 0x10000",
+                   r->name, shown, at, at & 0xFFFFULL);
+    }
+    for (int k = 0; k < nsym; k++) free(syms[k].name);
+    free(syms);
+    if (bad) {
+        fprintf(stderr, "%d error%s, compilation failed\n", g_error_count, g_error_count == 1 ? "" : "s");
+        g_b16_refused = 1;
+    }
+    return !bad;
+}
+
+// nasm -f bin of a plain --flat or --boot image. When bits 16 code named a label in a 16-bit address,
+// the work directory's copy of the assembly (not the -S file) gets `[map symbols]` at its end, and
+// b16_check_map reads that map. Nonzero when nasm failed or a label is above 0xFFFF (g_b16_refused).
+static int flat_assemble_plain(void) {
+    char p[WORK_PATH_MAX + 64];
+    FILE* f;
+    if (!g_b16_n) return run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
+    work_path(p, sizeof p, WORK_ASM);
+    f = fopen(p, "a");
+    if (!f) {
+        fprintf(stderr, COMPILER_BIN ": error: cannot prepare the flat map assembly\n");
+        g_b16_refused = 1;
+        return 1;
+    }
+    fprintf(f, "\n[map symbols output.map]\n");
+    fclose(f);
+    int rc = run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
+    if (rc != 0) return rc;
+    work_path(p, sizeof p, "output.map");
+    return b16_check_map(p) ? 0 : 1;
+}
+
 // nasm -f bin of the work directory's output.asm with a map of its sections and symbols. The [map]
 // line goes at the end, so nasm's line numbers are those of the assembly. The image and the map stay
-// in the work directory; their paths go to raw_path and map_path. 0 when nasm failed.
+// in the work directory; their paths go to raw_path and map_path. 0 when nasm failed, or when bits 16
+// code names a label above 0xFFFF (b16_check_map).
 static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
     char asm_path[WORK_PATH_MAX + 64];
     work_path(asm_path, sizeof asm_path, WORK_ASM);
@@ -32580,7 +32838,7 @@ static int flat_assemble_mapped(char* map_path, char* raw_path, size_t n) {
     }
     work_path(map_path, n, "output.map");
     work_path(raw_path, n, "output.bin");
-    return 1;
+    return !g_b16_n || b16_check_map(map_path);
 }
 
 static int emit_flat_elf(const char* elf_path) {
@@ -33543,9 +33801,9 @@ int main(int argc, char** argv) {
         int rc = g_pe_efi ? emit_pe_efi(exe_out)
                : g_flat_elf ? emit_flat_elf(exe_out)
                : !plain ? emit_flat_measured(exe_out, g_axe1 ? 1 : g_axe2 ? 2 : 0, g_sizes)
-                        : run_cmd("nasm -f bin %s -o %s", WORK_ASM, "output.bin");
+                        : flat_assemble_plain();
         if (rc != 0) {
-            if (plain) report_nasm_failure("");
+            if (plain && !g_b16_refused) report_nasm_failure("");
             return 1;
         }
         if (g_boot && !boot_sector_whole()) return 1;

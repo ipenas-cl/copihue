@@ -1,0 +1,14 @@
+// 0.45.49 (finding 183): bits 16 code at 0x8000 whose image (its .bss) passes 0xFFFF. A 16-bit
+// address keeps the low 16 bits of a label, and nasm -f bin cut it with no message: `G = 7` stored
+// to 0x018C, while the read through the pointer (a 32-bit address) went to G at 0x1018C. The image
+// is refused when it is built (-S cannot see the address, it is nasm's), and none is left. At
+// --flat 0x1000 the same program builds: G is below 0x10000.
+bits 16 naked fn _start() {
+    G = 7;
+    let p: *u32 = &G;
+    O = *p;
+    asm("hlt");
+}
+let O: u32;
+let PAD: [u8; 33000];
+let G: u32;
