@@ -1,0 +1,450 @@
+// Blocks nested past the 64 a function once held open (0.45.53). A block past them did not open, and
+// leaving it closed the one around it: in `deep` the names of every level were gone (`redeclaration of
+// 'x'`, `use of undeclared variable`), and in `shadow` the local x was gone after the blocks, so the
+// global x was read without an error (1000, not 5).
+
+let x: i64 = 1000;
+
+// 70 levels, each with its own x; after the block inside, s adds the x of the level: 1 + 2 + ... + 70.
+fn deep() -> i64 {
+    let one: i64 = 1;
+    let s: i64 = 0;
+    if (one == 1) {
+        let x: i64 = 1;
+        if (one == 1) {
+            let x: i64 = 2;
+            if (one == 1) {
+                let x: i64 = 3;
+                if (one == 1) {
+                    let x: i64 = 4;
+                    if (one == 1) {
+                        let x: i64 = 5;
+                        if (one == 1) {
+                            let x: i64 = 6;
+                            if (one == 1) {
+                                let x: i64 = 7;
+                                if (one == 1) {
+                                    let x: i64 = 8;
+                                    if (one == 1) {
+                                        let x: i64 = 9;
+                                        if (one == 1) {
+                                            let x: i64 = 10;
+                                            if (one == 1) {
+                                                let x: i64 = 11;
+                                                if (one == 1) {
+                                                    let x: i64 = 12;
+                                                    if (one == 1) {
+                                                        let x: i64 = 13;
+                                                        if (one == 1) {
+                                                            let x: i64 = 14;
+                                                            if (one == 1) {
+                                                                let x: i64 = 15;
+                                                                if (one == 1) {
+                                                                    let x: i64 = 16;
+                                                                    if (one == 1) {
+                                                                        let x: i64 = 17;
+                                                                        if (one == 1) {
+                                                                            let x: i64 = 18;
+                                                                            if (one == 1) {
+                                                                                let x: i64 = 19;
+                                                                                if (one == 1) {
+                                                                                    let x: i64 = 20;
+                                                                                    if (one == 1) {
+                                                                                        let x: i64 = 21;
+                                                                                        if (one == 1) {
+                                                                                            let x: i64 = 22;
+                                                                                            if (one == 1) {
+                                                                                                let x: i64 = 23;
+                                                                                                if (one == 1) {
+                                                                                                    let x: i64 = 24;
+                                                                                                    if (one == 1) {
+                                                                                                        let x: i64 = 25;
+                                                                                                        if (one == 1) {
+                                                                                                            let x: i64 = 26;
+                                                                                                            if (one == 1) {
+                                                                                                                let x: i64 = 27;
+                                                                                                                if (one == 1) {
+                                                                                                                    let x: i64 = 28;
+                                                                                                                    if (one == 1) {
+                                                                                                                        let x: i64 = 29;
+                                                                                                                        if (one == 1) {
+                                                                                                                            let x: i64 = 30;
+                                                                                                                            if (one == 1) {
+                                                                                                                                let x: i64 = 31;
+                                                                                                                                if (one == 1) {
+                                                                                                                                    let x: i64 = 32;
+                                                                                                                                    if (one == 1) {
+                                                                                                                                        let x: i64 = 33;
+                                                                                                                                        if (one == 1) {
+                                                                                                                                            let x: i64 = 34;
+                                                                                                                                            if (one == 1) {
+                                                                                                                                                let x: i64 = 35;
+                                                                                                                                                if (one == 1) {
+                                                                                                                                                    let x: i64 = 36;
+                                                                                                                                                    if (one == 1) {
+                                                                                                                                                        let x: i64 = 37;
+                                                                                                                                                        if (one == 1) {
+                                                                                                                                                            let x: i64 = 38;
+                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                let x: i64 = 39;
+                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                    let x: i64 = 40;
+                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                        let x: i64 = 41;
+                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                            let x: i64 = 42;
+                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                let x: i64 = 43;
+                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                    let x: i64 = 44;
+                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                        let x: i64 = 45;
+                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                            let x: i64 = 46;
+                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                let x: i64 = 47;
+                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                    let x: i64 = 48;
+                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                        let x: i64 = 49;
+                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                            let x: i64 = 50;
+                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                let x: i64 = 51;
+                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                    let x: i64 = 52;
+                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                        let x: i64 = 53;
+                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                            let x: i64 = 54;
+                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                let x: i64 = 55;
+                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                    let x: i64 = 56;
+                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                        let x: i64 = 57;
+                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                            let x: i64 = 58;
+                                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                                let x: i64 = 59;
+                                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                                    let x: i64 = 60;
+                                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                                        let x: i64 = 61;
+                                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                                            let x: i64 = 62;
+                                                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                                                let x: i64 = 63;
+                                                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                                                    let x: i64 = 64;
+                                                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                                                        let x: i64 = 65;
+                                                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                                                            let x: i64 = 66;
+                                                                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                                                                let x: i64 = 67;
+                                                                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                                                                    let x: i64 = 68;
+                                                                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                                                                        let x: i64 = 69;
+                                                                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                                                                            let x: i64 = 70;
+                                                                                                                                                                                                                                                                                            s = s + x;
+                                                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                                                        s = s + x;
+                                                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                                                    s = s + x;
+                                                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                                                                s = s + x;
+                                                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                                                            s = s + x;
+                                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                                        s = s + x;
+                                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                                    s = s + x;
+                                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                                                s = s + x;
+                                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                                            s = s + x;
+                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                        s = s + x;
+                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                    s = s + x;
+                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                                s = s + x;
+                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                            s = s + x;
+                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                        s = s + x;
+                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                    s = s + x;
+                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                s = s + x;
+                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                            s = s + x;
+                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                        s = s + x;
+                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                    s = s + x;
+                                                                                                                                                                                                                }
+                                                                                                                                                                                                                s = s + x;
+                                                                                                                                                                                                            }
+                                                                                                                                                                                                            s = s + x;
+                                                                                                                                                                                                        }
+                                                                                                                                                                                                        s = s + x;
+                                                                                                                                                                                                    }
+                                                                                                                                                                                                    s = s + x;
+                                                                                                                                                                                                }
+                                                                                                                                                                                                s = s + x;
+                                                                                                                                                                                            }
+                                                                                                                                                                                            s = s + x;
+                                                                                                                                                                                        }
+                                                                                                                                                                                        s = s + x;
+                                                                                                                                                                                    }
+                                                                                                                                                                                    s = s + x;
+                                                                                                                                                                                }
+                                                                                                                                                                                s = s + x;
+                                                                                                                                                                            }
+                                                                                                                                                                            s = s + x;
+                                                                                                                                                                        }
+                                                                                                                                                                        s = s + x;
+                                                                                                                                                                    }
+                                                                                                                                                                    s = s + x;
+                                                                                                                                                                }
+                                                                                                                                                                s = s + x;
+                                                                                                                                                            }
+                                                                                                                                                            s = s + x;
+                                                                                                                                                        }
+                                                                                                                                                        s = s + x;
+                                                                                                                                                    }
+                                                                                                                                                    s = s + x;
+                                                                                                                                                }
+                                                                                                                                                s = s + x;
+                                                                                                                                            }
+                                                                                                                                            s = s + x;
+                                                                                                                                        }
+                                                                                                                                        s = s + x;
+                                                                                                                                    }
+                                                                                                                                    s = s + x;
+                                                                                                                                }
+                                                                                                                                s = s + x;
+                                                                                                                            }
+                                                                                                                            s = s + x;
+                                                                                                                        }
+                                                                                                                        s = s + x;
+                                                                                                                    }
+                                                                                                                    s = s + x;
+                                                                                                                }
+                                                                                                                s = s + x;
+                                                                                                            }
+                                                                                                            s = s + x;
+                                                                                                        }
+                                                                                                        s = s + x;
+                                                                                                    }
+                                                                                                    s = s + x;
+                                                                                                }
+                                                                                                s = s + x;
+                                                                                            }
+                                                                                            s = s + x;
+                                                                                        }
+                                                                                        s = s + x;
+                                                                                    }
+                                                                                    s = s + x;
+                                                                                }
+                                                                                s = s + x;
+                                                                            }
+                                                                            s = s + x;
+                                                                        }
+                                                                        s = s + x;
+                                                                    }
+                                                                    s = s + x;
+                                                                }
+                                                                s = s + x;
+                                                            }
+                                                            s = s + x;
+                                                        }
+                                                        s = s + x;
+                                                    }
+                                                    s = s + x;
+                                                }
+                                                s = s + x;
+                                            }
+                                            s = s + x;
+                                        }
+                                        s = s + x;
+                                    }
+                                    s = s + x;
+                                }
+                                s = s + x;
+                            }
+                            s = s + x;
+                        }
+                        s = s + x;
+                    }
+                    s = s + x;
+                }
+                s = s + x;
+            }
+            s = s + x;
+        }
+        s = s + x;
+    }
+    return s;
+}
+
+// A local x over the global one, then 70 levels of blocks with nothing in them.
+fn shadow() -> i64 {
+    let one: i64 = 1;
+    let x: i64 = 5;
+    if (one == 1) {
+        if (one == 1) {
+            if (one == 1) {
+                if (one == 1) {
+                    if (one == 1) {
+                        if (one == 1) {
+                            if (one == 1) {
+                                if (one == 1) {
+                                    if (one == 1) {
+                                        if (one == 1) {
+                                            if (one == 1) {
+                                                if (one == 1) {
+                                                    if (one == 1) {
+                                                        if (one == 1) {
+                                                            if (one == 1) {
+                                                                if (one == 1) {
+                                                                    if (one == 1) {
+                                                                        if (one == 1) {
+                                                                            if (one == 1) {
+                                                                                if (one == 1) {
+                                                                                    if (one == 1) {
+                                                                                        if (one == 1) {
+                                                                                            if (one == 1) {
+                                                                                                if (one == 1) {
+                                                                                                    if (one == 1) {
+                                                                                                        if (one == 1) {
+                                                                                                            if (one == 1) {
+                                                                                                                if (one == 1) {
+                                                                                                                    if (one == 1) {
+                                                                                                                        if (one == 1) {
+                                                                                                                            if (one == 1) {
+                                                                                                                                if (one == 1) {
+                                                                                                                                    if (one == 1) {
+                                                                                                                                        if (one == 1) {
+                                                                                                                                            if (one == 1) {
+                                                                                                                                                if (one == 1) {
+                                                                                                                                                    if (one == 1) {
+                                                                                                                                                        if (one == 1) {
+                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                                                            if (one == 1) {
+                                                                                                                                                                                                                                                                                if (one == 1) {
+                                                                                                                                                                                                                                                                                    if (one == 1) {
+                                                                                                                                                                                                                                                                                        if (one == 1) {
+                                                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                }
+                                                                                                                                                                                                            }
+                                                                                                                                                                                                        }
+                                                                                                                                                                                                    }
+                                                                                                                                                                                                }
+                                                                                                                                                                                            }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    }
+                                                                                                                                                                                }
+                                                                                                                                                                            }
+                                                                                                                                                                        }
+                                                                                                                                                                    }
+                                                                                                                                                                }
+                                                                                                                                                            }
+                                                                                                                                                        }
+                                                                                                                                                    }
+                                                                                                                                                }
+                                                                                                                                            }
+                                                                                                                                        }
+                                                                                                                                    }
+                                                                                                                                }
+                                                                                                                            }
+                                                                                                                        }
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return x;
+}
+
+fn main() -> i64 {
+    print_int(deep());
+    println("");
+    print_int(shadow());
+    println("");
+    print_int(x);
+    println("");
+    return 0;
+}

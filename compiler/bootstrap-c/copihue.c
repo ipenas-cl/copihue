@@ -731,14 +731,15 @@ typedef struct {
     int bad;              // its declaration's type was refused (AF_BAD): a use reports nothing more
 } Symbol;
 
-#define MAX_BLOCK_SCOPE 64
-
+/* The blocks open at once grow with the function (0.45.53; before, 64: a block past them did not open,
+ * and leaving it closed the one around it, so its names and those of the blocks around were gone). */
 typedef struct {
     Symbol* symbols;
     int count;
     int stack_size;
-    int scope_base[MAX_BLOCK_SCOPE];
+    int* scope_base;
     int scope_depth;
+    int scope_cap;
 } SymbolTable;
 
 // Global variable table
@@ -1786,7 +1787,11 @@ static void symtab_add_hw(SymbolTable* st, char* name, const char* hw, int bits,
 // inside, without giving those stack slots back: a later `let` of the same
 // name must not reuse the earlier slot, or a use would read the other one.
 static void symtab_enter(SymbolTable* st) {
-    if (!st || st->scope_depth >= MAX_BLOCK_SCOPE) return;
+    if (!st) return;
+    if (st->scope_depth == st->scope_cap) {
+        st->scope_cap = st->scope_cap ? st->scope_cap * 2 : 64;
+        st->scope_base = grow_or_die(st->scope_base, (size_t)st->scope_cap, sizeof *st->scope_base);
+    }
     st->scope_base[st->scope_depth++] = st->count;
 }
 
