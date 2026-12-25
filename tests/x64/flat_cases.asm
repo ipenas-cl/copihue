@@ -228,6 +228,52 @@ default abs
 section .data
 d: db 1
 section .text
+;--- here
+bits 64
+org 0x401000
+default abs
+section .text
+_start:
+    lea rax, [rel $]
+    jmp $
+    mov rax, $
+    lea rbx, [rel $+16]
+    call where
+where:
+    lea rcx, [rel $-5]
+    mov edx, $
+    jne $
+    ret
+;--- here_rel
+bits 64
+org 0x10000
+default rel
+section .data
+d: dq 1
+section .text
+f:
+    lea rax, [$]
+    mov rbx, [d]
+.L1:
+    jmp short $
+    mov qword [$+64], 0
+    jmp .L1
+    ret
+;--- refuse here_start
+bits 64
+org 0x8000
+default abs
+section .text
+    mov rax, $$
+    ret
+;--- refuse here_data
+bits 64
+org 0x8000
+default abs
+section .data
+d: dq $
+section .text
+    ret
 ;--- refuse bits32
 bits 32
 org 0x8000

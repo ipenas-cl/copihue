@@ -1,0 +1,22 @@
+// also-o2
+// `$` in asm("..."), the address of the instruction it is in (0.45.52): the built-in assembler gives
+// it a label of its own at that instruction, out of the map, as nasm does (LapageriaOS pag2.lap:
+// `lea rax, [rel $]`). where() returns its own address; past() the address 16 bytes after its lea;
+// spin() is a jump to itself (not called). Up to 0.45.51 these images went to nasm
+// (`undefined symbol '$'`).
+
+fn _start() -> i64 {
+    return where() + past();
+}
+
+naked fn where() -> i64 {
+    asm("lea rax, [rel $]; ret");
+}
+
+naked fn past() -> i64 {
+    asm("lea rax, [rel $+16]; mov rcx, $; sub rax, rcx; ret");
+}
+
+naked fn spin() {
+    asm("jmp $");
+}
