@@ -13,6 +13,9 @@
 #      image of the same program builds is a failure (0.45.52)
 #   3. a generated function of 1200 ifs, with more labels than the map once held (0.45.52), in the modes
 #      with the map: it must build, from the built-in assembler, and be what --nasm writes
+#   4. a function of a 200-byte name and a global of a 300-byte name in the two --elf modes (0.45.53): the
+#      names must reach the .strtab whole (tests/tools/elf_symbols.c), from the built-in assembler and
+#      with --nasm, and the two ELF files be the same
 set -u
 cd "$(dirname "$0")/../.."
 command -v nasm >/dev/null || { echo "flat: nasm not found" >&2; exit 1; }
@@ -68,6 +71,28 @@ for m in "-O0 --flat 0x400000 --axe2 --sizes" "-O2 --flat 0x400000 --axe2 --size
   if ! "$W/copihue" $m --nasm -o "$W/b.bin" "$W/many_labels.lap" >"$W/b.out" 2>&1; then bad=$((bad+1)); echo "FAIL many_labels [$m]: nasm"
   elif ! cmp -s "$W/a.bin" "$W/b.bin" || ! cmp -s "$W/a.out" "$W/b.out"; then bad=$((bad+1)); echo "FAIL many_labels [$m]: not what nasm writes"
   else same=$((same+1)); fi
+done
+echo "== long names"
+# 0.45.52: the map once read a name in 128 bytes, and the .strtab of --elf got its first 127
+"${CC:-cc}" -O2 -Wall -Wextra -o "$W/elf_symbols" tests/tools/elf_symbols.c || exit 1
+fn=f$(printf 'a%.0s' $(seq 2 200)); gl=G$(printf 'b%.0s' $(seq 2 300))
+printf 'let %s: i64 = 5;\nfn %s(x: i64) -> i64 { return x + %s; }\nfn _start() -> i64 { return %s(2); }\n' \
+  "$gl" "$fn" "$gl" "$fn" > "$W/long_names.lap"
+for m in "-O0 --flat 0x10000 --elf" "-O2 --flat 0xFFFFFFFF80000000 --elf"; do
+  ok=1
+  for a in "-v" "--nasm"; do
+    # shellcheck disable=SC2086
+    if ! "$W/copihue" $m $a -o "$W/long$a.elf" "$W/long_names.lap" >/dev/null 2>"$W/a.err"; then
+      ok=0; echo "FAIL long_names [$m $a]: $(grep -m1 error "$W/a.err")"; continue
+    fi
+    if [ "$a" = -v ] && ! grep -q 'assembled by the built-in' "$W/a.err"; then ok=0; echo "FAIL long_names [$m]: left to nasm"; fi
+    if ! "$W/elf_symbols" "$W/long$a.elf" >"$W/syms.txt"; then ok=0; echo "FAIL long_names [$m $a]: the symbols cannot be read"
+    elif ! grep -qxF "$fn" "$W/syms.txt" || ! grep -qxF "$gl" "$W/syms.txt"; then
+      ok=0; echo "FAIL long_names [$m $a]: a name is not whole in the .strtab"
+    fi
+  done
+  [ $ok = 1 ] && ! cmp -s "$W/long-v.elf" "$W/long--nasm.elf" && { ok=0; echo "FAIL long_names [$m]: not what nasm writes"; }
+  if [ $ok = 1 ]; then native=$((native+1)); mapped=$((mapped+1)); same=$((same+1)); else bad=$((bad+1)); fi
 done
 echo "flat: $native images from the built-in assembler ($mapped with the map), $same equal to nasm, $bad different; $tonasm left to nasm"
 [ "$bad" = 0 ] || rc=1

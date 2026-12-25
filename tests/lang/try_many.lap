@@ -1,0 +1,106 @@
+// More `?` in one statement than once had room (0.45.53): 64; each one past them was `too many '?' in
+// one statement` and `'?' needs a local Result`. Here: 80 in one statement, once with every call Ok and
+// once with an Err at the 70th, which returns it.
+
+enum Result<T, E> { Ok(T), Err(E) }
+
+fn g(x: i64, bad: i64) -> Result<i64, i64> {
+    if (x == bad) { return Result<i64, i64>::Err(x + 1000); }
+    return Result<i64, i64>::Ok(x);
+}
+
+fn h(bad: i64) -> Result<i64, i64> {
+    let s: i64 = g(0, bad)?
+        + g(1, bad)?
+        + g(2, bad)?
+        + g(3, bad)?
+        + g(4, bad)?
+        + g(5, bad)?
+        + g(6, bad)?
+        + g(7, bad)?
+        + g(8, bad)?
+        + g(9, bad)?
+        + g(10, bad)?
+        + g(11, bad)?
+        + g(12, bad)?
+        + g(13, bad)?
+        + g(14, bad)?
+        + g(15, bad)?
+        + g(16, bad)?
+        + g(17, bad)?
+        + g(18, bad)?
+        + g(19, bad)?
+        + g(20, bad)?
+        + g(21, bad)?
+        + g(22, bad)?
+        + g(23, bad)?
+        + g(24, bad)?
+        + g(25, bad)?
+        + g(26, bad)?
+        + g(27, bad)?
+        + g(28, bad)?
+        + g(29, bad)?
+        + g(30, bad)?
+        + g(31, bad)?
+        + g(32, bad)?
+        + g(33, bad)?
+        + g(34, bad)?
+        + g(35, bad)?
+        + g(36, bad)?
+        + g(37, bad)?
+        + g(38, bad)?
+        + g(39, bad)?
+        + g(40, bad)?
+        + g(41, bad)?
+        + g(42, bad)?
+        + g(43, bad)?
+        + g(44, bad)?
+        + g(45, bad)?
+        + g(46, bad)?
+        + g(47, bad)?
+        + g(48, bad)?
+        + g(49, bad)?
+        + g(50, bad)?
+        + g(51, bad)?
+        + g(52, bad)?
+        + g(53, bad)?
+        + g(54, bad)?
+        + g(55, bad)?
+        + g(56, bad)?
+        + g(57, bad)?
+        + g(58, bad)?
+        + g(59, bad)?
+        + g(60, bad)?
+        + g(61, bad)?
+        + g(62, bad)?
+        + g(63, bad)?
+        + g(64, bad)?
+        + g(65, bad)?
+        + g(66, bad)?
+        + g(67, bad)?
+        + g(68, bad)?
+        + g(69, bad)?
+        + g(70, bad)?
+        + g(71, bad)?
+        + g(72, bad)?
+        + g(73, bad)?
+        + g(74, bad)?
+        + g(75, bad)?
+        + g(76, bad)?
+        + g(77, bad)?
+        + g(78, bad)?
+        + g(79, bad)?;
+    return Result<i64, i64>::Ok(s);
+}
+
+fn show(r: Result<i64, i64>) -> i64 {
+    return match r { Ok(v) => v, Err(e) => 0 - e };
+}
+
+fn main() -> i64 {
+    print_int(show(h(0 - 1)));
+    println("");
+    print_int(show(h(70)));
+    println("");
+    return 0;
+}

@@ -1,0 +1,41 @@
+// One statement with 33 refused types, each written twice: one error for each type (0.45.53). Up to
+// 0.45.52 the refusals of a statement were noted up to 32, and the second *[i64; 33] was one more error.
+fn main() -> i64 {
+    let a: [i64; 4] = [1, 2, 3, 4];
+    let p: *u8 = &a as *u8;
+    let s: i64 = 0
+        + ((p as *[i64; 1]) as i64) + ((p as *[i64; 1]) as i64)
+        + ((p as *[i64; 2]) as i64) + ((p as *[i64; 2]) as i64)
+        + ((p as *[i64; 3]) as i64) + ((p as *[i64; 3]) as i64)
+        + ((p as *[i64; 4]) as i64) + ((p as *[i64; 4]) as i64)
+        + ((p as *[i64; 5]) as i64) + ((p as *[i64; 5]) as i64)
+        + ((p as *[i64; 6]) as i64) + ((p as *[i64; 6]) as i64)
+        + ((p as *[i64; 7]) as i64) + ((p as *[i64; 7]) as i64)
+        + ((p as *[i64; 8]) as i64) + ((p as *[i64; 8]) as i64)
+        + ((p as *[i64; 9]) as i64) + ((p as *[i64; 9]) as i64)
+        + ((p as *[i64; 10]) as i64) + ((p as *[i64; 10]) as i64)
+        + ((p as *[i64; 11]) as i64) + ((p as *[i64; 11]) as i64)
+        + ((p as *[i64; 12]) as i64) + ((p as *[i64; 12]) as i64)
+        + ((p as *[i64; 13]) as i64) + ((p as *[i64; 13]) as i64)
+        + ((p as *[i64; 14]) as i64) + ((p as *[i64; 14]) as i64)
+        + ((p as *[i64; 15]) as i64) + ((p as *[i64; 15]) as i64)
+        + ((p as *[i64; 16]) as i64) + ((p as *[i64; 16]) as i64)
+        + ((p as *[i64; 17]) as i64) + ((p as *[i64; 17]) as i64)
+        + ((p as *[i64; 18]) as i64) + ((p as *[i64; 18]) as i64)
+        + ((p as *[i64; 19]) as i64) + ((p as *[i64; 19]) as i64)
+        + ((p as *[i64; 20]) as i64) + ((p as *[i64; 20]) as i64)
+        + ((p as *[i64; 21]) as i64) + ((p as *[i64; 21]) as i64)
+        + ((p as *[i64; 22]) as i64) + ((p as *[i64; 22]) as i64)
+        + ((p as *[i64; 23]) as i64) + ((p as *[i64; 23]) as i64)
+        + ((p as *[i64; 24]) as i64) + ((p as *[i64; 24]) as i64)
+        + ((p as *[i64; 25]) as i64) + ((p as *[i64; 25]) as i64)
+        + ((p as *[i64; 26]) as i64) + ((p as *[i64; 26]) as i64)
+        + ((p as *[i64; 27]) as i64) + ((p as *[i64; 27]) as i64)
+        + ((p as *[i64; 28]) as i64) + ((p as *[i64; 28]) as i64)
+        + ((p as *[i64; 29]) as i64) + ((p as *[i64; 29]) as i64)
+        + ((p as *[i64; 30]) as i64) + ((p as *[i64; 30]) as i64)
+        + ((p as *[i64; 31]) as i64) + ((p as *[i64; 31]) as i64)
+        + ((p as *[i64; 32]) as i64) + ((p as *[i64; 32]) as i64)
+        + ((p as *[i64; 33]) as i64) + ((p as *[i64; 33]) as i64);
+    return 0;
+}

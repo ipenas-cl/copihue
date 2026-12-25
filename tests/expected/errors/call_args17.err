@@ -1,0 +1,4 @@
+tests/errors/call_args17.lap:8:12: error: function 'f' takes 16 arguments, not 17
+      8 |     return f(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+        |            ^
+1 error, compilation failed

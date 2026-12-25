@@ -1,0 +1,17 @@
+// A trait method of 17 parameters (Self and 16 more), its impl, and a call. The trait says it once
+// (0.45.53); up to 0.45.52 `too many parameters` stopped the parameter list and the next one was
+// `expected ')'`.
+trait Tr {
+    fn m(a: Self, p1: i64, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64, p8: i64, p9: i64, p10: i64, p11: i64, p12: i64, p13: i64, p14: i64, p15: i64, p16: i64) -> i64;
+}
+
+struct S { x: i64 }
+
+impl Tr for S {
+    fn m(a: Self, p1: i64, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64, p8: i64, p9: i64, p10: i64, p11: i64, p12: i64, p13: i64, p14: i64, p15: i64, p16: i64) -> i64 { return a.x + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 + p16; }
+}
+
+fn main() -> i64 {
+    let s = S { x: 1 };
+    return s.m(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+}

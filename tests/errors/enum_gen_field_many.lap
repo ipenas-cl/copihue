@@ -1,0 +1,40 @@
+// Seventeen copies of a generic enum that hold a struct, each named twice. A refused copy is noted so
+// the next use of it says nothing more (0.45.53); up to 0.45.52 only 16 were noted, and the second use
+// of the 17th was one more error.
+enum Option<T> { None, Some(T) }
+struct S0 { x: i64 }
+struct S1 { x: i64 }
+struct S2 { x: i64 }
+struct S3 { x: i64 }
+struct S4 { x: i64 }
+struct S5 { x: i64 }
+struct S6 { x: i64 }
+struct S7 { x: i64 }
+struct S8 { x: i64 }
+struct S9 { x: i64 }
+struct S10 { x: i64 }
+struct S11 { x: i64 }
+struct S12 { x: i64 }
+struct S13 { x: i64 }
+struct S14 { x: i64 }
+struct S15 { x: i64 }
+struct S16 { x: i64 }
+fn f0(x: Option<S0>, y: Option<S0>) -> i64 { return 0; }
+fn f1(x: Option<S1>, y: Option<S1>) -> i64 { return 0; }
+fn f2(x: Option<S2>, y: Option<S2>) -> i64 { return 0; }
+fn f3(x: Option<S3>, y: Option<S3>) -> i64 { return 0; }
+fn f4(x: Option<S4>, y: Option<S4>) -> i64 { return 0; }
+fn f5(x: Option<S5>, y: Option<S5>) -> i64 { return 0; }
+fn f6(x: Option<S6>, y: Option<S6>) -> i64 { return 0; }
+fn f7(x: Option<S7>, y: Option<S7>) -> i64 { return 0; }
+fn f8(x: Option<S8>, y: Option<S8>) -> i64 { return 0; }
+fn f9(x: Option<S9>, y: Option<S9>) -> i64 { return 0; }
+fn f10(x: Option<S10>, y: Option<S10>) -> i64 { return 0; }
+fn f11(x: Option<S11>, y: Option<S11>) -> i64 { return 0; }
+fn f12(x: Option<S12>, y: Option<S12>) -> i64 { return 0; }
+fn f13(x: Option<S13>, y: Option<S13>) -> i64 { return 0; }
+fn f14(x: Option<S14>, y: Option<S14>) -> i64 { return 0; }
+fn f15(x: Option<S15>, y: Option<S15>) -> i64 { return 0; }
+fn f16(x: Option<S16>, y: Option<S16>) -> i64 { return 0; }
+
+fn main() -> i64 { return 0; }

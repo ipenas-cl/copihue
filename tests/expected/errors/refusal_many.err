@@ -1,0 +1,100 @@
+tests/errors/refusal_many.lap:7:19: error: a pointer to an array (*[i64; 1]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+      7 |         + ((p as *[i64; 1]) as i64) + ((p as *[i64; 1]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:8:19: error: a pointer to an array (*[i64; 2]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+      8 |         + ((p as *[i64; 2]) as i64) + ((p as *[i64; 2]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:9:19: error: a pointer to an array (*[i64; 3]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+      9 |         + ((p as *[i64; 3]) as i64) + ((p as *[i64; 3]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:10:19: error: a pointer to an array (*[i64; 4]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     10 |         + ((p as *[i64; 4]) as i64) + ((p as *[i64; 4]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:11:19: error: a pointer to an array (*[i64; 5]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     11 |         + ((p as *[i64; 5]) as i64) + ((p as *[i64; 5]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:12:19: error: a pointer to an array (*[i64; 6]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     12 |         + ((p as *[i64; 6]) as i64) + ((p as *[i64; 6]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:13:19: error: a pointer to an array (*[i64; 7]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     13 |         + ((p as *[i64; 7]) as i64) + ((p as *[i64; 7]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:14:19: error: a pointer to an array (*[i64; 8]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     14 |         + ((p as *[i64; 8]) as i64) + ((p as *[i64; 8]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:15:19: error: a pointer to an array (*[i64; 9]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     15 |         + ((p as *[i64; 9]) as i64) + ((p as *[i64; 9]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:16:19: error: a pointer to an array (*[i64; 10]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     16 |         + ((p as *[i64; 10]) as i64) + ((p as *[i64; 10]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:17:19: error: a pointer to an array (*[i64; 11]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     17 |         + ((p as *[i64; 11]) as i64) + ((p as *[i64; 11]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:18:19: error: a pointer to an array (*[i64; 12]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     18 |         + ((p as *[i64; 12]) as i64) + ((p as *[i64; 12]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:19:19: error: a pointer to an array (*[i64; 13]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     19 |         + ((p as *[i64; 13]) as i64) + ((p as *[i64; 13]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:20:19: error: a pointer to an array (*[i64; 14]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     20 |         + ((p as *[i64; 14]) as i64) + ((p as *[i64; 14]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:21:19: error: a pointer to an array (*[i64; 15]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     21 |         + ((p as *[i64; 15]) as i64) + ((p as *[i64; 15]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:22:19: error: a pointer to an array (*[i64; 16]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     22 |         + ((p as *[i64; 16]) as i64) + ((p as *[i64; 16]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:23:19: error: a pointer to an array (*[i64; 17]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     23 |         + ((p as *[i64; 17]) as i64) + ((p as *[i64; 17]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:24:19: error: a pointer to an array (*[i64; 18]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     24 |         + ((p as *[i64; 18]) as i64) + ((p as *[i64; 18]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:25:19: error: a pointer to an array (*[i64; 19]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     25 |         + ((p as *[i64; 19]) as i64) + ((p as *[i64; 19]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:26:19: error: a pointer to an array (*[i64; 20]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     26 |         + ((p as *[i64; 20]) as i64) + ((p as *[i64; 20]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:27:19: error: a pointer to an array (*[i64; 21]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     27 |         + ((p as *[i64; 21]) as i64) + ((p as *[i64; 21]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:28:19: error: a pointer to an array (*[i64; 22]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     28 |         + ((p as *[i64; 22]) as i64) + ((p as *[i64; 22]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:29:19: error: a pointer to an array (*[i64; 23]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     29 |         + ((p as *[i64; 23]) as i64) + ((p as *[i64; 23]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:30:19: error: a pointer to an array (*[i64; 24]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     30 |         + ((p as *[i64; 24]) as i64) + ((p as *[i64; 24]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:31:19: error: a pointer to an array (*[i64; 25]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     31 |         + ((p as *[i64; 25]) as i64) + ((p as *[i64; 25]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:32:19: error: a pointer to an array (*[i64; 26]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     32 |         + ((p as *[i64; 26]) as i64) + ((p as *[i64; 26]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:33:19: error: a pointer to an array (*[i64; 27]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     33 |         + ((p as *[i64; 27]) as i64) + ((p as *[i64; 27]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:34:19: error: a pointer to an array (*[i64; 28]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     34 |         + ((p as *[i64; 28]) as i64) + ((p as *[i64; 28]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:35:19: error: a pointer to an array (*[i64; 29]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     35 |         + ((p as *[i64; 29]) as i64) + ((p as *[i64; 29]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:36:19: error: a pointer to an array (*[i64; 30]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     36 |         + ((p as *[i64; 30]) as i64) + ((p as *[i64; 30]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:37:19: error: a pointer to an array (*[i64; 31]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     37 |         + ((p as *[i64; 31]) as i64) + ((p as *[i64; 31]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:38:19: error: a pointer to an array (*[i64; 32]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     38 |         + ((p as *[i64; 32]) as i64) + ((p as *[i64; 32]) as i64)
+        |                   ^
+tests/errors/refusal_many.lap:39:19: error: a pointer to an array (*[i64; 33]) is not supported; use *i64, which points to the first element and indexes the others (p[i]), or a slice ([]i64) to keep the length
+     39 |         + ((p as *[i64; 33]) as i64) + ((p as *[i64; 33]) as i64);
+        |                   ^
+33 errors, compilation failed

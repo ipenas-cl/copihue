@@ -76,6 +76,7 @@ tests/lang/bump_alloc.lap
 tests/lang/call_args.lap
 tests/lang/const_global_eq.lap
 tests/lang/const_later.lap
+tests/lang/const_many.lap
 tests/lang/const_mod.lap
 tests/lang/const_sizeof_len.lap
 tests/lang/const.lap
@@ -195,6 +196,7 @@ tests/lang/ptr_unsigned_ops.lap
 tests/lang/queues.lap
 tests/lang/rdtsc.lap
 tests/lang/result.lap
+tests/lang/scope_deep.lap
 tests/lang/signed_division.lap
 tests/lang/signed_elem.lap
 tests/lang/size_bound.lap
@@ -244,6 +246,7 @@ tests/lang/trait.lap
 tests/lang/trait_many.lap
 tests/lang/trap_text_field.lap
 tests/lang/trap_text_local.lap
+tests/lang/try_many.lap
 tests/lang/tss.lap
 tests/lang/type_as.lap
 tests/lang/u64_literal_ops.lap

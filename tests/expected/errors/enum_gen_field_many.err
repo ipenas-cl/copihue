@@ -1,0 +1,52 @@
+tests/errors/enum_gen_field_many.lap:22:7: error: an enum field must be an integer or a pointer
+     22 | fn f0(x: Option<S0>, y: Option<S0>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:23:7: error: an enum field must be an integer or a pointer
+     23 | fn f1(x: Option<S1>, y: Option<S1>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:24:7: error: an enum field must be an integer or a pointer
+     24 | fn f2(x: Option<S2>, y: Option<S2>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:25:7: error: an enum field must be an integer or a pointer
+     25 | fn f3(x: Option<S3>, y: Option<S3>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:26:7: error: an enum field must be an integer or a pointer
+     26 | fn f4(x: Option<S4>, y: Option<S4>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:27:7: error: an enum field must be an integer or a pointer
+     27 | fn f5(x: Option<S5>, y: Option<S5>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:28:7: error: an enum field must be an integer or a pointer
+     28 | fn f6(x: Option<S6>, y: Option<S6>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:29:7: error: an enum field must be an integer or a pointer
+     29 | fn f7(x: Option<S7>, y: Option<S7>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:30:7: error: an enum field must be an integer or a pointer
+     30 | fn f8(x: Option<S8>, y: Option<S8>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:31:7: error: an enum field must be an integer or a pointer
+     31 | fn f9(x: Option<S9>, y: Option<S9>) -> i64 { return 0; }
+        |       ^
+tests/errors/enum_gen_field_many.lap:32:8: error: an enum field must be an integer or a pointer
+     32 | fn f10(x: Option<S10>, y: Option<S10>) -> i64 { return 0; }
+        |        ^
+tests/errors/enum_gen_field_many.lap:33:8: error: an enum field must be an integer or a pointer
+     33 | fn f11(x: Option<S11>, y: Option<S11>) -> i64 { return 0; }
+        |        ^
+tests/errors/enum_gen_field_many.lap:34:8: error: an enum field must be an integer or a pointer
+     34 | fn f12(x: Option<S12>, y: Option<S12>) -> i64 { return 0; }
+        |        ^
+tests/errors/enum_gen_field_many.lap:35:8: error: an enum field must be an integer or a pointer
+     35 | fn f13(x: Option<S13>, y: Option<S13>) -> i64 { return 0; }
+        |        ^
+tests/errors/enum_gen_field_many.lap:36:8: error: an enum field must be an integer or a pointer
+     36 | fn f14(x: Option<S14>, y: Option<S14>) -> i64 { return 0; }
+        |        ^
+tests/errors/enum_gen_field_many.lap:37:8: error: an enum field must be an integer or a pointer
+     37 | fn f15(x: Option<S15>, y: Option<S15>) -> i64 { return 0; }
+        |        ^
+tests/errors/enum_gen_field_many.lap:38:8: error: an enum field must be an integer or a pointer
+     38 | fn f16(x: Option<S16>, y: Option<S16>) -> i64 { return 0; }
+        |        ^
+17 errors, compilation failed

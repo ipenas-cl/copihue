@@ -21,7 +21,7 @@
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.52"
+#define LANG_VERSION  "0.45.53"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -731,14 +731,15 @@ typedef struct {
     int bad;              // its declaration's type was refused (AF_BAD): a use reports nothing more
 } Symbol;
 
-#define MAX_BLOCK_SCOPE 64
-
+/* The blocks open at once grow with the function (0.45.53; before, 64: a block past them did not open,
+ * and leaving it closed the one around it, so its names and those of the blocks around were gone). */
 typedef struct {
     Symbol* symbols;
     int count;
     int stack_size;
-    int scope_base[MAX_BLOCK_SCOPE];
+    int* scope_base;
     int scope_depth;
+    int scope_cap;
 } SymbolTable;
 
 // Global variable table
@@ -1786,7 +1787,11 @@ static void symtab_add_hw(SymbolTable* st, char* name, const char* hw, int bits,
 // inside, without giving those stack slots back: a later `let` of the same
 // name must not reuse the earlier slot, or a use would read the other one.
 static void symtab_enter(SymbolTable* st) {
-    if (!st || st->scope_depth >= MAX_BLOCK_SCOPE) return;
+    if (!st) return;
+    if (st->scope_depth == st->scope_cap) {
+        st->scope_cap = st->scope_cap ? st->scope_cap * 2 : 64;
+        st->scope_base = grow_or_die(st->scope_base, (size_t)st->scope_cap, sizeof *st->scope_base);
+    }
     st->scope_base[st->scope_depth++] = st->count;
 }
 
@@ -2311,10 +2316,11 @@ static int g_array_refused;
 // The type refusals of the declaration being read (a statement, an item, a field
 // of a struct): the same refused type written twice in it (`let p: *[i64; 3] =
 // &a as *[i64; 3];`) is one error, at the first (0.45.11). Two declarations
-// still give one each.
-#define MAX_REFUSALS 32
-static char* g_refusals[MAX_REFUSALS];
+// still give one each. They grow with the declaration (0.45.53; before, 32: the 33rd refused type of a
+// statement written twice was two errors).
+static char** g_refusals = NULL;
 static int g_nrefusals = 0;
+static int g_refusals_cap = 0;
 static int g_refusal_base = 0;
 
 static int refusal_scope(void) {
@@ -2336,7 +2342,11 @@ static void diag_refusal(int line, int col, const char* fmt, ...) {
     va_end(ap);
     for (int i = g_refusal_base; i < g_nrefusals; i++)
         if (!strcmp(g_refusals[i], msg)) return;
-    if (g_nrefusals < MAX_REFUSALS) g_refusals[g_nrefusals++] = strdup(msg);
+    if (g_nrefusals == g_refusals_cap) {
+        g_refusals_cap = g_refusals_cap ? g_refusals_cap * 2 : 32;
+        g_refusals = grow_or_die(g_refusals, (size_t)g_refusals_cap, sizeof *g_refusals);
+    }
+    g_refusals[g_nrefusals++] = strdup(msg);
     diag_error(line, col, "%s", msg);
 }
 
@@ -2490,7 +2500,9 @@ static void take_qual(Parser* p, Tok* name, char** qual) {
 // before the file is parsed, and const_fold computes its value the first time
 // it is needed (CONST_LATER until then). A function-level one is declared
 // before use and lasts to the end of its block.
-#define MAX_CONSTS 1024
+// The constants grow with the program (0.45.53; before, 1024, and each one past them was one more `too
+// many constants` and each use of it one more `use of undeclared variable`). Each one has its own memory,
+// so a ConstDef* stays good while more are added; the end of a block leaves its entries to be reused.
 typedef enum { CONST_LATER, CONST_FOLDING, CONST_OK, CONST_BAD } ConstState;
 typedef struct {
     char* key;            // source name (local) or link name (file level)
@@ -2510,8 +2522,9 @@ typedef struct {
     const char* file;     // file level: where it is, for the messages of its value
     const char* text;
 } ConstDef;
-static ConstDef g_consts[MAX_CONSTS];
+static ConstDef** g_consts = NULL;
 static int g_nconsts = 0;
+static int g_consts_cap = 0;
 static AstNode* parse_const_decl(Parser* p, int local);
 
 // What a constant expression is working out, innermost last: a file-level
@@ -2537,24 +2550,27 @@ static ConstDef* const_find(const char* name, int qualified) {
     if (!name) return NULL;
     if (!qualified && g_nfold == 0) {
         for (int i = g_nconsts - 1; i >= 0; i--)
-            if (g_consts[i].local && !strcmp(g_consts[i].key, name))
-                return g_consts[i].hides ? NULL : &g_consts[i];
+            if (g_consts[i]->local && !strcmp(g_consts[i]->key, name))
+                return g_consts[i]->hides ? NULL : g_consts[i];
     }
     {
         const char* key = qualified ? name : link_sym(g_file_mod, name);
         for (int i = 0; i < g_nconsts; i++)
-            if (!g_consts[i].local && !strcmp(g_consts[i].key, key)) return &g_consts[i];
+            if (!g_consts[i]->local && !strcmp(g_consts[i]->key, key)) return g_consts[i];
     }
     return NULL;
 }
 
 static ConstDef* const_add(const char* key, const char* name, Tok at) {
     ConstDef* cd;
-    if (g_nconsts >= MAX_CONSTS) {
-        diag_error(at.line, at.col, "too many constants (maximum %d)", MAX_CONSTS);
-        return NULL;
+    if (g_nconsts == g_consts_cap) {
+        int i = g_consts_cap;
+        g_consts_cap = g_consts_cap ? g_consts_cap * 2 : 256;
+        g_consts = grow_or_die(g_consts, (size_t)g_consts_cap, sizeof *g_consts);
+        for (; i < g_consts_cap; i++) g_consts[i] = NULL;
     }
-    cd = &g_consts[g_nconsts++];
+    if (!g_consts[g_nconsts]) g_consts[g_nconsts] = grow_or_die(NULL, 1, sizeof(ConstDef));
+    cd = g_consts[g_nconsts++];
     memset(cd, 0, sizeof *cd);
     cd->key = strdup(key);
     cd->name = strdup(name);
@@ -3332,7 +3348,7 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
 static void const_settle(void) {
     g_types_done = 1;
     for (int i = 0; i < g_nconsts; i++)
-        if (!g_consts[i].local) const_fold(&g_consts[i]);
+        if (!g_consts[i]->local) const_fold(g_consts[i]);
 }
 
 #define MAX_TPARAMS 8
@@ -6807,6 +6823,7 @@ static void parse_module_decl(Parser* p) {
  * The traits, the methods of a trait and the impls grow with the program (0.45.52; before, 32
  * traits, 8 methods and 128 entries of impls, where an impl and each of its methods is one: 64
  * impls of one method, and each impl past them was one more `too many impls`). */
+// A method takes as many parameters as a function: past them, one error at the trait (0.45.53).
 #define MAX_METH_PARAMS 16
 
 typedef struct {
@@ -6866,6 +6883,15 @@ static int trait_index(const char* name) {
     for (i = 0; i < g_ntraits; i++)
         if (g_traits[i].name && !strcmp(g_traits[i].name, name)) return i;
     return -1;
+}
+
+// fn is the method of an impl. Its parameters are checked against the trait method: past MAX_METH_PARAMS
+// the trait says it, another count does not match the trait; the function does not say it again (0.45.53).
+static int impl_fn(AstNode* fn) {
+    int i;
+    for (i = 0; fn && i < g_nimpls; i++)
+        if (g_impls[i].fn == fn && g_impls[i].method) return 1;
+    return 0;
 }
 
 // The traits and the `impl Trait for Type` blocks of every file of the program,
@@ -7022,10 +7048,6 @@ static void parse_trait_method(Parser* p, TraitDef* tr) {
             diag_error(got.line, got.col, "expected ':' after a parameter name");
             break;
         }
-        if (m->nparams >= MAX_METH_PARAMS) {
-            diag_error(pn.line, pn.col, "too many parameters");
-            break;
-        }
         spec = parse_type(p);
         mang = mangle_spec(spec);
         free(spec.base_type);
@@ -7034,6 +7056,9 @@ static void parse_trait_method(Parser* p, TraitDef* tr) {
         if (!check_tok(p, T_RPAREN)) expect(p, T_COMMA);
     }
     expect(p, T_RPAREN);
+    if (m->nparams > MAX_METH_PARAMS)
+        diag_error(name.line, name.col, "method '%s' has %d parameters; the maximum is %d", m->name,
+                   m->nparams, MAX_METH_PARAMS);
     if (match_tok(p, T_ARROW)) {
         Tok at = peek_tok(p);
         TypeSpec spec = parse_type(p);
@@ -10564,8 +10589,11 @@ static int g_pending_cap = 0;
 static int g_made_struct = 0;
 static int g_made_enum = 0;
 static int g_made_fn = 0;
-static char* g_enum_bad[16];
+/* The generic enum copies already refused, so the next use of one says nothing more. They grow with
+ * the program (0.45.53; before, 16, and each use of a 17th refused copy was one more error). */
+static char** g_enum_bad = NULL;
 static int g_nenum_bad = 0;
+static int g_enum_bad_cap = 0;
 static int g_mono_capped = 0;
 static char* g_ens_name[MAX_ENS];
 static const char* g_ens_mod[MAX_ENS];
@@ -11156,7 +11184,11 @@ static int enum_bad_seen(const char* src) {
 }
 
 static void enum_bad_note(const char* src) {
-    if (!src || enum_bad_seen(src) || g_nenum_bad >= 16) return;
+    if (!src || enum_bad_seen(src)) return;
+    if (g_nenum_bad == g_enum_bad_cap) {
+        g_enum_bad_cap = g_enum_bad_cap ? g_enum_bad_cap * 2 : 16;
+        g_enum_bad = grow_or_die(g_enum_bad, (size_t)g_enum_bad_cap, sizeof *g_enum_bad);
+    }
     g_enum_bad[g_nenum_bad++] = strdup(src);
 }
 
@@ -12725,7 +12757,11 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
     const char* regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
     int argc = n->child_count;
     if (argc > 16) {
-        diag_error(n->line, n->col, "call has %d arguments; the maximum is 16", argc);
+        // A direct call is checked against its function below: one of as many parameters said it at its
+        // definition, another count is `takes N arguments` (0.45.53; before, both and this one).
+        AstNode* fn = indirect ? NULL : find_func(cg, n->name);
+        if (indirect || (fn && (fn->flags & (AF_SYSCALL | AF_INTERRUPT))))
+            diag_error(n->line, n->col, "call has %d arguments; the maximum is 16", argc);
         argc = 16;
     }
     if (!indirect) {
@@ -12742,10 +12778,10 @@ static void gen_user_call(Codegen* cg, AstNode* n, int indirect) {
             int want = fn->child_count - 1;
             if (fn->flags & (AF_SYSCALL | AF_INTERRUPT)) {
                 if (!(n->flags & AF_BAD)) refuse_entry_call(n, fn);   // else let (a, b) said it
-            } else if (argc != want) {
+            } else if (n->child_count != want) {
                 diag_error(n->line, n->col, "function '%s' takes %d argument%s, not %d",
-                           n->name, want, want == 1 ? "" : "s", argc);
-            } else {
+                           n->name, want, want == 1 ? "" : "s", n->child_count);
+            } else if (argc == want) {
                 check_user_args(cg, n, fn);
             }
             if (fn && (fn->flags & AF_OWN) && g_stmt_expr == n)
@@ -26358,38 +26394,44 @@ static AstNode* try_match(AstNode* op, int line, int col) {
     return m;
 }
 
-static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow);
+/* The lets a statement's `?` lift in front of it. They grow with the statement (0.45.53; before, 64:
+ * each `?` past them was `too many '?' in one statement` and `'?' needs a local Result`). */
+typedef struct {
+    AstNode** v;
+    int n, cap;
+} TryLifts;
+
+static AstNode* lower_node(AstNode* n, TryLifts* lifts, int allow);
 static void lower_arm_body_expr(AstNode* parent, int idx);
 
-static void try_push(AstNode* at, AstNode** lifts, int* nl, AstNode* let) {
-    if (!lifts || !nl) return;
-    if (*nl >= 64) {
-        diag_error(at ? at->line : 0, at ? at->col : 0, "too many '?' in one statement");
-        return;
+static void try_push(TryLifts* lifts, AstNode* let) {
+    if (!lifts) return;
+    if (lifts->n == lifts->cap) {
+        lifts->cap = lifts->cap ? lifts->cap * 2 : 16;
+        lifts->v = grow_or_die(lifts->v, (size_t)lifts->cap, sizeof *lifts->v);
     }
-    lifts[(*nl)++] = let;
+    lifts->v[lifts->n++] = let;
 }
 
 static void lower_block(AstNode* b) {
     int i;
     if (!b || b->type != AST_BLOCK) return;
     for (i = 0; i < b->child_count; ) {
-        AstNode* lifts[64];
-        int nl = 0;
+        TryLifts lifts = {NULL, 0, 0};
         int k;
-        b->children[i] = lower_node(b->children[i], lifts, &nl, 1);
-        for (k = 0; k < nl; k++) {
-            ast_insert(b, i, lifts[k]);
+        b->children[i] = lower_node(b->children[i], &lifts, 1);
+        for (k = 0; k < lifts.n; k++) {
+            ast_insert(b, i, lifts.v[k]);
             i++;
         }
+        free(lifts.v);
         i++;
     }
 }
 
 static void lower_arm_body(AstNode* arm) {
     AstNode* body;
-    AstNode* lifts[64];
-    int nl = 0;
+    TryLifts lifts = {NULL, 0, 0};
     int k;
     if (!arm || arm->child_count <= arm->array_size) return;
     body = arm->children[arm->child_count - 1];
@@ -26397,19 +26439,20 @@ static void lower_arm_body(AstNode* arm) {
         lower_block(body);
         return;
     }
-    body = lower_node(body, lifts, &nl, 1);
-    if (nl > 0) {
+    body = lower_node(body, &lifts, 1);
+    if (lifts.n > 0) {
         AstNode* blk = ast_new(AST_BLOCK);
         blk->line = body ? body->line : arm->line;
         blk->col = body ? body->col : arm->col;
-        for (k = 0; k < nl; k++) ast_add(blk, lifts[k]);
+        for (k = 0; k < lifts.n; k++) ast_add(blk, lifts.v[k]);
         ast_add(blk, body);
         body = blk;
     }
+    free(lifts.v);
     arm->children[arm->child_count - 1] = body;
 }
 
-static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
+static AstNode* lower_node(AstNode* n, TryLifts* lifts, int allow) {
     int i;
     if (!n) return n;
     if (n->type == AST_BLOCK) {
@@ -26418,18 +26461,18 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
     }
     if (n->type == AST_WHILE) {
         if (n->child_count > 0)
-            n->children[0] = lower_node(n->children[0], NULL, NULL, 0);
+            n->children[0] = lower_node(n->children[0], NULL, 0);
         for (i = 1; i < n->child_count; i++) {
             if (n->children[i] && n->children[i]->type == AST_BLOCK)
                 lower_block(n->children[i]);
             else
-                n->children[i] = lower_node(n->children[i], NULL, NULL, 0);
+                n->children[i] = lower_node(n->children[i], NULL, 0);
         }
         return n;
     }
     if (n->type == AST_IF) {
         if (n->child_count > 0)
-            n->children[0] = lower_node(n->children[0], lifts, nl, allow);
+            n->children[0] = lower_node(n->children[0], lifts, allow);
         for (i = 1; i < n->child_count; i++) {
             if (n->children[i] && n->children[i]->type == AST_BLOCK)
                 lower_block(n->children[i]);
@@ -26440,7 +26483,7 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
     }
     if (n->type == AST_MATCH) {
         if (n->child_count > 0)
-            n->children[0] = lower_node(n->children[0], lifts, nl, allow);
+            n->children[0] = lower_node(n->children[0], lifts, allow);
         for (i = 1; i < n->child_count; i++)
             if (n->children[i] && n->children[i]->type == AST_MATCH_ARM)
                 lower_arm_body(n->children[i]);
@@ -26448,7 +26491,7 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
     }
     if (n->type == AST_TRY) {
         AstNode* op = n->child_count > 0 ? n->children[0] : NULL;
-        op = lower_node(op, lifts, nl, allow);
+        op = lower_node(op, lifts, allow);
         if (g_try_bad[0]) {
             diag_error(n->line, n->col, "%s", g_try_bad);
             return try_num(n->line, n->col);
@@ -26466,32 +26509,32 @@ static AstNode* lower_node(AstNode* n, AstNode** lifts, int* nl, int allow) {
             let->line = n->line;
             let->col = n->col;
             ast_add(let, op);
-            try_push(n, lifts, nl, let);
+            try_push(lifts, let);
             op = try_ident(buf, n->line, n->col);
         }
         return try_match(op, n->line, n->col);
     }
     if (n->type == AST_FUNCTION) return n;
     for (i = 0; i < n->child_count; i++)
-        n->children[i] = lower_node(n->children[i], lifts, nl, allow);
+        n->children[i] = lower_node(n->children[i], lifts, allow);
     return n;
 }
 
 static void lower_arm_body_expr(AstNode* parent, int idx) {
     AstNode* body;
-    AstNode* lifts[64];
-    int nl = 0;
+    TryLifts lifts = {NULL, 0, 0};
     int k;
     body = parent->children[idx];
-    body = lower_node(body, lifts, &nl, 1);
-    if (nl > 0) {
+    body = lower_node(body, &lifts, 1);
+    if (lifts.n > 0) {
         AstNode* blk = ast_new(AST_BLOCK);
         blk->line = body ? body->line : parent->line;
         blk->col = body ? body->col : parent->col;
-        for (k = 0; k < nl; k++) ast_add(blk, lifts[k]);
+        for (k = 0; k < lifts.n; k++) ast_add(blk, lifts.v[k]);
         ast_add(blk, body);
         body = blk;
     }
+    free(lifts.v);
     parent->children[idx] = body;
 }
 
@@ -30547,7 +30590,7 @@ void gen_func(Codegen* cg, AstNode* n) {
                    "only a syscall function returns two values (in rax and rdx, to let (a, b) = syscall2(...)); "
                    "'%s' can return a struct", n->name);
     }
-    if (!is_int && !is_sys && param_count > 16) {
+    if (!is_int && !is_sys && param_count > 16 && !impl_fn(n)) {
         diag_error(n->line, n->col, "function '%s' has %d parameters; the maximum is 16",
                    n->name, param_count);
     }
@@ -30781,10 +30824,11 @@ void gen_func(Codegen* cg, AstNode* n) {
                 if (g_tail_acc && i < 16 && cg->symtab->count > before)
                     g_tail_param_idx[i] = cg->symtab->count - 1;
             }
-            for (int i = nreg_max; i < param_count && i < 16; i++) {
+            // Past 16 (an error above) still bound, so the body names them without more errors.
+            for (int i = nreg_max; i < param_count; i++) {
                 int before = cg->symtab->count;
                 bind_param(cg, n->children[i], NULL, 16 + (i - nreg_max) * 8, 1);
-                if (g_tail_acc && cg->symtab->count > before)
+                if (g_tail_acc && i < 16 && cg->symtab->count > before)
                     g_tail_param_idx[i] = cg->symtab->count - 1;
             }
         }
