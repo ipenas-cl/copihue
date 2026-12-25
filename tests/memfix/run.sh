@@ -216,6 +216,9 @@
 #    tests/memfix/kernel_msr_bit63.lap (0.45.46, with and without --checked) writes upper-half addresses
 #    to IA32_KERNEL_GS_BASE and IA32_FS_BASE and compares, divides and shifts rdmsr() of them: a u64 in
 #    64-bit code (finding 176). 0.45.45 took it for an i64, signed from 2^63.
+#    tests/memfix/kernel_cr_bit63.lap (0.45.47, with and without --checked) writes an upper-half address
+#    to CR2 and compares, divides and shifts read_cr2(): read_cr0() to read_cr4() are u64 in 64-bit code
+#    (finding 179). 0.45.46 took them for i64, signed from 2^63.
 #    tests/memfix/kernel_axe2_load.lap (0.45.28, with and without --checked) is an AXE2 loader: QEMU
 #    puts the --axe2 file of tests/axe2/nodata.lap or bss_only.lap at 0x100000 (-device loader); the
 #    kernel checks the header as a loader does (the text in whole pages, at least the text in the
@@ -510,7 +513,9 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v perl >/dev/null 2
               "kernel_lit_ops_bits32.lap -O0" "kernel_lit_ops_bits32.lap -O2" \
               "kernel_lit_ops_bits32.lap -O0 --checked" "kernel_lit_ops_bits32.lap -O2 --checked" \
               "kernel_msr_bit63.lap -O0" "kernel_msr_bit63.lap -O2" \
-              "kernel_msr_bit63.lap -O0 --checked" "kernel_msr_bit63.lap -O2 --checked"; do
+              "kernel_msr_bit63.lap -O0 --checked" "kernel_msr_bit63.lap -O2 --checked" \
+              "kernel_cr_bit63.lap -O0" "kernel_cr_bit63.lap -O2" \
+              "kernel_cr_bit63.lap -O0 --checked" "kernel_cr_bit63.lap -O2 --checked"; do
       K=tests/memfix/${kb%% *}; build=${kb#* }
       # shellcheck disable=SC2086
       if ! ( cd "$WORK" && "$CC" $build --flat 0x8000 -o kern.bin "$ROOT/$K" 2>err.txt ); then

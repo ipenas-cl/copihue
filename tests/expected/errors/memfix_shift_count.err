@@ -4,7 +4,7 @@ tests/errors/memfix_shift_count.lap:5:18: error: shift count 64 is outside 0..63
 tests/errors/memfix_shift_count.lap:15:23: error: shift count 64 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 0; write a count from 0 to 63
      15 |     let a: i64 = 1 << 64;
         |                       ^
-tests/errors/memfix_shift_count.lap:16:25: error: shift count 66 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 2; write a count from 0 to 63
+tests/errors/memfix_shift_count.lap:16:25: error: shift count K = 66 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 2; write a count from 0 to 63
      16 |     let b: i64 = -16 >> K;
         |                         ^
 tests/errors/memfix_shift_count.lap:17:23: error: shift count -1 is outside 0..63: the shift instruction takes only the low 6 bits of its count, so it would shift by 63; write a count from 0 to 63

@@ -13,13 +13,14 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <math.h>
 #include <dirent.h>
 #include <unistd.h>
 
 // ==== NAMING (single place to change when the language is renamed) ====
 #define LANG_NAME     "Copihue"
-#define LANG_VERSION  "0.45.46"
+#define LANG_VERSION  "0.45.47"
 #define COMPILER_BIN  "copihue"
 #define SRC_EXT       ".lap"   /* Lapageria rosea, the copihue */
 #define OLD_SRC_EXT   ".cph"   /* v0.18.x extension, still accepted with a warning */
@@ -93,11 +94,25 @@ static void print_source_line(FILE* out, int line, int col) {
     fprintf(out, "^\n");
 }
 
-#define MAX_LOADED 64
+// realloc that ends the compilation with a message when there is no memory,
+// for the tables that grow with the program (0.45.47).
+static void* grow_or_die(void* p, size_t n, size_t size) {
+    void* q = n > SIZE_MAX / size ? NULL : realloc(p, n * size);
+    if (!q) {
+        fprintf(stderr, COMPILER_BIN ": error: out of memory\n");
+        exit(1);
+    }
+    return q;
+}
+
+// The source files of the compilation, in the order they are loaded, and the
+// files whose import is being parsed. Both grow with the program: before
+// 0.45.47 they held 64 files ("too many source files (maximum 64)"). A file
+// is its name pointer, which stays where it is when the tables grow.
 typedef struct { char* name; char* text; const char* mod; } LoadedSrc;
-static LoadedSrc g_loaded[MAX_LOADED];
-static int g_nloaded = 0;
-static char* g_import_stack[MAX_LOADED];
+static LoadedSrc* g_loaded = NULL;
+static int g_nloaded = 0, g_loaded_cap = 0;
+static char** g_import_stack = NULL;
 static int g_import_depth = 0;
 
 // The file currently being parsed. NULL is the flat namespace (pre-0.33).
@@ -109,14 +124,17 @@ static const char* g_cur_mod = NULL;
 // Set while generating one monomorphized copy. Operation errors name this.
 static const char* g_inst_disp = NULL;
 
-#define MAX_MODULES 64
+// The modules declared so far, one at most per file (before 0.45.47, 64:
+// "too many modules").
 typedef struct { char* name; const char* file; int line, col; } ModInfo;
-static ModInfo g_mods[MAX_MODULES];
-static int g_nmods = 0;
+static ModInfo* g_mods = NULL;
+static int g_nmods = 0, g_mods_cap = 0;
 // The module of each file of the program, from decl_prescan, before the file is
 // parsed: in a message, its item's link name mod__item is mod::item (0.45.13).
-static const char* g_mod_names[MAX_LOADED];
-static int g_nmod_names = 0;
+// Before 0.45.47 a module after the 64th was left out, and its names were
+// shown as mod__item.
+static const char** g_mod_names = NULL;
+static int g_nmod_names = 0, g_mod_names_cap = 0;
 
 // The length of the module name that link name p[0..len) starts with
 // (mod__item, a non-empty item), or 0.
@@ -131,9 +149,10 @@ static int link_mod_len(const char* p, int len) {
     return best;
 }
 
-#define MAX_LINK_SYMS 1024
-static char* g_link_syms[MAX_LINK_SYMS];
-static int g_nlink_syms = 0;
+// The link names mod__item made so far. Before 0.45.47 there were 1024, and
+// an item of a module after them was linked by its bare name.
+static char** g_link_syms = NULL;
+static int g_nlink_syms = 0, g_link_syms_cap = 0;
 
 static int same_mod(const char* a, const char* b) {
     if (!a && !b) return 1;
@@ -164,17 +183,30 @@ static int module_known(const char* name) {
 }
 
 // NASM spelling. Flat items keep their source name. A module item is mod__item.
-// The two compiler quads are never renamed.
+// The two compiler quads are never renamed. Before 0.45.47 the name was cut
+// at 191 bytes, so two long items of a module could get the same one.
 static const char* link_sym(const char* mod, const char* name) {
-    char buf[192];
+    size_t nm, nn;
+    char* buf;
     if (!name) return NULL;
     if (!mod || !strcmp(name, "__syscall_rsp") || !strcmp(name, "__syscall_user_rsp"))
         return name;
-    snprintf(buf, sizeof buf, "%s__%s", mod, name);
+    nm = strlen(mod);
+    nn = strlen(name);
+    buf = grow_or_die(NULL, nm + nn + 3, 1);
+    memcpy(buf, mod, nm);
+    memcpy(buf + nm, "__", 2);
+    memcpy(buf + nm + 2, name, nn + 1);
     for (int i = 0; i < g_nlink_syms; i++)
-        if (!strcmp(g_link_syms[i], buf)) return g_link_syms[i];
-    if (g_nlink_syms >= MAX_LINK_SYMS) return name;
-    return g_link_syms[g_nlink_syms++] = strdup(buf);
+        if (!strcmp(g_link_syms[i], buf)) {
+            free(buf);
+            return g_link_syms[i];
+        }
+    if (g_nlink_syms == g_link_syms_cap) {
+        g_link_syms_cap = g_link_syms_cap ? g_link_syms_cap * 2 : 1024;
+        g_link_syms = grow_or_die(g_link_syms, (size_t)g_link_syms_cap, sizeof *g_link_syms);
+    }
+    return g_link_syms[g_nlink_syms++] = buf;
 }
 
 // A register name as nasm 3.02 reads it (lowercase): the legacy names, the
@@ -588,6 +620,7 @@ typedef struct AstNode {
     unsigned long long keeps_read[FRAME_READS];  // [FrameRead] bit i, it may keep what it reads through parameter i (0.45.23)
     unsigned long long (*stores_read)[FRAME_READS];  // [i][FrameRead] bit j, it stores through i what it reads through j (0.45.23)
     struct AstNode* folded_from; // AF_FOLDED: the expression the parser folded into this number (for messages)
+    const char* const_name;      // a use of a const: the number of its value, and its name as written (messages)
 } AstNode;
 
 // Line and column of a store statement's first token, else of the node.
@@ -2593,9 +2626,10 @@ static int tok_word(Tok t, const char* s) {
     return t.t == T_IDENT && t.len == n && !memcmp(t.s, s, n);
 }
 
-// The tokens of each file of g_loaded (same index), and whether it is parsed.
+// The tokens of each file of g_loaded (same index, same capacity), and whether
+// it is parsed.
 typedef struct { Tok* toks; int count; int parsed; } LoadedToks;
-static LoadedToks g_loaded_toks[MAX_LOADED];
+static LoadedToks* g_loaded_toks = NULL;
 
 // What a name is in the tokens of a file, for the message of a constant
 // expression that uses it: its first declaration, or its first one of kind
@@ -3236,6 +3270,8 @@ static AstNode* const_use(ConstDef* cd, Tok t) {
     if (cd->val < 0 && const_unsigned(cd->expr)) n->flags |= AF_WIDE_LIT;
     // A message writes the value as the definition did: in hex if a literal of it is (0.45.46, finding 175).
     if (expr_has_hex(cd->expr)) n->flags |= AF_HEX_LIT;
+    // and names the const as the source does, K or cfg::SIZE (0.45.47).
+    n->const_name = strndup(t.s, (size_t)t.len);
     return n;
 }
 
@@ -4436,6 +4472,9 @@ AstNode* parse_additive(Parser* p) {
 // takes only the low bits of its count (6 in 64-bit code, 5 in bits 16/32): 1 << 64 was 1 at run
 // time, while a const folded it to 0, with no message. A count that is not constant is taken the
 // same way, as REFERENCE says.
+static AstNode* as_written(AstNode* e);
+static char* expr_text(AstNode* e, int to_i64);
+
 static void refuse_shift_count(AstNode* n, int max) {
     long long k;
     AstNode* stop;
@@ -4444,10 +4483,32 @@ static void refuse_shift_count(AstNode* n, int max) {
     stop = n->children[1];
     if (const_eval(n->children[1], &k, &stop) != 1 || (k >= 0 && k <= max)) return;
     if (max < 63 && (k < 0 || k > 63)) return;  // parse_shift reported it
-    stop = expr_start(n->children[1]);
-    diag_error(stop->line, stop->col, "shift count %lld is outside 0..%d: the shift instruction takes only the "
-               "low %d bits of its count, so it would shift by %lld; write a count from 0 to %d", k, max,
-               max == 63 ? 6 : 5, k & max, max);
+    // At the start of the count as written, at -O2 too (0.45.47; before, the operator of a folded one).
+    stop = expr_start(as_written(n->children[1]));
+    {
+        // The count as the source writes it (0.45.47; before, always in decimal): a literal as written, a
+        // const by its name and an operation of literals as written, each with its value.
+        AstNode* w = as_written(n->children[1]);
+        char val[40];
+        char* text = NULL;
+        unsigned long long mag = k < 0 ? 0ULL - (unsigned long long)k : (unsigned long long)k;
+        if (expr_has_hex(w)) snprintf(val, sizeof val, "%s0x%llX", k < 0 ? "-" : "", mag);
+        else snprintf(val, sizeof val, "%lld", k);
+        if (w && w->type == AST_NUMBER && w->const_name) {
+            text = grow_or_die(NULL, strlen(w->const_name) + strlen(val) + 4, 1);
+            sprintf(text, "%s = %s", w->const_name, val);
+        } else if (w && (w->type == AST_BINOP ||
+                         (w->type == AST_UNARY && w->child_count == 1 && w->children[0]->type != AST_NUMBER))) {
+            char* e = expr_text(w, 0);
+            text = grow_or_die(NULL, strlen(e) + strlen(val) + 4, 1);
+            sprintf(text, "%s = %s", e, val);
+            free(e);
+        }
+        diag_error(stop->line, stop->col, "shift count %s is outside 0..%d: the shift instruction takes only the "
+                   "low %d bits of its count, so it would shift by %lld; write a count from 0 to %d",
+                   text ? text : val, max, max == 63 ? 6 : 5, k & max, max);
+        free(text);
+    }
 }
 
 static AstNode* as_written(AstNode* e);
@@ -6362,9 +6423,9 @@ static void declare_module(const char* name, int line, int col) {
             return;
         }
     }
-    if (g_nmods >= MAX_MODULES) {
-        diag_error(line, col, "too many modules");
-        return;
+    if (g_nmods == g_mods_cap) {
+        g_mods_cap = g_mods_cap ? g_mods_cap * 2 : 64;
+        g_mods = grow_or_die(g_mods, (size_t)g_mods_cap, sizeof *g_mods);
     }
     g_mods[g_nmods].name = strdup(name);
     g_mods[g_nmods].file = g_src_file;
@@ -6469,12 +6530,21 @@ static int load_source(const char* path, int from_import, int line, int col) {
     size_t got = fread(src, 1, (size_t)sz, f);
     src[got] = '\0';
     fclose(f);
-    if (g_nloaded >= MAX_LOADED) {
-        diag_error(line, col, "too many source files (maximum %d)", MAX_LOADED);
+    if (g_nloaded == INT_MAX) {
+        diag_error(line, col, "too many source files");
         free(src);
         return -1;
     }
+    if (g_nloaded == g_loaded_cap) {
+        // The import stack holds distinct files (a cycle is refused), so it
+        // never needs more than the loaded files.
+        g_loaded_cap = g_loaded_cap ? (g_loaded_cap > INT_MAX / 2 ? INT_MAX : g_loaded_cap * 2) : 64;
+        g_loaded = grow_or_die(g_loaded, (size_t)g_loaded_cap, sizeof *g_loaded);
+        g_loaded_toks = grow_or_die(g_loaded_toks, (size_t)g_loaded_cap, sizeof *g_loaded_toks);
+        g_import_stack = grow_or_die(g_import_stack, (size_t)g_loaded_cap, sizeof *g_import_stack);
+    }
     i = g_nloaded++;
+    memset(&g_loaded_toks[i], 0, sizeof g_loaded_toks[i]);
     g_loaded[i].name = strdup(path);
     g_loaded[i].text = src;
     g_loaded[i].mod = NULL;
@@ -7209,7 +7279,11 @@ static void decl_prescan(Tok* toks, int count, const char* file, const char* tex
     int depth = 0, section_next = 0, in_section = 0;
     if (peek_word(&p, "module") && peek_tok_at(&p, 1, T_IDENT) && peek_tok_at(&p, 2, T_SEMI)) {
         mod = strndup(toks[1].s, toks[1].len);
-        if (g_nmod_names < MAX_LOADED) g_mod_names[g_nmod_names++] = mod;
+        if (g_nmod_names == g_mod_names_cap) {
+            g_mod_names_cap = g_mod_names_cap ? g_mod_names_cap * 2 : 64;
+            g_mod_names = grow_or_die(g_mod_names, (size_t)g_mod_names_cap, sizeof *g_mod_names);
+        }
+        g_mod_names[g_nmod_names++] = mod;
     }
     for (; p.pos < count; p.pos++) {
         Tok t = toks[p.pos];
@@ -8205,7 +8279,11 @@ static const struct { const char* name; BuiltinRet ret; } g_builtins[] = {
     // An MSR is 64 bits of unsigned data, as the counter is (0.45.46, finding 176; before, an i64 in 64-bit
     // code, so with bit 63 set `rdmsr(m) > 5` was false and `>> 60` was -1). In bits 16/32 a u32 (168).
     { "rdmsr", BR_U64 }, { "wrmsr", BR_I64 }, { "ltr", BR_I64 },
-    { "read_cr0", BR_I64 }, { "read_cr2", BR_I64 }, { "read_cr3", BR_I64 }, { "read_cr4", BR_I64 },
+    // A control register is 64 bits of unsigned data too (0.45.47, finding 179): CR2 holds the address of
+    // a page fault, which in the upper half has bit 63 set. Before, an i64 in 64-bit code, so with CR2 =
+    // 0xFFFF800000001234 `read_cr2() > 5` was false and `read_cr2() >> 12` and `/ 4096` were negative.
+    // In bits 16/32 a u32 (168).
+    { "read_cr0", BR_U64 }, { "read_cr2", BR_U64 }, { "read_cr3", BR_U64 }, { "read_cr4", BR_U64 },
     { "write_cr0", BR_I64 }, { "write_cr3", BR_I64 }, { "write_cr4", BR_I64 },
     { "print_int", BR_I64 }, { "print", BR_I64 }, { "println", BR_I64 },
     { "exit", BR_I64 }, { "free", BR_I64 }, { "vec_push", BR_I64 },
@@ -8622,11 +8700,24 @@ static int addr_of_ptr_mismatch(AstNode* at, const char* ctx, VTy dst, VTy src) 
 
 // The literal or constant value lit (what: "integer literal", "constant value") does not fit the
 // integer type dst: the range dst holds, and the two ways to write it (0.45.40; before, the message
-// did not say what to write).
-static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what) {
+// did not say what to write). When src is the use of a const, the message names it with its value and
+// the fix casts the name (0.45.47; before, `found integer literal 300 ... or '300 as u8'` for `K`).
+static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what, AstNode* src) {
     char spelled[32], lo[24], hi[24], low_bits[32], kept[32];
     long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
+    const char* cname = src && src->type == AST_NUMBER ? src->const_name : NULL;
+    const char* fix;
+    char* found;
     lit_source_spelling(lit, spelled, sizeof spelled);   // as written (0.45.46; before, decimal)
+    if (cname) {
+        found = grow_or_die(NULL, strlen(cname) + strlen(spelled) + 16, 1);
+        sprintf(found, "constant %s = %s", cname, spelled);
+        fix = cname;
+    } else {
+        found = grow_or_die(NULL, strlen(what) + strlen(spelled) + 2, 1);
+        sprintf(found, "%s %s", what, spelled);
+        fix = spelled;
+    }
     if (dst.sg) {
         snprintf(lo, sizeof lo, "%lld", dst.bits >= 64 ? LLONG_MIN : -(1LL << (dst.bits - 1)));
         snprintf(hi, sizeof hi, "%lld", dst.bits >= 64 ? LLONG_MAX : (1LL << (dst.bits - 1)) - 1);
@@ -8638,9 +8729,10 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
     }
     if (dst.bits >= 64) snprintf(low_bits, sizeof low_bits, "its 64 bits");
     else snprintf(low_bits, sizeof low_bits, "its low %d bits", dst.bits);
-    diag_error(line, col, "%s%sexpected %s, found %s %s; %s holds %s to %s: write a value in that range, or "
-               "'%s as %s' for %s (%s)", ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, what,
-               spelled, dst.disp, lo, hi, spelled, dst.disp, low_bits, kept);
+    diag_error(line, col, "%s%sexpected %s, found %s; %s holds %s to %s: write a value in that range, or "
+               "'%s as %s' for %s (%s)", ctx && ctx[0] ? ctx : "", ctx && ctx[0] ? ": " : "", dst.disp, found,
+               dst.disp, lo, hi, fix, dst.disp, low_bits, kept);
+    free(found);
 }
 
 // The integer at, of type src, is wider than dst: `as` keeps its low bits (0.45.40; before, the
@@ -8677,7 +8769,7 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
             if (!lit_value_fits(dst.bits, dst.sg, src))
-                diag_lit_range(at->line, at->col, ctx, dst, src, "integer literal");
+                diag_lit_range(at->line, at->col, ctx, dst, src, "integer literal", at);
             return;
         }
         // A wider integer does not narrow by itself. `as` is that conversion.
@@ -10154,6 +10246,7 @@ static AstNode* ast_clone(AstNode* n) {
     c->align = n->align;
     c->mod = n->mod;
     c->folded_from = n->folded_from;
+    c->const_name = n->const_name;
     c->name = n->name ? strdup(n->name) : NULL;
     c->value = n->value ? strdup(n->value) : NULL;
     c->op = n->op ? strdup(n->op) : NULL;
@@ -17362,6 +17455,10 @@ static void diag_wide_const(AstNode* n, long long v, int wide) {
         char* text = expr_text(w, 0);
         diag_error(n->line, n->col, "constant %s = %s does not fit in 32 bits (bits %d)", text, val, g_fn_bits);
         free(text);
+    } else if (w && w->type == AST_NUMBER && w->const_name) {
+        // A const by its name, with its value (0.45.47; before, only the value).
+        diag_error(n->line, n->col, "constant %s = %s does not fit in 32 bits (bits %d)", w->const_name, val,
+                   g_fn_bits);
     } else {
         diag_error(n->line, n->col, "constant %s does not fit in 32 bits (bits %d)", val, g_fn_bits);
     }
@@ -31217,14 +31314,14 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         // global [u64; N] was `expected u64, found integer literal -1`).
         lit = ty_number(e);
         if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit))
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal");
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", e);
         return 0;
     }
     if (e->type == AST_UNARY && numeral_ty(e, &lit) && !(e->children[0]->flags & AF_FOLDED)) {
         // -5: the same rule as a literal, so `-1` is refused for u64 as in a local let.
         v = lit.litv;
         if (is_int && !lit_value_fits(bits, sg, lit)) {
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal");
+            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", NULL);
             return 1;
         }
     } else {
@@ -31241,7 +31338,10 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
                 int_name(e->value, &cb, &cs) && cb == bits)
                 v = wrap_to_int(bits, sg, v);
             else if (bits < 64 && !lit_fits(bits, sg, v)) {
-                diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), ty_lit(v), "constant value");
+                // On the operator, as in a local and at -O2, where the parser folded it (0.45.47; before,
+                // -O0 put it on the first literal of the expression).
+                diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, NULL,
+                               ty_from_spelled(NULL, tname), ty_lit(v), "constant value", NULL);
                 return 1;
             }
         }
@@ -33159,7 +33259,8 @@ static int native_build(const char* text, const char* exe, int obj, char* err, s
 }
 
 int main(int argc, char** argv) {
-    const char* inputs[MAX_LOADED];
+    // At most one input per argument (before 0.45.47, 64).
+    const char** inputs = grow_or_die(NULL, (size_t)argc, sizeof *inputs);
     int ninputs = 0;
     const char* out = NULL;
     int only_asm = 0, want_asm = 0, verbose = 0;
@@ -33198,10 +33299,7 @@ int main(int argc, char** argv) {
             out = argv[++i];
         }
         else if (a[0] == '-') { fprintf(stderr, COMPILER_BIN ": error: unknown option '%s'\n", a); usage(stderr); return 2; }
-        else if (ninputs >= MAX_LOADED) {
-            fprintf(stderr, COMPILER_BIN ": error: too many input files (maximum %d)\n", MAX_LOADED);
-            return 2;
-        } else inputs[ninputs++] = a;
+        else inputs[ninputs++] = a;
     }
     if (g_pe_efi) {
         // A PE32+ EFI application is its own layout: --flat 0x1000 (the RVA of the text) --pic, and a

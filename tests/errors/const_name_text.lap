@@ -1,0 +1,29 @@
+// A message names a const as the source writes it, with its value, and a shift count is as written
+// (0.45.47): `found constant K = 300 ... or 'K as u8'` (before, `found integer literal 300 ... or
+// '300 as u8'`, a fix that drops the name), `constant KW = 0x100000000 does not fit in 32 bits` (before,
+// `constant 0x100000000`), `shift count 0x40` (before, `shift count 64`), `shift count SH = 0x40` and
+// `shift count 16 + 48 = 64`. The range error of a global's initializer is on the operator at -O0 as
+// at -O2 and as in a local (before, -O0 put it on the first literal).
+const K = 300;
+const KH = 0x12C;
+const SH = 0x40;
+const KW = 0x100000000;
+
+let g1: u8 = K;
+let g2: u8 = 200 + 100;
+let go: u32;
+
+bits 32 naked fn wide(a: i64) {
+    let t: i64 = a;
+    if (t < KW) { go = 1; }
+}
+
+fn main() -> i64 {
+    let a: i64 = 5;
+    let b = a << 0x40;
+    let c = a >> SH;
+    let d = a << (16 + 48);
+    let e: u8 = K;
+    let f: u8 = KH;
+    return b + c + d + e + f;
+}

@@ -42,6 +42,7 @@
 #    kernel_addr.lap. All of it in tests/memfix/run.sh.
 # 4o. Constant expressions (0.45.11): every const of tests/lang/const_global_eq.lap and the global with the
 #    same expression hold the same number in the assembly (-O0 and -O2).
+# 4p. More than 64 source files (0.45.47): generated trees in tests/manyfiles/run.sh.
 # 5. Boot sectors: tests/boot/*.lap, and QEMU must print COPIHUE.
 # 5b. (0.45.38) tests/boot/refuse/*.lap: a sector that is not 512 bytes is refused when it is built.
 # 6. User mode: tests/usermode, and QEMU must print USER.
@@ -1384,6 +1385,15 @@ for opt in -O0 -O2; do
   if [ "$(echo "$res" | tail -1)" = "33 pairs, 0 differ" ]; then pass=$((pass+1))
   else fail=$((fail+1)); failed+=("const_global_eq $opt"); echo "FAIL const_global_eq $opt: $res"; fi
 done
+
+# 4p. More than 64 source files (0.45.47): generated trees of 70 and 300 files (imports 150 deep, constants
+# of every module) build at -O0 and -O2 and run, a kernel of 76 files runs under QEMU, errors in the 300th
+# file name it, and 71 files on the command line build. The details are in tests/manyfiles/run.sh.
+if mfl=$(bash "$ROOT/tests/manyfiles/run.sh" "$CC" 2>&1); then
+  pass=$((pass+1)); echo "$mfl" | grep -E '^skip|^warning:|^tests/manyfiles:'
+else
+  fail=$((fail+1)); failed+=("tests/manyfiles"); echo "$mfl" | head -40
+fi
 
 rm -f "$CC"
 echo

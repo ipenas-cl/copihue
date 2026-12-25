@@ -1,0 +1,132 @@
+// Flat kernel at 0x8000 for QEMU (0.45.47), with and without --checked, at -O0 and -O2: read_cr0() to
+// read_cr4() in 64-bit code are u64 (finding 179). A control register is 64 bits of unsigned data, as an
+// MSR is (176): CR2 holds the address of the last page fault, which in the upper half of the address space
+// has bit 63 set. The kernel writes 0xFFFF800000001234 to CR2 (mov cr2 is allowed in ring 0); then the
+// comparison, /, % and >> of read_cr2() must be unsigned. 0.45.46 took read_crN() for an i64 in 64-bit
+// code: `read_cr2() > 5` was false (FAIL01), and `>> 39`, `/ 4096`, `% 4096`, `>> 63` and `>> 12` were
+// those of a negative number, at every level. The other checks held with 0.45.46 and stay: CR0, CR3 and
+// CR4 (no bit 63), read_rflags() (already u64), inl() of a PCI function that is not there (0xFFFFFFFF,
+// zero-extended: positive as an i64 too) and rdmsr() with bit 63 set divided by powers of two (the -O2
+// rewrite). COM1 says MEMOK, or FAIL and the number of the first check that failed.
+
+let bad: i64 = 0;
+
+data gdt {
+    dq 0;
+    dw 0;
+    dw 0;
+    db 0;
+    db 0x9A;
+    db 0x20;
+    db 0;
+    dw 0xFFFF;
+    dw 0;
+    db 0;
+    db 0x92;
+    db 0xCF;
+    db 0;
+}
+
+data gdtr {
+    dw 23;
+    dd gdt;
+}
+
+fn serial_putc(c: i64) -> i64 {
+    let tries = 0;
+    while ((inb(0x3FD) & 0x20) == 0 && tries < 1000) { tries = tries + 1; }
+    outb(0x3F8, c);
+    return 0;
+}
+
+fn check(n: i64, ok: i64) -> i64 {
+    if (ok == 0 && bad == 0) { bad = n; }
+    return 0;
+}
+
+fn kmain() -> i64 {
+    asm("mov rax, 0xFFFF800000001234");
+    asm("mov cr2, rax");
+    check(1, read_cr2() > 5);
+    check(2, (read_cr2() >> 39) == 0x1FFFF00);
+    check(3, read_cr2() / 4096 == 0xFFFF800000001);
+    check(4, read_cr2() % 4096 == 0x234);
+    check(5, (read_cr2() >> 63) == 1);
+    check(6, read_cr2() == 0xFFFF800000001234);
+    let c2: u64 = read_cr2();
+    check(7, c2 > 0x7FFFFFFFFFFFFFFF);
+    check(8, (read_cr2() >> 12) == 0xFFFF800000001);
+    check(9, read_cr2() >= 0xFFFF800000000000);
+    check(10, ((read_cr0() >> 31) & 1) == 1);
+    check(11, read_cr0() > 0x7FFFFFFF);
+    check(12, read_cr3() == 0x1000);
+    check(13, (read_cr4() & 0x20) == 0x20);
+    check(14, read_cr0() / 0x80000000 == 1);
+    check(15, (read_rflags() & 2) == 2);
+    outl(0xCF8, 0x80FFF800);
+    check(16, inl(0xCFC) == 0xFFFFFFFF);
+    outl(0xCF8, 0x80FFF800);
+    check(17, inl(0xCFC) > 0x7FFFFFFF);
+    outl(0xCF8, 0x80FFF800);
+    check(18, (inl(0xCFC) >> 16) == 0xFFFF);
+    outl(0xCF8, 0x80FFF800);
+    check(19, inl(0xCFC) / 65536 == 0xFFFF);
+    wrmsr(0xC0000102, 0xFFFF800000001234);
+    check(20, rdmsr(0xC0000102) / 4096 == 0xFFFF800000001);
+    check(21, rdmsr(0xC0000102) % 4096 == 0x234);
+    check(22, rdmsr(0xC0000102) / 0x100000000 == 0xFFFF8000);
+    check(23, rdmsr(0xC0000102) % 0x100000000 == 0x1234);
+    check(24, rdmsr(0xC0000102) / 0x8000000000000000 == 1);
+    check(25, rdmsr(0xC0000102) % 0x8000000000000000 == 0x7FFF800000001234);
+    let m: u64 = rdmsr(0xC0000102);
+    check(26, m / 2 == 0x7FFFC0000000091A);
+    check(27, (m >> 1) == 0x7FFFC0000000091A);
+
+    if (bad == 0) {
+        serial_putc(77);
+        serial_putc(69);
+        serial_putc(77);
+        serial_putc(79);
+        serial_putc(75);
+    } else {
+        serial_putc(70);
+        serial_putc(65);
+        serial_putc(73);
+        serial_putc(76);
+        serial_putc(48 + bad / 10);
+        serial_putc(48 + bad % 10);
+    }
+    while (1) { hlt(); }
+    return 0;
+}
+
+bits 32 naked fn _start() {
+    cli();
+    asm("lgdt [gdtr]");
+    asm("mov ax, 0x10");
+    asm("mov ds, ax");
+    asm("mov es, ax");
+    asm("mov ss, ax");
+    asm("mov esp, 0x6000");
+    asm("cld");
+    asm("xor eax, eax");
+    asm("mov edi, 0x1000");
+    asm("mov ecx, 3072");
+    asm("rep stosd");
+    asm("mov dword [0x1000], 0x2007");
+    asm("mov dword [0x2000], 0x3007");
+    asm("mov dword [0x3000], 0x87");
+    asm("mov eax, cr4");
+    asm("or eax, 0x20");
+    asm("mov cr4, eax");
+    asm("mov eax, 0x1000");
+    asm("mov cr3, eax");
+    asm("mov ecx, 0xC0000080");
+    asm("rdmsr");
+    asm("or eax, 0x100");
+    asm("wrmsr");
+    asm("mov eax, cr0");
+    asm("or eax, 0x80000000");
+    asm("mov cr0, eax");
+    asm("jmp 0x08:kmain");
+}
