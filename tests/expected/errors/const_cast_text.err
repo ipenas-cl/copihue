@@ -1,0 +1,25 @@
+tests/errors/const_cast_text.lap:9:29: error: expected u8, found constant value (200 + 100) as u16 = 300; u8 holds 0 to 255: write a value in that range, or '(200 + 100) as u16 as u8' for its low 8 bits (44)
+      9 | let g1: u8 = (200 + 100) as u16;
+        |                             ^
+tests/errors/const_cast_text.lap:10:27: error: expected u8, found constant value (K + 100) as u16 = 300; u8 holds 0 to 255: write a value in that range, or '(K + 100) as u16 as u8' for its low 8 bits (44)
+     10 | let g2: u8 = (K + 100) as u16;
+        |                           ^
+tests/errors/const_cast_text.lap:11:20: error: expected u8, found constant value KH as u16 = 0x12C; u8 holds 0 to 255: write a value in that range, or 'KH as u16 as u8' for its low 8 bits (44)
+     11 | let g3: u8 = KH as u16;
+        |                    ^
+tests/errors/const_cast_text.lap:12:21: error: expected u8, found constant value 300 as u16 = 300; u8 holds 0 to 255: write a value in that range, or '300 as u16 as u8' for its low 8 bits (44)
+     12 | let g4: u8 = 300 as u16;
+        |                     ^
+tests/errors/const_cast_text.lap:15:32: error: expected u8, found u16; write '(200 + 100) as u16 as u8' for its low 8 bits
+     15 |     let a: u8 = (200 + 100) as u16;
+        |                                ^
+tests/errors/const_cast_text.lap:16:30: error: expected u8, found u16; write '(K + 100) as u16 as u8' for its low 8 bits
+     16 |     let b: u8 = (K + 100) as u16;
+        |                              ^
+tests/errors/const_cast_text.lap:17:22: error: expected u8, found u16; write 'K as u16 as u8' for its low 8 bits
+     17 |     let d: u8 = K as u16;
+        |                      ^
+tests/errors/const_cast_text.lap:18:34: error: expected u8, found i32; write '((K + 1) * 2) as i32 as u8' for its low 8 bits
+     18 |     let g: u8 = ((K + 1) * 2) as i32;
+        |                                  ^
+8 errors, compilation failed

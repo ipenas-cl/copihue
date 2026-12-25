@@ -1,0 +1,20 @@
+// A cast of a constant in a message is written as the source has it, a const by its name (0.45.49). The
+// range error of a global: `found constant value (200 + 100) as u16 = 300 ... or '(200 + 100) as u16 as
+// u8'` and `K as u16 = 300 ... or 'K as u16 as u8'` (before, `found constant value 300 ... or '300 as u8'`
+// for both). A local of a wider type: `write 'K as u16 as u8'` and `'((K + 1) * 2) as i32 as u8'` (before,
+// `'200 as u16 as u8'` and `'((200 + 1) * 2) as i32 as u8'`). Each fix compiles.
+const K = 200;
+const KH = 0x12C;
+
+let g1: u8 = (200 + 100) as u16;
+let g2: u8 = (K + 100) as u16;
+let g3: u8 = KH as u16;
+let g4: u8 = 300 as u16;
+
+fn main() -> i64 {
+    let a: u8 = (200 + 100) as u16;
+    let b: u8 = (K + 100) as u16;
+    let d: u8 = K as u16;
+    let g: u8 = ((K + 1) * 2) as i32;
+    return 0;
+}

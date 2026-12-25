@@ -8932,11 +8932,16 @@ static char* const_op_text(AstNode* w) {
 // When src is an operation of constants, it is written as the source has it, consts by name, with its
 // value, and the fix casts it (0.45.48; before, `found constant value 300` in a global and `found
 // integer literal 300` in a local for `200 + 100`, and only the value for `K + 1`).
+// When src is a cast of a constant (a global's `(200 + 100) as u16`, `K as u16`), the cast is written as
+// the source has it too, and the fix casts it again (0.45.49; before, `found constant value 300 ... or
+// '300 as u8'` for both).
 static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit, const char* what, AstNode* src) {
     char spelled[32], lo[24], hi[24], low_bits[32], kept[32];
     long long w = wrap_to_int(dst.bits, dst.sg, lit.litv);
     const char* cname = src && src->type == AST_NUMBER ? src->const_name : NULL;
     AstNode* tree = !cname && const_op_tree(as_written(src)) ? as_written(src) : NULL;
+    AstNode* cast = !cname && !tree && src && as_written(src) && as_written(src)->type == AST_CAST &&
+                    !(as_written(src)->is_pointer & 1) && as_written(src)->child_count == 1 ? as_written(src) : NULL;
     char* fix_own = NULL;
     const char* fix;
     char* found;
@@ -8945,13 +8950,14 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
         found = grow_or_die(NULL, strlen(cname) + strlen(spelled) + 16, 1);
         sprintf(found, "constant %s = %s", cname, spelled);
         fix = cname;
-    } else if (tree) {
+    } else if (tree || cast) {
         // The value in hex if one of its literals is (as the 32-bit error writes it, 0.45.46).
-        char* text = const_op_text(tree);
+        AstNode* t = tree ? tree : cast;
+        char* text = const_op_text(t);
         unsigned long long mag = lit.litv < 0 ? 0ULL - (unsigned long long)lit.litv : (unsigned long long)lit.litv;
-        if (expr_has_hex(tree)) snprintf(spelled, sizeof spelled, "%s0x%llX", lit.litv < 0 ? "-" : "", mag);
+        if (expr_has_hex(t)) snprintf(spelled, sizeof spelled, "%s0x%llX", lit.litv < 0 ? "-" : "", mag);
         found = fmt_alloc("constant value %s = %s", text, spelled);
-        fix = fix_own = fmt_alloc("(%s)", text);
+        fix = fix_own = tree ? fmt_alloc("(%s)", text) : fmt_alloc("%s", text);
         free(text);
     } else {
         found = grow_or_die(NULL, strlen(what) + strlen(spelled) + 2, 1);
@@ -8977,9 +8983,10 @@ static void diag_lit_range(int line, int col, const char* ctx, VTy dst, VTy lit,
 }
 
 // The integer at, of type src, is wider than dst: `as` keeps its low bits (0.45.40; before, the
-// message did not say what to write).
+// message did not say what to write). A const in it by its name, as the range error writes it (0.45.49;
+// before, `K as u16` was written `200 as u16 as u8`).
 static void diag_int_wider(AstNode* at, const char* ctx, VTy dst, VTy src) {
-    char* text = expr_text(at, 0);
+    char* text = const_op_text(at);
     // A match or a block has no text of its own here (append_place): `(...) as T`.
     const char* shown = strcmp(text, "this expression") ? text : "...";
     int paren = shown != text || is_binary_text(as_written(at));
@@ -9009,7 +9016,10 @@ static void check_types(AstNode* at, const char* ctx, VTy dst, VTy src) {
     if (dst.kind == VK_MEM) return;
     if (dst.kind == VK_INT && src.kind == VK_INT) {
         if (src.lit) {
-            if (!lit_value_fits(dst.bits, dst.sg, src))
+            // In bits 16/32 a constant no 32-bit register holds is the error "does not fit in 32 bits"
+            // alone (0.45.49): the range error at the same column said to write `(KW + KW) as u32`, which
+            // is that error too.
+            if (!lit_value_fits(dst.bits, dst.sg, src) && !lit_past_reg32(src))
                 diag_lit_range(at->line, at->col, ctx, dst, src, "integer literal", at);
             return;
         }

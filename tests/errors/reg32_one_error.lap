@@ -1,0 +1,25 @@
+// In bits 16/32 a constant no 32-bit register holds is one error, "does not fit in 32 bits" (0.45.49).
+// Before, a let, a store and a return of it gave also the range error at the same column, whose fix
+// (`(KW + KW) as u32`) is that error again. A constant that the register holds but the type does not
+// keeps the range error (`let r: u8 = 300;`).
+const KW = 0x80000000;
+
+let go: u32;
+let gb: u8;
+
+bits 32 naked fn f32() -> u32 {
+    let a: u32 = KW + KW;
+    let c: u8 = KW + KW;
+    let e: u32 = 0x100000000;
+    let n: i32 = -0x90000000;
+    let r: u8 = 300;
+    go = KW * 4;
+    gb = KW + KW;
+    return KW + KW;
+}
+
+bits 16 naked fn f16() {
+    let a: u32 = KW + KW;
+}
+
+fn main() -> i64 { return 0; }
