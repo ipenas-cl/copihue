@@ -1,0 +1,22 @@
+tests/errors/global_expr_wider.lap:9:24: error: expected u8, found u16; write '((5 as u16) + 1) as u8' for its low 8 bits
+      9 | let A: u8 = (5 as u16) + 1;
+        |                        ^
+tests/errors/global_expr_wider.lap:10:15: error: expected u8, found u16; write '(1 + (K as u16)) as u8' for its low 8 bits
+     10 | let B: u8 = 1 + (K as u16);
+        |               ^
+tests/errors/global_expr_wider.lap:11:25: error: expected u16, found u32; write '((5 as u32) >> 1) as u16' for its low 16 bits
+     11 | let C: u16 = (5 as u32) >> 1;
+        |                         ^
+tests/errors/global_expr_wider.lap:12:25: error: expected i32, found i64; write '((5 as i64) & 3) as i32' for its low 32 bits
+     12 | let D: i32 = (5 as i64) & 3;
+        |                         ^
+tests/errors/global_expr_wider.lap:13:14: error: expected u32, found i64; write 'sizeof(S) as u32' for its low 32 bits
+     13 | let E: u32 = sizeof(S);
+        |              ^
+tests/errors/global_expr_wider.lap:14:33: error: element 1: expected u8, found u16; write '((5 as u16) * 2) as u8' for its low 8 bits
+     14 | let F: [u8; 3] = [1, (5 as u16) * 2, 300];
+        |                                 ^
+tests/errors/global_expr_wider.lap:14:38: error: element 2: expected u8, found integer literal 300; u8 holds 0 to 255: write a value in that range, or '300 as u8' for its low 8 bits (44)
+     14 | let F: [u8; 3] = [1, (5 as u16) * 2, 300];
+        |                                      ^
+7 errors, compilation failed

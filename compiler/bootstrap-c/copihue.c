@@ -31681,17 +31681,22 @@ static void emit_bound_ends(Codegen* cg) {
 // error on the let; nothing reaches the assembler.
 
 // Folds the value in *slot into a number node. what: "the initializer of global 'x'".
-// tname/ptr_bits: the declared type (the element type for an array). Returns 1 when the
-// slot was rewritten from an expression, 0 when it was a plain number or on an error
-// (reported, so no object is written).
-static int fold_init_value(AstNode** slot, const char* what, const char* tname, int ptr_bits,
-                           AstNode* gvar) {
+// tname/ptr_bits: the declared type (the element type for an array). elem: the index of the
+// element in an array, -1 for a scalar. Returns 1 when the slot was rewritten from an expression,
+// 0 when it was a plain number or on an error (reported, so no object is written).
+static int fold_init_value(Codegen* cg, AstNode** slot, const char* what, const char* tname, int ptr_bits,
+                           AstNode* gvar, int elem) {
     AstNode* e = *slot;
     int bits = 64, sg = 1, is_int, r, line, col;
     long long v;
     VTy lit;
     AstNode* num;
     char nb[32];
+    // `element N`, as a local array says it (0.45.51; before, the error of an element of a global array
+    // did not say which one).
+    char ctx[32];
+    ctx[0] = 0;
+    if (elem >= 0) snprintf(ctx, sizeof ctx, "element %d", elem);
     if (!e) return 0;
     {
         AstNode* s = expr_start(e);
@@ -31704,14 +31709,14 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
         // global [u64; N] was `expected u64, found integer literal -1`).
         lit = ty_number(e);
         if (is_int && slot != &gvar->children[0] && !lit_value_fits(bits, sg, lit))
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", e);
+            diag_lit_range(line, col, ctx, ty_from_spelled(NULL, tname), lit, "integer literal", e);
         return 0;
     }
     if (e->type == AST_UNARY && numeral_ty(e, &lit) && !(e->children[0]->flags & AF_FOLDED)) {
         // -5: the same rule as a literal, so `-1` is refused for u64 as in a local let.
         v = lit.litv;
         if (is_int && !lit_value_fits(bits, sg, lit)) {
-            diag_lit_range(line, col, NULL, ty_from_spelled(NULL, tname), lit, "integer literal", e);
+            diag_lit_range(line, col, ctx, ty_from_spelled(NULL, tname), lit, "integer literal", e);
             return 1;
         }
     } else {
@@ -31730,14 +31735,18 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
             else if (bits < 64 && !lit_fits(bits, sg, v)) {
                 // On the operator, as in a local and at -O2, where the parser folded it (0.45.47; before,
                 // -O0 put it on the first literal of the expression).
-                diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, NULL,
+                diag_lit_range(e->line ? e->line : line, e->line ? e->col : col, ctx,
                                ty_from_spelled(NULL, tname), ty_lit(v), "constant value", e);
                 return 1;
-            } else if (cast && cb > bits) {
-                // A cast to a wider integer is that type, as in a local let, even when its value fits
-                // (0.45.50; before, `let G: u8 = 5 as u16;` compiled and the local was refused).
-                diag_int_wider(e, NULL, ty_from_spelled(NULL, tname), ty_from_spelled(NULL, e->value));
-                return 1;
+            } else if (!cast || cb > bits) {
+                // An expression of a wider integer is that type, as in a local let, even when its value
+                // fits: a cast (0.45.50; before, `let G: u8 = 5 as u16;` compiled and the local was
+                // refused) and an operation on one, `(5 as u16) + 1` (0.45.51).
+                VTy src = expr_ty(cg, e);
+                if (src.kind == VK_INT && !src.lit && src.bits > bits) {
+                    diag_int_wider(e, ctx, ty_from_spelled(NULL, tname), src);
+                    return 1;
+                }
             }
         }
     }
@@ -31752,7 +31761,7 @@ static int fold_init_value(AstNode** slot, const char* what, const char* tname, 
 
 // The initializer of one global let. Returns 1 when it was rewritten or refused, so the
 // literal range check of check_types (which does not know a u64 above 2^63) is skipped.
-static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
+static int fold_global_init(Codegen* cg, AstNode* gvar, int is_array, int is_slice) {
     AstNode* init = gvar->children[0];
     char what[200];
     int is_ptr = gvar->is_pointer & 1;
@@ -31769,13 +31778,13 @@ static int fold_global_init(AstNode* gvar, int is_array, int is_slice) {
             char ew[240];
             snprintf(ew, sizeof ew, "element %d of the initializer of global '%s'", j,
                      gvar->name ? gvar->name : "?");
-            done |= fold_init_value(&init->children[j], ew, tn, gvar->is_pointer, gvar);
+            done |= fold_init_value(cg, &init->children[j], ew, tn, gvar->is_pointer, gvar, j);
         }
         return done;
     }
     if (init->type == AST_STRING) return 0;   // a pointer to the bytes, placed by the caller
     snprintf(what, sizeof what, "the initializer of global '%s'", gvar->name ? gvar->name : "?");
-    return fold_init_value(&gvar->children[0], what, tn, gvar->is_pointer, gvar);
+    return fold_init_value(cg, &gvar->children[0], what, tn, gvar->is_pointer, gvar, -1);
 }
 
 void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* types) {
@@ -31823,7 +31832,7 @@ void codegen(AstNode* ast, const char* file, StringTable* strtab, TypeTable* typ
                 if (gvar->file) focus_file(gvar->file);
                 // const_eval finds a type of the global's module as the parser does.
                 g_cur_mod = g_file_mod = gvar->mod;
-                init_folded = fold_global_init(gvar, is_array, is_slice);
+                init_folded = fold_global_init(&cg, gvar, is_array, is_slice);
                 g_cur_mod = saved_mod;
                 g_file_mod = saved_file_mod;
                 // A string into a non-pointer slot: check_types says so; one error is enough.
