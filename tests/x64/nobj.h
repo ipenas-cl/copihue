@@ -9,7 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { int off, type; char sym[128]; int secsym; int64_t addend; } NRel;
+// Names point into raw (any length; before 0.45.48 they were cut at 127 bytes).
+typedef struct { int off, type; const char* sym; int secsym; int64_t addend; } NRel;
 typedef struct {
     int present;
     const uint8_t* b;           // NULL for .bss (NOBITS)
@@ -17,7 +18,7 @@ typedef struct {
     uint64_t align, flags;
     NRel* rel; size_t nrel;
 } NSec;
-typedef struct { char name[128]; int bind, type, shndx; uint64_t value, size; } NSym;
+typedef struct { const char* name; int bind, type, shndx; uint64_t value, size; } NSym;
 typedef struct {
     uint8_t* raw; size_t rawn;
     NSec s[4];                  // 0 .text, 1 .data, 2 .bss, 3 .rodata (same order as ASM_SEC_*)
@@ -81,7 +82,7 @@ static int nobj_load(const char* path, NObj* o) {
         for (size_t i = 0; i < o->nsym; i++) {
             const uint8_t* s = sp + i * 24;
             NSym* y = &o->sym[i];
-            snprintf(y->name, sizeof y->name, "%s", strt + nobj_rd(s, 4));
+            y->name = strt + nobj_rd(s, 4);
             y->bind = (int)(nobj_rd(s + 4, 1) >> 4); y->type = (int)(nobj_rd(s + 4, 1) & 15);
             y->shndx = (int)nobj_rd(s + 6, 2); y->value = nobj_rd(s + 8, 8); y->size = nobj_rd(s + 16, 8);
         }
@@ -104,8 +105,8 @@ static int nobj_load(const char* path, NObj* o) {
             const NSym* y = &o->sym[info >> 32];
             if (y->type == 3) {                                  // STT_SECTION
                 r->secsym = 1;
-                snprintf(r->sym, sizeof r->sym, "%s", names + SH(y->shndx, 0, 4));
-            } else snprintf(r->sym, sizeof r->sym, "%s", y->name);
+                r->sym = names + SH(y->shndx, 0, 4);
+            } else r->sym = y->name;
         }
     }
     return 1;

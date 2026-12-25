@@ -23,8 +23,11 @@ static int is_directive_word(const char* w) {
     return 0;
 }
 
+// The label and the name of an `equ` are left in the line (a NUL ends each),
+// so they may be of any length.
 void x64_classify(char* line, XLine* out) {
     memset(out, 0, sizeof *out);
+    out->label = out->name = "";
     char* nl = strpbrk(line, "\r\n");
     if (nl) *nl = 0;
     char* p = line;
@@ -36,20 +39,23 @@ void x64_classify(char* line, XLine* out) {
     if (*q == ':' && q > p) {
         int esc = x64_escaped(p);
         out->has_label = 1;
-        snprintf(out->label, sizeof out->label, "%.*s", (int)(q - p - esc), p + esc);
+        *q = 0;
+        out->label = p + esc;
         p = q + 1;
         while (isspace((unsigned char)*p)) p++;
         if (!*p || *p == ';') { out->kind = XL_LABEL; return; }
     }
+    // The first word: a directive is one of a few short words, so 127 bytes tell it.
     char w[128];
-    int i = 0;
-    while (p[i] && !isspace((unsigned char)p[i]) && i < 127) { w[i] = p[i]; i++; }
+    int i = 0, n = 0;
+    while (p[n] && !isspace((unsigned char)p[n])) { if (i < 127) w[i++] = p[n]; n++; }
     w[i] = 0;
-    char* r = p + i;
+    char* r = p + n;
     while (isspace((unsigned char)*r)) r++;
     if (!strncmp(r, "equ", 3) && isspace((unsigned char)r[3])) {
         out->kind = XL_EQU;
-        snprintf(out->name, sizeof out->name, "%s", w + x64_escaped(w));
+        p[n] = 0;
+        out->name = p + x64_escaped(p);
         char* v = r + 3;
         char* sc = strchr(v, ';');
         if (sc) *sc = 0;

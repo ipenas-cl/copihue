@@ -86,19 +86,34 @@ typedef struct {
     int nreg;
     struct { int num, size, rclass, hi8, scale; } reg[3];
     int64_t val;
-    char sym[96];
+    size_t sym_off, sym_len;    // the symbol: sym_len bytes at sym_off of the text parsed
     int has_sym, sym_neg;
     int unknown;        // names a symbol nasm does not know yet (XConstFn returned 2)
     int bad;
 } Expr;
 
+static char* dup_n(const char* s, size_t n) {
+    char* d = malloc(n + 1);
+    if (!d) { fprintf(stderr, "x64: out of memory\n"); exit(1); }
+    memcpy(d, s, n);
+    d[n] = 0;
+    return d;
+}
+
+static int parse_expr_in(char* buf, Expr* x);
+
 // Parse `term (+|-) term ...` where a term is a register, reg*N, a number, a
-// known constant or one symbol. Returns 0 on failure.
+// known constant or one symbol. Returns 0 on failure. Any length.
 static int parse_expr(const char* text, Expr* x) {
     memset(x, 0, sizeof *x);
-    char buf[256];
-    if (strlen(text) >= sizeof buf) return 0;
-    strcpy(buf, text);
+    char* buf = dup_n(text, strlen(text));
+    int ok = parse_expr_in(buf, x);
+    free(buf);
+    return ok;
+}
+
+// parse_expr on buf, a copy of the text that it may change.
+static int parse_expr_in(char* buf, Expr* x) {
     char* p = buf;
     int sign = 1, first = 1;
     for (;;) {
@@ -109,11 +124,9 @@ static int parse_expr(const char* text, Expr* x) {
         char* t = p;
         if (*p == '\'') { p++; if (*p) p++; if (*p == '\'') p++; }
         else while (*p && !isspace((unsigned char)*p) && *p != '+' && *p != '-') p++;
+        // The term is t, ended here while it is read; reg*N may change it (only inside it).
         char save = *p; *p = 0;
-        char term[128];
-        if (strlen(t) >= sizeof term) return 0;
-        strcpy(term, t);
-        *p = save;
+        char* term = t;
         if (!term[0]) return 0;
         // reg*N or N*reg
         char* star = strchr(term, '*');
@@ -149,10 +162,11 @@ static int parse_expr(const char* text, Expr* x) {
                 } else {
                     if (x->has_sym) return 0;
                     x->has_sym = 1; x->sym_neg = sign < 0;
-                    snprintf(x->sym, sizeof x->sym, "%.95s", name);
+                    x->sym_off = (size_t)(name - buf); x->sym_len = strlen(name);
                 }
             } else return 0;
         }
+        *p = save;
         first = 0; sign = 1;
         while (*p && isspace((unsigned char)*p)) p++;
         if (!*p) break;
@@ -219,7 +233,7 @@ static int parse_operand(char* s, XOp* o, char* err, size_t errsz) {
             int t = o->base; o->base = o->index; o->index = t;
         }
         o->disp = x.val;
-        if (x.has_sym) { o->has_sym = 1; snprintf(o->sym, sizeof o->sym, "%s", x.sym); }
+        if (x.has_sym) { o->has_sym = 1; o->sym = dup_n(inner + x.sym_off, x.sym_len); }
         return 1;
     }
     Expr x;
@@ -232,15 +246,27 @@ static int parse_operand(char* s, XOp* o, char* err, size_t errsz) {
     if (x.nreg) { seterr(err, errsz, "register in expression: %s", s); return 0; }
     if (x.sym_neg) { seterr(err, errsz, "negated symbol: %s", s); return 0; }
     o->kind = X_IMM; o->imm = x.val;
-    if (x.has_sym) { o->has_sym = 1; snprintf(o->sym, sizeof o->sym, "%s", x.sym); }
+    if (x.has_sym) { o->has_sym = 1; o->sym = dup_n(s + x.sym_off, x.sym_len); }
     return 1;
 }
 
+void x64_insn_free(XInsn* in) {
+    for (int i = 0; i < 3; i++) { free(in->op[i].sym); in->op[i].sym = NULL; }
+}
+
+static int parse_line(char* buf, const char* line, XInsn* in, char* err, size_t errsz);
+
 int x64_parse(const char* line, XInsn* in, char* err, size_t errsz) {
     memset(in, 0, sizeof *in);
-    char buf[512];
-    if (strlen(line) >= sizeof buf) { seterr(err, errsz, "line too long%s", ""); return -1; }
-    strcpy(buf, line);
+    char* buf = dup_n(line, strlen(line));
+    int rc = parse_line(buf, line, in, err, errsz);
+    free(buf);
+    if (rc) x64_insn_free(in);
+    return rc;
+}
+
+// x64_parse on buf, a copy of line that it may change.
+static int parse_line(char* buf, const char* line, XInsn* in, char* err, size_t errsz) {
     char* sc = strchr(buf, ';');
     if (sc) *sc = 0;
     char* s = trim(buf);
@@ -346,7 +372,7 @@ static int emit(XEnc* e, const XInsn* in, const Spec* s0) {
             if (m->rip) {
                 e->b[e->n++] = (uint8_t)(r << 3 | 5);
                 e->has_rel = 1; e->rel.off = e->n; e->rel.type = XR_PC32;
-                snprintf(e->rel.sym, sizeof e->rel.sym, "%s", m->sym);
+                e->rel.sym = m->sym;
                 e->rel.addend = d - 4 - s->nimm;
                 for (int i = 0; i < 4; i++) e->b[e->n++] = 0;
                 goto after_disp;
@@ -373,7 +399,7 @@ static int emit(XEnc* e, const XInsn* in, const Spec* s0) {
             // disp32
             if (m->has_sym) {
                 e->has_rel = 1; e->rel.off = e->n; e->rel.type = XR_32S;
-                snprintf(e->rel.sym, sizeof e->rel.sym, "%s", m->sym);
+                e->rel.sym = m->sym;
                 e->rel.addend = d;
                 d = 0;
             } else if (d < INT32_MIN || d > INT32_MAX) return 0;
@@ -384,7 +410,7 @@ static int emit(XEnc* e, const XInsn* in, const Spec* s0) {
     if (s->nimm) {
         if (s->imm_rel) {
             e->has_rel = 1; e->rel.off = e->n; e->rel.type = s->imm_rel;
-            snprintf(e->rel.sym, sizeof e->rel.sym, "%s", s->imm_op->sym);
+            e->rel.sym = s->imm_op->sym;
             e->rel.addend = s->imm_op->imm;
             for (int i = 0; i < s->nimm; i++) e->b[e->n++] = 0;
         } else for (int i = 0; i < s->nimm; i++) e->b[e->n++] = (uint8_t)((uint64_t)s->imm >> (8 * i));
@@ -484,7 +510,23 @@ static int enc_fixed(const XInsn* in, XEnc* e, int* handled) {
     return emit(e, in, &s);
 }
 
+static int encode_in(const XInsn* in, XEnc* e, const char** why);
+
+// The relocation of e names the symbol of an operand of in while it is
+// encoded; e keeps a copy of it.
 int x64_encode(const XInsn* in, XEnc* e, const char** why) {
+    int n = encode_in(in, e, why);
+    if (n > 0 && e->has_rel) e->rel.sym = dup_n(e->rel.sym, strlen(e->rel.sym));
+    else { e->has_rel = 0; e->rel.sym = NULL; }
+    return n;
+}
+
+void x64_enc_free(XEnc* e) {
+    free(e->rel.sym);
+    e->rel.sym = NULL;
+}
+
+static int encode_in(const XInsn* in, XEnc* e, const char** why) {
     const char* m = in->mnem;
     const XOp* a = in->nops > 0 ? &in->op[0] : NULL;
     const XOp* b = in->nops > 1 ? &in->op[1] : NULL;

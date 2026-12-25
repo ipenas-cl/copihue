@@ -25,7 +25,7 @@ typedef struct {
     int in;             // ASM_SEC_* holding the field
     int off;            // byte offset in that section of the field
     int type;           // XR_*
-    char sym[128];
+    char* sym;          // allocated (any length); asm_free frees it
     int64_t addend;
     int sec;            // ASM_SEC_* of the target, or ASM_SEC_UNDEF for a name declared `extern` (sym is that name)
 } AsmReloc;

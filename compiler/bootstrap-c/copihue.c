@@ -105,6 +105,19 @@ static void* grow_or_die(void* p, size_t n, size_t size) {
     return q;
 }
 
+// printf into a new string of the length it needs (a link name has no limit).
+static char* fmt_alloc(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    char* s = grow_or_die(NULL, (size_t)(n < 0 ? 0 : n) + 1, 1);
+    va_start(ap, fmt);
+    vsnprintf(s, (size_t)(n < 0 ? 0 : n) + 1, fmt, ap);
+    va_end(ap);
+    return s;
+}
+
 // The source files of the compilation, in the order they are loaded, and the
 // files whose import is being parsed. Both grow with the program: before
 // 0.45.47 they held 64 files ("too many source files (maximum 64)"). A file
@@ -808,7 +821,15 @@ static int g_fn_bits = 0;   // 0 or 64: rax. 16 or 32: eax (legacy mode)
 // the address. 64-bit rbx stays scratch.
 // bits 16/32 unsigned 32-bit compare. 0 everywhere else, so setl/jl stay.
 static int g_cmp_unsigned = 0;
-static char g_fn_name[256];
+// The link name of the function being generated, of any length (before 0.45.48
+// cut at 255 bytes: its label, frame and return labels lost the end of the name).
+static char g_fn_name_none[1];
+static char* g_fn_name = g_fn_name_none;
+
+static void set_fn_name(char* name) {
+    if (g_fn_name != g_fn_name_none) free(g_fn_name);
+    g_fn_name = name ? name : g_fn_name_none;
+}
 static AstNode* g_cur_fn = NULL;   // Function whose body is being generated
 // -O2 tail accumulator. Wrapping integer `+` is associative, so
 // `return expr + self(args)` (and `return self(args) + expr` when expr
@@ -1361,7 +1382,7 @@ static int g_eret_off = 0;
 static int g_enum_dst_kind = 0; // 0 alloc, 1 [rbp+off], 2 saved rdi, 3 symbol, 4 pointer slot
 static int g_enum_dst_off = 0;
 static int g_enum_dst_extra = 0;
-static char g_enum_dst_name[96];
+static const char* g_enum_dst_name = "";    // a global's link name (it outlives the codegen)
 
 // Hosted, freestanding, and flat 64-bit functions. Naked, bits 16/32,
 // interrupt, and syscall keep the old rejection.
@@ -1471,7 +1492,7 @@ static int g_fwd_ok;
 // While a loop is open, a global array's address lives in this register and
 // indexed loads use it instead of a disp32(index). NULL outside that loop.
 static const char* g_garr_base;
-static char g_garr_name[64];
+static const char* g_garr_name = "";   // the array's name, as the AST holds it
 static int g_fwd_hold;
 static char g_fwd_arr[96];
 static char g_fwd_idx[96];
@@ -1479,8 +1500,8 @@ static char g_fwd_idx[96];
 // straight tail. NULL when the tail must compute the address itself.
 static int g_elem_capture;
 static const char* g_elem_reg;
-static char g_elem_arr[96];
-static char g_elem_idx[96];
+static const char* g_elem_arr = "";    // names as the AST holds them
+static const char* g_elem_idx = "";
 
 // A callee-saved register that is not a local, saved in the prologue, used
 // to hold a value across a call so the caller does not push it.
@@ -4706,11 +4727,9 @@ static AstNode* parse_for_in(Parser* p) {
                        end->children[0] && end->children[0]->type == AST_IDENT &&
                        end->children[0]->name &&
                        !assigns_name(body, end->children[0]->name)) {
-                char buf[160];
-                snprintf(buf, sizeof buf, "@%s", end->children[0]->name);
                 wh->flags |= AF_PROVEN;
                 wh->name = strdup(iname);
-                wh->value = strdup(buf);
+                wh->value = fmt_alloc("@%s", end->children[0]->name);   // the whole name: it skips that array's check
             }
         }
         ast_add(block, lend);
@@ -7598,12 +7617,14 @@ static void cold_flush(Codegen* cg) {
 // not by offset: emit_extern_sym can insert at the start of the buffer meanwhile.
 static void probe_frame(Codegen* cg, const char* fn, int frame) {
     if (frame < STACK_PROBE_MIN || !cg->code_buf) return;
-    char line[160];
-    int ll = snprintf(line, sizeof line, "    sub rsp, __frame_%s\n", fn);
+    // Both of any length (before 0.45.48 a name of about 140 bytes cut the line, and its start
+    // could match another function's).
+    char* line = fmt_alloc("    sub rsp, __frame_%s\n", fn);
+    int ll = (int)strlen(line);
     char* at = strstr(cg->code_buf, line);
+    free(line);
     if (!at) return;
-    char seq[512];
-    int sl = snprintf(seq, sizeof seq,
+    char* seq = fmt_alloc(
         "    mov r11, %d\n"
         ".Lprobe_%s:\n"
         "    sub rsp, 4096\n"
@@ -7613,6 +7634,7 @@ static void probe_frame(Codegen* cg, const char* fn, int frame) {
         "    ja .Lprobe_%s\n"
         "    sub rsp, r11\n"
         "    or qword [rsp], 0\n", frame, fn, fn);
+    int sl = (int)strlen(seq);
     size_t off = (size_t)(at - cg->code_buf);
     size_t need = (size_t)cg->code_len + (size_t)(sl - ll) + 1;
     while (need > (size_t)cg->code_cap) {
@@ -7621,6 +7643,7 @@ static void probe_frame(Codegen* cg, const char* fn, int frame) {
     }
     memmove(cg->code_buf + off + sl, cg->code_buf + off + ll, (size_t)cg->code_len - off - ll + 1);
     memcpy(cg->code_buf + off, seq, (size_t)sl);
+    free(seq);
     cg->code_len += sl - ll;
 }
 
@@ -7752,6 +7775,11 @@ static int field_mem_info(Codegen* cg, const char* stype, const char* field,
 static void mem_base_disp(char* buf, int n, const char* base, int disp) {
     if (disp == 0) snprintf(buf, n, "%s", base);
     else snprintf(buf, n, "%s%+d", base, disp);
+}
+
+// mem_base_disp into a new string, for a base that is a name (of any length).
+static char* mem_base_disp_alloc(const char* base, int disp) {
+    return disp == 0 ? fmt_alloc("%s", base) : fmt_alloc("%s%+d", base, disp);
 }
 
 static AstNode* find_func_mod(Codegen* cg, const char* name, const char* mod, int report) {
@@ -10147,11 +10175,10 @@ static void gen_sret_call(Codegen* cg, AstNode* n, AstNode* fn) {
     int kind = g_enum_dst_kind;
     int off = g_enum_dst_off;
     int extra = g_enum_dst_extra;
-    char name[96];
+    const char* name = g_enum_dst_name;
     int i;
-    snprintf(name, sizeof name, "%s", g_enum_dst_name);
     g_enum_dst_kind = 0;
-    g_enum_dst_name[0] = 0;
+    g_enum_dst_name = "";
     if (argc > 16) argc = 16;
     if (kind == 0) {
         int size = fn_sret_size(fn);
@@ -11217,16 +11244,16 @@ static int infer_type_args(Codegen* cg, AstNode* call, AstNode* fn, char** out) 
 }
 
 static void emit_extern_sym(Codegen* cg, const char* name) {
-    char line[320];
     int i, n;
     if (!cg || !name || !name[0] || !g_reloc) return;
     for (i = 0; i < g_nextern; i++)
         if (g_mono_extern[i] && !strcmp(g_mono_extern[i], name)) return;
     if (g_nextern < MAX_MONO) g_mono_extern[g_nextern++] = name;
-    n = snprintf(line, sizeof line, "extern %s\n", name);
-    if (n < 0 || n >= (int)sizeof line) return;
+    char* line = fmt_alloc("extern %s\n", name);
+    n = (int)strlen(line);
     if (!cg->code_buf || cg->code_len == 0) {
         emit(cg, "%s", line);
+        free(line);
         return;
     }
     while (cg->code_len + n + 1 > cg->code_cap) {
@@ -11235,6 +11262,7 @@ static void emit_extern_sym(Codegen* cg, const char* name) {
     }
     memmove(cg->code_buf + n, cg->code_buf, (size_t)cg->code_len + 1);
     memcpy(cg->code_buf, line, (size_t)n);
+    free(line);
     cg->code_len += n;
 }
 
@@ -12660,7 +12688,7 @@ static int atomic_disp(Codegen* cg, AstNode* v, char* label, int labn, int* disp
         if (sym) {
             if (sym->is_pointer || sym->is_array || sym->hwreg) return 0;
             if (sym->mem) {
-                snprintf(label, labn, "%s", sym->mem);
+                if (snprintf(label, labn, "%s", sym->mem) >= labn) return 0;
                 *is_rbp = 0;
                 return 1;
             }
@@ -12672,22 +12700,25 @@ static int atomic_disp(Codegen* cg, AstNode* v, char* label, int labn, int* disp
     {
         GlobalVar* gv = global_symtab_lookup(cg->global_symtab, v->name);
         if (!gv || gv->is_pointer || gv->is_array) return 0;
-        snprintf(label, labn, "%s", gv->name);
+        if (snprintf(label, labn, "%s", gv->name) >= labn) return 0;
         *is_rbp = 0;
         return 1;
     }
 }
 
+// The operand [buf] of &e, or 0 when it is not a direct one. A name that does
+// not fit in buf takes the general path (the address in a register), not a cut
+// name (before 0.45.48 a global of 64 bytes or more lost its end here).
 static int atomic_direct_mem(Codegen* cg, AstNode* e, char* buf, int n) {
-    char label[64];
-    int disp = 0, is_rbp = 0;
+    char label[96];
+    int disp = 0, is_rbp = 0, w;
     if (!o2_hosted() || !e || e->type != AST_ADDR_OF || e->child_count < 1) return 0;
     label[0] = 0;
     if (!atomic_disp(cg, e->children[0], label, (int)sizeof label, &disp, &is_rbp)) return 0;
-    if (is_rbp) snprintf(buf, n, "rbp%d", disp);
-    else if (disp) snprintf(buf, n, "%s+%d", label, disp);
-    else snprintf(buf, n, "%s", label);
-    return 1;
+    if (is_rbp) w = snprintf(buf, n, "rbp%d", disp);
+    else if (disp) w = snprintf(buf, n, "%s+%d", label, disp);
+    else w = snprintf(buf, n, "%s", label);
+    return w < n;
 }
 
 static int callee_saved_reg(const char* r) {
@@ -15697,12 +15728,12 @@ void gen_array_index(Codegen* cg, AstNode* n) {
             }
 
             if (o2_hosted() && scale_ok(elem_size)) {
-                char mem[128];
                 const char* base = gvar->name;
                 if (g_garr_base && gvar->name && !strcmp(gvar->name, g_garr_name)) base = g_garr_base;
-                snprintf(mem, sizeof mem, "%s+%s*%d", base, idxreg ? idxreg : "rax", elem_size);
+                char* mem = fmt_alloc("%s+%s*%d", base, idxreg ? idxreg : "rax", elem_size);
                 emit_scaled_load(cg, mem, elem_size, is_struct_elem, int_signed(gvar->elem_type),
                                  want ? want : "rax");
+                free(mem);
                 if (want) g_index_hit = 1;
             } else if (o2_hosted() && is_struct_elem) {
                 emit_scale_reg(cg, "rax", elem_size);
@@ -17569,6 +17600,8 @@ static int scalar_leaf(Codegen* cg, AstNode* n, OpLeaf* L) {
     }
     GlobalVar* gv = global_symtab_lookup(cg->global_symtab, n->name);
     if (!gv || gv->is_array || gv->is_slice || global_read_size(gv, &sg) < 8) return 0;
+    // A name longer than mem takes the general path (before 0.45.48 it was cut).
+    if (strlen(gv->name) >= sizeof L->mem) return 0;
     L->kind = 2;
     snprintf(L->mem, sizeof L->mem, "%s", gv->name);
     L->vol = gv->is_volatile;
@@ -18691,7 +18724,7 @@ static void gen_legacy_right(Codegen* cg, AstNode* right) {
 
 // A place in bits 16/32: its address is sym+off (a global, a field of a global struct, an element
 // of a global array) or the value of the pointer ptr plus off. slot: a scalar global.
-typedef struct { char sym[128]; AstNode* ptr; long long off; int slot; int vol; } LegacyPlace;
+typedef struct { const char* sym; AstNode* ptr; long long off; int slot; int vol; } LegacyPlace;   // sym: a global's link name
 
 static int legacy_addr(Codegen* cg, AstNode* p, LegacyPlace* lp);
 
@@ -18733,7 +18766,7 @@ static int legacy_addr(Codegen* cg, AstNode* p, LegacyPlace* lp) {
     if (p->type == AST_IDENT) {
         GlobalVar* g = legacy_global(cg, p);
         if (!g) return 0;
-        snprintf(lp->sym, sizeof lp->sym, "%s", g->name);
+        lp->sym = g->name;
         lp->slot = !g->is_array && !g->is_pointer;
         lp->vol = g->is_volatile;
         return 1;
@@ -18781,27 +18814,28 @@ static int legacy_place(Codegen* cg, AstNode* p, LegacyPlace* lp) {
     return r > 0;
 }
 
-// The operand of lp once its pointer, if any, is in reg.
-static void legacy_operand(const LegacyPlace* lp, const char* reg, char* mem, int n) {
-    mem_base_disp(mem, n, lp->ptr ? reg : lp->sym, (int)lp->off);
+// The operand of lp once its pointer, if any, is in reg (allocated: a name has no limit).
+static char* legacy_operand(const LegacyPlace* lp, const char* reg) {
+    const char* base = lp->ptr ? reg : lp->sym ? lp->sym : "";
+    int disp = (int)lp->off;
+    return disp ? fmt_alloc("%s%+d", base, disp) : fmt_alloc("%s", base);
 }
 
 // The address of the place p in eax: `&p`, and an array or a struct used as a value.
 static void gen_legacy_addr(Codegen* cg, AstNode* p) {
     LegacyPlace lp;
-    char mem[160];
     if (!legacy_place(cg, p, &lp)) return;
     if (lp.ptr) gen_expr(cg, lp.ptr);
-    legacy_operand(&lp, "eax", mem, sizeof mem);
+    char* mem = legacy_operand(&lp, "eax");
     if (!lp.ptr) emit(cg, "    mov eax, %s\n", mem);
     else if (lp.off) emit(cg, "    lea eax, [%s]\n", mem);
+    free(mem);
 }
 
 // The place p as a value in eax.
 static void gen_legacy_load(Codegen* cg, AstNode* p) {
     LegacyPlace lp;
     LegacyAcc a;
-    char mem[160];
     VTy t = expr_ty(cg, p);
     GlobalVar* g = legacy_global(cg, p);
     if (t.kind == VK_STRUCT || (g && g->is_array)) {
@@ -18816,8 +18850,9 @@ static void gen_legacy_load(Codegen* cg, AstNode* p) {
         return;
     }
     if (lp.ptr) gen_expr(cg, lp.ptr);
-    legacy_operand(&lp, "eax", mem, sizeof mem);
+    char* mem = legacy_operand(&lp, "eax");
     emit_acc_load(cg, mem, a.sz, a.sg, lp.vol, p->line, p->col);
+    free(mem);
 }
 
 // place = value. The pointer the place goes through first, then the value, as `*e = v` orders them
@@ -18826,7 +18861,6 @@ static void gen_legacy_load(Codegen* cg, AstNode* p) {
 static void gen_legacy_store(Codegen* cg, AstNode* place, AstNode* value) {
     LegacyPlace lp;
     LegacyAcc a;
-    char mem[160];
     VTy t = expr_ty(cg, place);
     if (!legacy_place(cg, place, &lp)) return;
     if (!legacy_access(t, lp.slot, &a)) {
@@ -18841,8 +18875,9 @@ static void gen_legacy_store(Codegen* cg, AstNode* place, AstNode* value) {
     gen_expr(cg, (t.kind == VK_INT && !lp.slot) ? peel_store_cast(value, t.bits) : value);
     if (lp.slot) emit_store_trunc(cg, t.disp, value);
     if (lp.ptr) emit(cg, "    pop ebx\n");
-    legacy_operand(&lp, "ebx", mem, sizeof mem);
+    char* mem = legacy_operand(&lp, "ebx");
     emit_legacy_store(cg, mem, &a, place->line, place->col);
+    free(mem);
     if (lp.ptr) emit(cg, "    pop ebx\n");
 }
 
@@ -19187,7 +19222,7 @@ typedef struct {
     int kind;
     int off;
     int extra;
-    char name[96];
+    const char* name;   // kind 2: the global's link name
 } EnumLoc;
 
 static void enum_loc_clear(EnumLoc* loc) {
@@ -19220,7 +19255,7 @@ static int enum_loc_of(Codegen* cg, AstNode* n, EnumLoc* loc, EnumType** out) {
                 e = enum_lookup(g->type_name);
                 if (e) {
                     loc->kind = 2;
-                    snprintf(loc->name, sizeof loc->name, "%s", g->name);
+                    loc->name = g->name;
                     if (out) *out = e;
                     return 1;
                 }
@@ -19252,7 +19287,7 @@ static int enum_loc_of(Codegen* cg, AstNode* n, EnumLoc* loc, EnumType** out) {
                     typetab_lookup(cg->types, g->type_name)) {
                     loc->kind = 2;
                     loc->extra = foff;
-                    snprintf(loc->name, sizeof loc->name, "%s", g->name);
+                    loc->name = g->name;
                     if (out) *out = e;
                     return 1;
                 }
@@ -19320,7 +19355,7 @@ static void enum_dst_from_loc(const EnumLoc* loc) {
     g_enum_dst_kind = 0;
     g_enum_dst_off = 0;
     g_enum_dst_extra = 0;
-    g_enum_dst_name[0] = 0;
+    g_enum_dst_name = "";
     if (!loc) return;
     if (loc->kind == 1) {
         g_enum_dst_kind = 1;
@@ -19328,7 +19363,7 @@ static void enum_dst_from_loc(const EnumLoc* loc) {
     } else if (loc->kind == 2) {
         g_enum_dst_kind = 3;
         g_enum_dst_extra = loc->extra;
-        snprintf(g_enum_dst_name, sizeof g_enum_dst_name, "%s", loc->name);
+        g_enum_dst_name = loc->name;
     } else if (loc->kind == 3) {
         g_enum_dst_kind = 4;
         g_enum_dst_off = loc->off;
@@ -19390,14 +19425,14 @@ static void gen_enum_store_loc(Codegen* cg, EnumType* e, EnumLoc* dst, AstNode* 
             int sk = g_enum_dst_kind;
             int so = g_enum_dst_off;
             int sx = g_enum_dst_extra;
-            char sn[96];
-            snprintf(sn, sizeof sn, "%s", g_enum_dst_name);
+            const char* sn;
+            sn = g_enum_dst_name;
             enum_dst_from_loc(dst);
             gen_user_call(cg, src, 0);
             g_enum_dst_kind = sk;
             g_enum_dst_off = so;
             g_enum_dst_extra = sx;
-            snprintf(g_enum_dst_name, sizeof g_enum_dst_name, "%s", sn);
+            g_enum_dst_name = sn;
             return;
         }
         if (call_is_indirect(cg, src)) {
@@ -19432,8 +19467,8 @@ static void gen_struct_call_into(Codegen* cg, AstNode* call, int off) {
     int sk = g_enum_dst_kind;
     int so = g_enum_dst_off;
     int sx = g_enum_dst_extra;
-    char sn[96];
-    snprintf(sn, sizeof sn, "%s", g_enum_dst_name);
+    const char* sn;
+    sn = g_enum_dst_name;
     g_enum_dst_kind = 1;
     g_enum_dst_off = off;
     g_enum_dst_extra = 0;
@@ -19441,7 +19476,7 @@ static void gen_struct_call_into(Codegen* cg, AstNode* call, int off) {
     g_enum_dst_kind = sk;
     g_enum_dst_off = so;
     g_enum_dst_extra = sx;
-    snprintf(g_enum_dst_name, sizeof g_enum_dst_name, "%s", sn);
+    g_enum_dst_name = sn;
 }
 
 // `return src` of a value that is not the struct dt the function returns.
@@ -19473,14 +19508,14 @@ static void gen_struct_return(Codegen* cg, AstNode* src, StructType* st) {
         int sk = g_enum_dst_kind;
         int so = g_enum_dst_off;
         int sx = g_enum_dst_extra;
-        char sn[96];
-        snprintf(sn, sizeof sn, "%s", g_enum_dst_name);
+        const char* sn;
+        sn = g_enum_dst_name;
         g_enum_dst_kind = 2;
         gen_user_call(cg, src, 0);
         g_enum_dst_kind = sk;
         g_enum_dst_off = so;
         g_enum_dst_extra = sx;
-        snprintf(g_enum_dst_name, sizeof g_enum_dst_name, "%s", sn);
+        g_enum_dst_name = sn;
         return;
     }
     if (src->type == AST_STRUCT_LITERAL) {
@@ -19560,20 +19595,20 @@ static void gen_slice_return(Codegen* cg, AstNode* src, const char* elem) {
         int sk = g_enum_dst_kind;
         int so = g_enum_dst_off;
         int sx = g_enum_dst_extra;
-        char sn[96];
+        const char* sn;
         if (strcmp(got, elem)) {
             char gb[160];
             snprintf(gb, sizeof gb, "[]%s", got);
             mismatch(src, "return value", want, gb);
             return;
         }
-        snprintf(sn, sizeof sn, "%s", g_enum_dst_name);
+        sn = g_enum_dst_name;
         g_enum_dst_kind = 2;
         gen_user_call(cg, src, 0);
         g_enum_dst_kind = sk;
         g_enum_dst_off = so;
         g_enum_dst_extra = sx;
-        snprintf(g_enum_dst_name, sizeof g_enum_dst_name, "%s", sn);
+        g_enum_dst_name = sn;
         return;
     }
     {
@@ -19641,14 +19676,14 @@ static void gen_enum_return(Codegen* cg, AstNode* src, EnumType* e) {
         int sk = g_enum_dst_kind;
         int so = g_enum_dst_off;
         int sx = g_enum_dst_extra;
-        char sn[96];
-        snprintf(sn, sizeof sn, "%s", g_enum_dst_name);
+        const char* sn;
+        sn = g_enum_dst_name;
         g_enum_dst_kind = 2;
         gen_user_call(cg, src, 0);
         g_enum_dst_kind = sk;
         g_enum_dst_off = so;
         g_enum_dst_extra = sx;
-        snprintf(g_enum_dst_name, sizeof g_enum_dst_name, "%s", sn);
+        g_enum_dst_name = sn;
         return;
     }
     if (call_is_indirect(cg, src)) {
@@ -19869,7 +19904,6 @@ static void bind_enum_field_loc(Codegen* cg, const char* name, VariantField* f, 
                                 int line, int col) {
     int slot;
     Symbol* s;
-    char mem[128];
     if (!name || !f || !loc) return;
     if (loc->kind == 1) {
         bind_enum_field(cg, name, f, loc->off, line, col);
@@ -19886,16 +19920,11 @@ static void bind_enum_field_loc(Codegen* cg, const char* name, VariantField* f, 
     if (f->type_name) s->type_name = strdup(f->type_name);
     if (f->is_pointer) s->is_pointer = 1;
     if (loc->kind == 3) emit(cg, "    mov rbx, [rbp%+d]\n", loc->off);
-    if (loc->kind == 2) {
-        int d = loc->extra + f->offset;
-        if (d) snprintf(mem, sizeof mem, "%s%+d", loc->name, d);
-        else snprintf(mem, sizeof mem, "%s", loc->name);
-    } else {
-        int d = loc->extra + f->offset;
-        if (d) snprintf(mem, sizeof mem, "rbx%+d", d);
-        else snprintf(mem, sizeof mem, "rbx");
-    }
+    int d = loc->extra + f->offset;
+    const char* base = loc->kind == 2 ? loc->name : "rbx";
+    char* mem = d ? fmt_alloc("%s%+d", base, d) : fmt_alloc("%s", base);
     load_field_mem(cg, mem, f);
+    free(mem);
     emit(cg, "    mov [rbp%+d], rax\n", slot);
 }
 
@@ -20391,7 +20420,7 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
             EnumType* ge = enum_lookup(hwg->type_name);
             enum_loc_clear(&loc);
             loc.kind = 2;
-            snprintf(loc.name, sizeof loc.name, "%s", hwg->name);
+            loc.name = hwg->name;
             if (n->child_count > 0 && call_return_enum(cg, n->children[0])) check_kept_global(cg, n, n->children[0]);
             gen_enum_store_loc(cg, ge, &loc, n->child_count > 0 ? n->children[0] : NULL);
             return;
@@ -20787,10 +20816,10 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
                     int field_off = typetab_field_offset(cg->types, gvar->type_name, field_name);
                     int psz = 8, psg = 0, poff = field_off, pvol = 0;
                     int packed = field_mem_info(cg, gvar->type_name, field_name, &poff, &psz, &psg, &pvol);
-                    char mem[96];
-                    mem_base_disp(mem, sizeof(mem), gvar->name, packed ? poff : field_off);
+                    char* mem = mem_base_disp_alloc(gvar->name, packed ? poff : field_off);
                     if (packed) emit_sized_load_mark(cg, mem, psz, psg, pvol);
                     else emit(cg, "    mov rax, [%s]\n", mem);
+                    free(mem);
                 } else {
                     // g.x with g: *P (0.45.3; before, nothing was loaded).
                     gen_field_load(cg, n, obj, field_name);
@@ -20919,10 +20948,10 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
                 if (gv && gv->is_array) {
                     int el = elem_layout(cg, gv->elem_type, NULL);
                     if (scale_ok(el)) {
-                        char mem[128];
-                        snprintf(mem, sizeof mem, "%s+%s*%d", gv->name, ireg, el);
+                        char* mem = fmt_alloc("%s+%s*%d", gv->name, ireg, el);
                         store_reg_index(cg, arr, gv->elem_type, gv->array_count, index_expr,
                                         ireg, mem, el, value_expr);
+                        free(mem);
                         return;
                     }
                 }
@@ -20957,12 +20986,12 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
                     int el = elem_layout(cg, gv->elem_type, NULL);
                     long long off = add * (long long)el;
                     if (scale_ok(el) && off >= -2147483648LL && off <= 2147483647LL) {
-                        char mem[128];
-                        snprintf(mem, sizeof mem, "%s%+lld+%s*%d", gv->name, off, ireg, el);
+                        char* mem = fmt_alloc("%s%+lld+%s*%d", gv->name, off, ireg, el);
                         if (!emit_imm_store(cg, value_expr, mem, el)) {
                             gen_expr(cg, peel_store_cast(value_expr, el * 8));
                             emit_scaled_store(cg, mem, el, "rax");
                         }
+                        free(mem);
                         return;
                     }
                 }
@@ -20992,10 +21021,10 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
                     int el = elem_layout(cg, gvar->elem_type, NULL);
                     long long disp = ix * (long long)el;
                     if (scale_ok(el) && fits_imm32_val(disp)) {
-                        char mem[128];
-                        if (disp == 0) snprintf(mem, sizeof mem, "%s", gvar->name);
-                        else snprintf(mem, sizeof mem, "%s%+lld", gvar->name, disp);
-                        if (emit_imm_store(cg, value_expr, mem, el)) return;
+                        char* mem = disp == 0 ? fmt_alloc("%s", gvar->name) : fmt_alloc("%s%+lld", gvar->name, disp);
+                        int done = emit_imm_store(cg, value_expr, mem, el);
+                        free(mem);
+                        if (done) return;
                     }
                 }
             }
@@ -21026,9 +21055,9 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
                     if (el == 8 && scale_ok(el)) {
                         gen_expr(cg, index_expr);
                         emit_global_index_check(cg, arr, lg, index_expr, "rax", 0);
-                        char mem[128];
-                        snprintf(mem, sizeof mem, "%s+rax*%d", lg->name, el);
+                        char* mem = fmt_alloc("%s+rax*%d", lg->name, el);
                         emit_scaled_store(cg, mem, el, vr);
+                        free(mem);
                         return;
                     }
                 }
@@ -21116,11 +21145,11 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
 
                 if (o2_hosted() && scale_ok(elem_size)) {
                     emit(cg, "    pop rbx\n");
-                    char mem[128];
                     const char* base = gvar->name;
                     if (g_garr_base && gvar->name && !strcmp(gvar->name, g_garr_name)) base = g_garr_base;
-                    snprintf(mem, sizeof mem, "%s+rax*%d", base, elem_size);
+                    char* mem = fmt_alloc("%s+rax*%d", base, elem_size);
                     emit_scaled_store(cg, mem, elem_size, "rbx");
+                    free(mem);
                 } else {
                     if (elem_size > 1) {
                         emit_scale_reg(cg, "rax", elem_size);
@@ -21403,13 +21432,13 @@ static void gen_expr_node(Codegen* cg, AstNode* n) {
                     emit(cg, "    pop rcx\n");
                     int psz = 8, psg = 0, poff = field_off, pvol = 0;
                     int packed = field_mem_info(cg, gvar->type_name, field_name, &poff, &psz, &psg, &pvol);
-                    char mem[96];
-                    mem_base_disp(mem, sizeof(mem), gvar->name, packed ? poff : field_off);
+                    char* mem = mem_base_disp_alloc(gvar->name, packed ? poff : field_off);
                     if (packed) emit_sized_store_mark(cg, mem, psz, 1, pvol);
                     else {
                         trunc_rcx_named(cg, typetab_field_type(cg->types, gvar->type_name, field_name));
                         emit(cg, "    mov [%s], rcx\n", mem);
                     }
+                    free(mem);
                 } else {
                     // A global `*Struct`: load the pointer, store at the field.
                     int field_off = typetab_field_offset(cg->types, gvar->pointee_type, field_name);
@@ -21678,14 +21707,12 @@ static void emit_hosted_epilogue(Codegen* cg) {
 // A naked scalar or pointer lives at a label, not in a frame. `bytes` is what
 // symtab_add just added; an array or struct is left on the stack and rejected.
 static void naked_take_slot(Symbol* sym, int bytes, int line, int col) {
-    char buf[320];
     if (!(g_fn_flags & AF_NAKED) || !sym || sym->is_array) return;
     if (g_naked_slot_n >= MAX_NAKED_SLOTS) {
         diag_error(line, col, "too many locals in a naked function (maximum %d)", MAX_NAKED_SLOTS);
         return;
     }
-    snprintf(buf, sizeof buf, "__loc_%s_%d", g_fn_name, g_naked_slot_seq++);
-    sym->mem = strdup(buf);
+    sym->mem = fmt_alloc("__loc_%s_%d", g_fn_name, g_naked_slot_seq++);
     g_naked_slots[g_naked_slot_n++] = sym->mem;
     g_naked_slot_bytes += bytes;
 }
@@ -23554,7 +23581,6 @@ static int try_emit_byte_add(Codegen* cg, AstNode* value, const char* dst_mem,
     const char* gname = NULL;
     long long imm = 0, len = 0;
     int is_g = 0, off = 0, b;
-    char src_mem[128];
     if (!byte_plus_imm(value, &src, &six, &imm)) return 0;
     if (!ix || !ix->name || !six || strcmp(six, ix->name) || !dst_name) return 0;
     if (!lookup_byte_arr(cg, src, &is_g, &gname, &off, &len)) return 0;
@@ -23567,9 +23593,9 @@ static int try_emit_byte_add(Codegen* cg, AstNode* value, const char* dst_mem,
         return 1;
     }
     if (!ireg || !strcmp(ireg, "rax")) return 0;
-    if (is_g) snprintf(src_mem, sizeof src_mem, "%s+%s*1", gname, ireg);
-    else snprintf(src_mem, sizeof src_mem, "rbp%d+%s*1", off, ireg);
+    char* src_mem = is_g ? fmt_alloc("%s+%s*1", gname, ireg) : fmt_alloc("rbp%d+%s*1", off, ireg);
     emit(cg, "    movzx eax, byte [%s]\n", src_mem);
+    free(src_mem);
     if (b) emit(cg, "    add al, %d\n", b);
     emit(cg, "    mov byte [%s], al\n", dst_mem);
     return 1;
@@ -23764,16 +23790,16 @@ static int pause_only_body(AstNode* n) {
 
 // Nested control in a loop arm. A straight assign or a call is fine.
 // Names of global arrays indexed under n. *nfound is 0, 1, or 2 (2 means more than one).
-static void tally_garr(Codegen* cg, AstNode* n, char* name, int* nfound) {
+static void tally_garr(Codegen* cg, AstNode* n, const char** name, int* nfound) {
     if (!n || !nfound || *nfound > 1) return;
     if (n->type == AST_INDEX && n->child_count >= 1 && n->children[0] &&
         n->children[0]->type == AST_IDENT && n->children[0]->name && cg->global_symtab) {
         GlobalVar* g = global_symtab_lookup(cg->global_symtab, n->children[0]->name);
         if (g && g->is_array && !g->is_volatile) {
             if (*nfound == 0) {
-                snprintf(name, 64, "%s", n->children[0]->name);
+                *name = n->children[0]->name;
                 *nfound = 1;
-            } else if (strcmp(name, n->children[0]->name)) {
+            } else if (strcmp(*name, n->children[0]->name)) {
                 *nfound = 2;
             }
         }
@@ -23957,8 +23983,8 @@ static int outline_elem_reuse(Codegen* cg, AstNode* body, int if_at) {
     int saw = 0;
     g_elem_capture = 0;
     g_elem_reg = NULL;
-    g_elem_arr[0] = 0;
-    g_elem_idx[0] = 0;
+    g_elem_arr = "";
+    g_elem_idx = "";
     if (!node_always_leaves(iff->children[1])) return 0;
     if (field_of_arr(cond->children[0], &arr, &idx, &fname)) other = cond->children[1];
     else if (field_of_arr(cond->children[1], &arr, &idx, &fname)) other = cond->children[0];
@@ -23995,8 +24021,8 @@ static int outline_elem_reuse(Codegen* cg, AstNode* body, int if_at) {
         if (s->name && !strcmp(s->name, idx)) break;
     }
     if (!saw) return 0;
-    snprintf(g_elem_arr, sizeof g_elem_arr, "%s", arr);
-    snprintf(g_elem_idx, sizeof g_elem_idx, "%s", idx);
+    g_elem_arr = arr;
+    g_elem_idx = idx;
     return 1;
 }
 
@@ -25044,10 +25070,9 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         int if_at = -1;
         int outline_at = -1;
         int hoist = 0;
-        char gname[64];
+        const char* gname = "";
         const char* saved_base = g_garr_base;
-        char saved_name[64];
-        snprintf(saved_name, sizeof saved_name, "%s", g_garr_name);
+        const char* saved_name = g_garr_name;
         // Fall-through of the not-equal arm is profitable when the load is
         // base+index. A global `buf[i]` is disp32(index) unless its address
         // is in a register. Two globals, a call, or asm() leave the loop alone.
@@ -25055,7 +25080,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
             !node_has_call(n->children[0]) && !node_has_call(n->children[1]) &&
             eq_fall_if(cg, n->children[1], &if_at)) {
             int nf = 0;
-            tally_garr(cg, n->children[1], gname, &nf);
+            tally_garr(cg, n->children[1], &gname, &nf);
             if (nf == 1) hoist = 1;
             else if (nf != 0) if_at = -1;
         } else {
@@ -25125,7 +25150,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         if (branched) g_fwd_hold = 1;
         if (hoist) {
             g_garr_base = "r8";
-            snprintf(g_garr_name, sizeof g_garr_name, "%s", gname);
+            g_garr_name = gname;
         }
         if (if_at >= 0)
             emit_eq_fall_body(cg, n->children[1], if_at, start_lab);
@@ -25134,7 +25159,7 @@ static void gen_stmt_node(Codegen* cg, AstNode* n) {
         else
             gen_stmt(cg, n->children[1]);
         g_garr_base = saved_base;
-        snprintf(g_garr_name, sizeof g_garr_name, "%s", saved_name);
+        g_garr_name = saved_name;
         g_for_base = save_fb;
         g_for_idx = save_fi;
         g_for_lim = save_fl;
@@ -25491,7 +25516,8 @@ static void stride_collect_iv(AstNode* n, AstNode* parent, StrideIv* ivs, int* n
     if (n->type == AST_BLOCK) {
         for (i = 0; i < n->child_count && *niv < cap; i++) {
             AstNode* c = n->children[i];
-            if (c && is_iv_step(c, &step, &dir)) {
+            // A name longer than name[] is not taken (cut, it could match another name).
+            if (c && is_iv_step(c, &step, &dir) && strlen(c->name) < sizeof ivs->name) {
                 int k, seen = 0;
                 for (k = 0; k < *niv; k++)
                     if (!strcmp(ivs[k].name, c->name)) { seen = 1; break; }
@@ -26367,7 +26393,7 @@ static AstNode* assign_num(const char* name, const char* num) {
  * AF_PROVEN drops the check on a[i]. b[i] stays checked. Three statements. */
 static int append_byte_loop(AstNode** out, AstNode* a, AstNode* b, AstNode* on_diff) {
     int seq = g_str_seq++;
-    char endn[40], idx[40], at[80];
+    char endn[40], idx[40];
     AstNode* lend;
     AstNode* lidx;
     AstNode* wh;
@@ -26395,8 +26421,7 @@ static int append_byte_loop(AstNode** out, AstNode* a, AstNode* b, AstNode* on_d
     ast_add(wh, incb);
     wh->flags |= AF_PROVEN;
     wh->name = strdup(idx);
-    snprintf(at, sizeof at, "@%s", a && a->name ? a->name : "_");
-    wh->value = strdup(at);
+    wh->value = fmt_alloc("@%s", a && a->name ? a->name : "_");
     out[0] = lend;
     out[1] = lidx;
     out[2] = wh;
@@ -30148,7 +30173,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_naked_slot_n = 0;
     g_naked_slot_seq = 0;
     g_naked_slot_bytes = 0;
-    snprintf(g_fn_name, sizeof(g_fn_name), "%s", func_link(n));
+    set_fn_name(fmt_alloc("%s", func_link(n)));
     g_cur_mod = n->mod;
     /* Instances are born during codegen, after emit_link_syms. -c still exports them. */
     if (g_reloc && n->inst_disp && !n->is_forward_decl)
@@ -30174,7 +30199,7 @@ void gen_func(Codegen* cg, AstNode* n) {
         if (param_count >= 4) emit(cg, "    mov rcx, r11\n");
         if (param_count >= 5) emit(cg, "    mov r8, [rbp+48]\n");
         if (param_count >= 6) emit(cg, "    mov r9, [rbp+56]\n");
-        snprintf(g_fn_name, sizeof(g_fn_name), "__ms64_%s", func_link(n));
+        set_fn_name(fmt_alloc("__ms64_%s", func_link(n)));
         emit(cg, "    call %s\n", g_fn_name);
         emit(cg, "    lea rsp, [rbp-24]\n    pop rbx\n    pop rsi\n    pop rdi\n    pop rbp\n    ret\n");
     }
@@ -30560,7 +30585,7 @@ void gen_func(Codegen* cg, AstNode* n) {
     g_fn_bits = 0;
     g_eret_off = 0;
     g_enum_dst_kind = 0;
-    g_fn_name[0] = '\0';
+    set_fn_name(NULL);
     g_cur_mod = NULL;
     cg->symtab = old_symtab;
 }

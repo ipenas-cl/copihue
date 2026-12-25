@@ -232,26 +232,51 @@ exit=0" ] || bad "600 files hosted $opt: printed '$got'"
 done
 
 # A link name of more than 191 bytes: up to 0.45.46 it was cut there, and two functions whose names
-# differ after that were "link symbol ... is already used". The built-in assembler takes symbols of up to
-# 95 bytes, so this program is built with nasm and ld (with a warning); off Linux only its assembly.
+# differ after that were "link symbol ... is already used". Up to 0.45.47 the built-in assembler took
+# symbols of up to 95 bytes: this program fell back to nasm and ld (with a warning), and a call of a
+# function of 100 bytes whose first 95 are the name of another function called that other one (finding
+# 181). Now both are built by the built-in back end (--native: no fallback), and the -c object it writes
+# is compared with nasm's object of the same assembly (tests/x64/test_obj.c: bytes, relocations and
+# symbols), so the check holds off Linux too; on Linux the programs also run.
 mkdir -p "$WORK/n"
-M=$(printf 'm%.0s' $(seq 1 100)); F=$(printf 'f%.0s' $(seq 1 99))
+M=$(printf 'm%.0s' $(seq 1 100)); F=$(printf 'f%.0s' $(seq 1 99)); P=$(printf 'p%.0s' $(seq 1 95))
 printf 'module %s;\npub fn %sa() -> i64 { return 1; }\npub fn %sb() -> i64 { return 2; }\n' "$M" "$F" "$F" > "$WORK/n/a.lap"
 printf 'import "a.lap";\nfn main() -> i64 {\n    print_int(%s::%sa() * 10 + %s::%sb());\n    println("");\n    return 0;\n}\n' "$M" "$F" "$M" "$F" > "$WORK/n/main.lap"
-for opt in -O0 -O2; do
-  if ! ( cd "$WORK/n" && "$CC" $opt -S -o p.asm main.lap >/dev/null 2>err.txt ); then
-    bad "long link names $opt: $(head -c 300 "$WORK/n/err.txt")"; continue
-  fi
-  grep -q "^${M}__${F}a:" "$WORK/n/p.asm" && grep -q "^${M}__${F}b:" "$WORK/n/p.asm" ||
-    bad "long link names $opt: the two functions are not both in the assembly"
-  if [ $CAN_RUN = 1 ]; then
-    if ( cd "$WORK/n" && "$CC" $opt -o prog main.lap >/dev/null 2>err.txt ); then
+printf 'fn %s() -> i64 { return 1; }\nfn %sqqqqq() -> i64 { return 2; }\nfn main() -> i64 {\n    print_int(%sqqqqq());\n    println("");\n    return 0;\n}\n' "$P" "$P" "$P" > "$WORK/n/pre.lap"
+OBJ_CMP=0
+if command -v nasm >/dev/null 2>&1 && command -v "${HOSTCC:-cc}" >/dev/null 2>&1 &&
+   "${HOSTCC:-cc}" -O2 -o "$WORK/test_obj" tests/x64/test_obj.c compiler/native/elf.c compiler/native/asm.c \
+     compiler/native/x64.c compiler/native/x64_line.c 2>"$WORK/n/cc.txt"; then OBJ_CMP=1
+elif [ "${CMP_REQUIRE:-0}" = 1 ]; then bad "long link names: nasm or a C compiler for tests/x64/test_obj.c is missing"
+else echo "skip tests/manyfiles object comparison: nasm or a C compiler is missing"; fi
+for t in "main 12" "pre 2"; do
+  set -- $t
+  for opt in -O0 -O2; do
+    if ! ( cd "$WORK/n" && "$CC" $opt -S -o p.asm $1.lap >/dev/null 2>err.txt ); then
+      bad "long link names $1 $opt: $(head -c 300 "$WORK/n/err.txt")"; continue
+    fi
+    if [ $1 = main ]; then
+      grep -q "^${M}__${F}a:" "$WORK/n/p.asm" && grep -q "^${M}__${F}b:" "$WORK/n/p.asm" ||
+        bad "long link names $opt: the two functions are not both in the assembly"
+    fi
+    if ! ( cd "$WORK/n" && "$CC" $opt --native -o prog $1.lap >/dev/null 2>err.txt ); then
+      bad "long link names $1 $opt --native: $(head -c 300 "$WORK/n/err.txt")"; continue
+    fi
+    if [ $OBJ_CMP = 1 ]; then
+      if ! ( cd "$WORK/n" && "$CC" $opt --native -c -o p.o $1.lap >/dev/null 2>err.txt &&
+             "$CC" $opt -c -S -o pc.asm $1.lap >/dev/null 2>>err.txt ); then
+        bad "long link names $1 $opt -c: $(head -c 300 "$WORK/n/err.txt")"
+      elif ! "$WORK/test_obj" "$WORK/n" obj "$WORK/n/p.o" "$WORK/n/pc.asm" >"$WORK/n/cmp.txt" 2>&1; then
+        bad "long link names $1 $opt: the -c object is not nasm's: $(grep -v '^nasm:' "$WORK/n/cmp.txt" | head -3)"
+      fi
+    fi
+    if [ $CAN_RUN = 1 ]; then
       got=$( ( cd "$WORK/n" && ./prog </dev/null; echo "exit=$?" ) )
-      [ "$got" = "12
-exit=0" ] || bad "long link names $opt: printed '$got'"
-    else bad "long link names $opt: $(head -c 300 "$WORK/n/err.txt")"; fi
-  fi
-  ok
+      [ "$got" = "$2
+exit=0" ] || bad "long link names $1 $opt: printed '$got'"
+    fi
+    ok
+  done
 done
 
 [ $fails = 0 ] || exit 1
